@@ -1,11 +1,13 @@
 //! The walk: a `BoundTree` becomes a Taffy tree, one Taffy node per laid node, Repeats spliced.
 
+use std::borrow::Cow;
+
 use taffy::{Style, TaffyTree};
 use thing_contract::{Direction, Node, Overflow, OverlayNode};
 
-use super::measure::{Axis, Device, Leaf, MAX_DEVICE, intrinsic_ratio};
+use super::measure::{Axis, Device, Leaf, MAX_DEVICE, TextSpanInput, intrinsic_ratio};
 use super::style::{Invalid, box_style, embed_style, plot_style};
-use crate::bind::{Bound, BoundTree, Field};
+use crate::bind::{Bound, BoundTree, Field, span_text};
 use crate::diagnostic::{Code, Diagnostic};
 use crate::resolve::grow;
 
@@ -355,6 +357,21 @@ impl<'a> Builder<'a, '_> {
                 let id = &n.common.id;
                 if !self.hidden(id) {
                     let overrides = self.tree.text_overrides(id);
+                    let spans = match n.spans.as_ref().filter(|s| !s.is_empty()) {
+                        Some(spans) => Cow::Owned(
+                            spans
+                                .iter()
+                                .enumerate()
+                                .map(|(idx, sp)| TextSpanInput {
+                                    text: span_text(self.tree.value(id, Field::SpanText(idx))),
+                                    style_token: sp.style_token.as_deref().unwrap_or(&n.style_token),
+                                    bold: sp.bold,
+                                    italic: sp.italic,
+                                })
+                                .collect(),
+                        ),
+                        None => Cow::Borrowed(&[][..]),
+                    };
                     let leaf = Leaf::Text {
                         node: id,
                         content: self.value(id, Field::Content),
@@ -364,6 +381,7 @@ impl<'a> Builder<'a, '_> {
                         ellipsis: n.ellipsis.unwrap_or(false),
                         axes: overrides.map_or(&[], |o| o.axes.as_slice()),
                         features: overrides.map_or(&[], |o| o.features.as_slice()),
+                        spans,
                     };
                     self.leaf(id, parent, leaf, out);
                 }

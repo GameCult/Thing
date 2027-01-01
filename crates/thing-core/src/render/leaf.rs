@@ -13,8 +13,19 @@ use crate::diagnostic::{Code, Diagnostic};
 use crate::input::drafts::current;
 use crate::input::{caret, edit};
 use crate::layout::{
-    FontAxis, FontFeature, LaidControl, Measure, Rect, Run, TextLine, TextRequest, merge_axes_slice,
+    FontAxis, FontFeature, LaidControl, Measure, Rect, Run, TextLine, TextRequest, TextSpanInput,
+    merge_axes_slice,
 };
+
+pub(super) struct ResolvedTextSpan<'a> {
+    pub text: &'a str,
+    pub style_token: &'a str,
+    pub color: Rgba,
+    pub bold: Option<bool>,
+    pub italic: Option<bool>,
+    pub underline: bool,
+    pub size: f32,
+}
 
 /// Where an Image lands inside `rect` for an extent of `(w, h)` asset px (1 asset px = 1 logical
 /// px), and whether it must be clipped to `rect`.
@@ -52,7 +63,7 @@ impl<'a> Painter<'a, '_> {
 
     fn push_run(&mut self, run: Run, primary_axes: IrSpan<FontAxis>, palette: Option<u32>) -> TextRunRef {
         match run {
-            Run::Glyphs { font, size, axes, glyphs } => {
+            Run::Glyphs { font, size, axes, glyphs, synth, .. } => {
                 let glyphs = self.out.ir.push_glyphs(&glyphs);
                 let axes = match axes {
                     Some(v) => {
@@ -64,7 +75,7 @@ impl<'a> Painter<'a, '_> {
                     }
                     None => primary_axes,
                 };
-                TextRunRef::Glyphs { font, size, glyphs, axes, palette }
+                TextRunRef::Glyphs { font, size, glyphs, axes, palette, synth }
             }
         }
     }
@@ -85,6 +96,8 @@ impl<'a> Painter<'a, '_> {
         fallback_size: f32,
         origin: (f32, f32),
         color: Rgba,
+        spans: &[ResolvedTextSpan<'_>],
+        base_underline: bool,
     ) {
         if line.height <= 0.0 || !line.height.is_finite() {
             return;
@@ -108,6 +121,61 @@ impl<'a> Painter<'a, '_> {
                 }
             }
         }
+        let baseline = baseline.unwrap_or(size * 0.8).clamp(0.0, line.height);
+
+        let emit_bar = |ir: &mut super::ir::RenderIr, x_min: f32, x_max: f32, seg_color: Rgba, seg_size: f32| {
+            let style_size = if seg_size > 0.0 && seg_size.is_finite() { seg_size } else { size };
+            let thickness = (style_size / 16.0).clamp(1.0, 3.0).min(line.height);
+            let raw_y = baseline + (style_size * 0.12).max(1.0);
+            let max_y = (line.height - thickness).max(0.0);
+            let rel_y = raw_y.clamp(0.0, max_y);
+            ir.push_op(RenderOp::FillRect {
+                rect: Rect { x: origin.0 + x_min, y: origin.1 + rel_y, w: x_max - x_min, h: thickness },
+                radii: CornerRadii::ZERO,
+                fill: FillPaint::Solid(seg_color),
+                shadow: None,
+            });
+        };
+
+        if !spans.is_empty() && !line.spans.is_empty() {
+            let mut segs: Vec<(f32, f32, Rgba, f32)> = Vec::new();
+            for s in &line.spans {
+                if !(s.x_min.is_finite() && s.x_max.is_finite() && s.x_max > s.x_min) {
+                    continue;
+                }
+                let sp = s.span_index.and_then(|i| spans.get(i as usize));
+                let is_ul = sp.map_or(base_underline, |item| item.underline);
+                if !is_ul {
+                    continue;
+                }
+                let seg_color = sp.map_or(color, |item| item.color);
+                let seg_size = sp.map_or(fallback_size, |item| item.size);
+                segs.push((s.x_min, s.x_max, seg_color, seg_size));
+            }
+            segs.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
+            let mut cur: Option<(f32, f32, Rgba, f32)> = None;
+            for seg in segs {
+                if let Some(ref mut prev) = cur
+                    && seg.0 <= prev.1 + 1e-3
+                    && seg.2 == prev.2
+                {
+                    prev.1 = prev.1.max(seg.1);
+                    prev.3 = prev.3.max(seg.3);
+                } else {
+                    if let Some((x0, x1, c, sz)) = cur.replace(seg) {
+                        emit_bar(&mut self.out.ir, x0, x1, c, sz);
+                    }
+                }
+            }
+            if let Some((x0, x1, c, sz)) = cur {
+                emit_bar(&mut self.out.ir, x0, x1, c, sz);
+            }
+            return;
+        }
+
+        if !base_underline {
+            return;
+        }
         let mut span_min_x = f32::INFINITY;
         let mut span_max_x = f32::NEG_INFINITY;
         for s in &line.spans {
@@ -123,18 +191,7 @@ impl<'a> Painter<'a, '_> {
         } else {
             return;
         };
-        let baseline = baseline.unwrap_or(size * 0.8).clamp(0.0, line.height);
-        let style_size = if fallback_size > 0.0 && fallback_size.is_finite() { fallback_size } else { size };
-        let thickness = (style_size / 16.0).clamp(1.0, 3.0).min(line.height);
-        let raw_y = baseline + (size * 0.12).max(1.0);
-        let max_y = (line.height - thickness).max(0.0);
-        let rel_y = raw_y.clamp(0.0, max_y);
-        self.out.ir.push_op(RenderOp::FillRect {
-            rect: Rect { x: origin.0 + x_min, y: origin.1 + rel_y, w: x_max - x_min, h: thickness },
-            radii: CornerRadii::ZERO,
-            fill: FillPaint::Solid(color),
-            shadow: None,
-        });
+        emit_bar(&mut self.out.ir, x_min, x_max, color, fallback_size);
     }
 
     /// The lines of `content` the engine breaks at `at.w`, those that end within `room` of the top.
@@ -143,6 +200,81 @@ impl<'a> Painter<'a, '_> {
         &mut self,
         id: &String,
         content: &str,
+        token: &str,
+        wrap: bool,
+        max_lines: Option<u32>,
+        ellipsis: bool,
+        at: Rect,
+        room: f32,
+        text: &mut dyn Measure,
+        node_axes: &[FontAxis],
+        node_features: &[FontFeature],
+        node_palette: Option<u32>,
+        had_invalid: bool,
+        override_color: Option<Rgba>,
+    ) {
+        self.draw_text_inner(
+            id,
+            content,
+            &[],
+            token,
+            wrap,
+            max_lines,
+            ellipsis,
+            at,
+            room,
+            text,
+            node_axes,
+            node_features,
+            node_palette,
+            had_invalid,
+            override_color,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn draw_rich_text(
+        &mut self,
+        id: &String,
+        spans: &[ResolvedTextSpan<'_>],
+        token: &str,
+        wrap: bool,
+        max_lines: Option<u32>,
+        ellipsis: bool,
+        at: Rect,
+        room: f32,
+        text: &mut dyn Measure,
+        node_axes: &[FontAxis],
+        node_features: &[FontFeature],
+        node_palette: Option<u32>,
+        had_invalid: bool,
+        override_color: Option<Rgba>,
+    ) {
+        self.draw_text_inner(
+            id,
+            "",
+            spans,
+            token,
+            wrap,
+            max_lines,
+            ellipsis,
+            at,
+            room,
+            text,
+            node_axes,
+            node_features,
+            node_palette,
+            had_invalid,
+            override_color,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_text_inner(
+        &mut self,
+        id: &String,
+        content: &str,
+        spans: &[ResolvedTextSpan<'_>],
         token: &str,
         wrap: bool,
         max_lines: Option<u32>,
@@ -167,6 +299,16 @@ impl<'a> Painter<'a, '_> {
         let color = override_color.unwrap_or(base_color);
         let axes_vec = merge_axes_slice(&style_axes, node_axes);
         let palette = node_palette.or(style_palette);
+        let span_inputs: Vec<TextSpanInput<'_>> = spans
+            .iter()
+            .map(|s| TextSpanInput {
+                text: s.text,
+                style_token: s.style_token,
+                bold: s.bold,
+                italic: s.italic,
+            })
+            .collect();
+        let any_underline = underline || spans.iter().any(|s| s.underline);
         let request = TextRequest {
             node: id,
             text: content,
@@ -174,16 +316,18 @@ impl<'a> Painter<'a, '_> {
             wrap,
             max_lines,
             ellipsis,
-            geometry: underline,
+            geometry: any_underline,
             axes: node_axes,
             features: node_features,
+            spans: &span_inputs,
         };
         let mut axes_span: Option<IrSpan<FontAxis>> = None;
+        let mut span_axes_cache: Vec<Option<IrSpan<FontAxis>>> = vec![None; spans.len()];
         let mut shadow_idx: Option<Option<IrIndex<DropShadow>>> = None;
         for line in text.text(&request, at.w).lines.into_iter().filter(|line| line.y + line.height <= room) {
             let shadow = *shadow_idx.get_or_insert_with(|| shadow_opt.map(|s| self.out.ir.push_shadow(s)));
             let origin = (at.x, at.y + line.y);
-            let underline_line = underline.then(|| TextLine {
+            let underline_line = any_underline.then(|| TextLine {
                 y: line.y,
                 height: line.height,
                 runs: line.runs.clone(),
@@ -192,16 +336,40 @@ impl<'a> Painter<'a, '_> {
                 spans: line.spans,
             });
             for run in line.runs {
+                let run_span_idx = match &run {
+                    Run::Glyphs { span_index, .. } => *span_index,
+                };
+                let span_entry = run_span_idx.and_then(|i| spans.get(i as usize).map(|s| (i as usize, s)));
+                let run_color = span_entry.map_or(color, |(_, s)| s.color);
+                let sp_style = span_entry.and_then(|(_, s)| self.input.theme.text.get(s.style_token));
+                let run_palette = match (span_entry, sp_style) {
+                    (Some(_), Some(st)) => node_palette.or(st.palette),
+                    _ => palette,
+                };
                 let primary_axes = if matches!(&run, Run::Glyphs { axes: None, .. }) {
-                    *axes_span.get_or_insert_with(|| self.out.ir.push_axes(&axes_vec))
+                    match (span_entry, sp_style) {
+                        (Some((idx, s)), Some(st)) if s.style_token != token => {
+                            let cached = &mut span_axes_cache[idx];
+                            match *cached {
+                                Some(span_ir) => span_ir,
+                                None => {
+                                    let merged = merge_axes_slice(&st.axes, node_axes);
+                                    let pushed = self.out.ir.push_axes(&merged);
+                                    *cached = Some(pushed);
+                                    pushed
+                                }
+                            }
+                        }
+                        _ => *axes_span.get_or_insert_with(|| self.out.ir.push_axes(&axes_vec)),
+                    }
                 } else {
                     IrSpan::EMPTY
                 };
-                let run_ref = self.push_run(run, primary_axes, palette);
-                self.out.ir.push_op(RenderOp::Text { origin, run: run_ref, color, shadow });
+                let run_ref = self.push_run(run, primary_axes, run_palette);
+                self.out.ir.push_op(RenderOp::Text { origin, run: run_ref, color: run_color, shadow });
             }
             if let Some(ref ul) = underline_line {
-                self.push_underline_for_line(ul, style_size, origin, color);
+                self.push_underline_for_line(ul, style_size, origin, color, spans, underline);
             }
         }
     }
@@ -556,7 +724,7 @@ impl<'a> Painter<'a, '_> {
                         });
                     }
                     if underline {
-                        self.push_underline_for_line(line, style_size, origin, text_color);
+                        self.push_underline_for_line(line, style_size, origin, text_color, &[], true);
                     }
                 }
             }

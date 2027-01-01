@@ -823,6 +823,7 @@ fn drag_validation_and_use_scope_expansion() {
                     features: vec![],
                     palette: None,
                     ellipsis: None,
+                    spans: None,
                 }),
                 Node::Box(BoxNode {
                     common: ptr_drag_common,

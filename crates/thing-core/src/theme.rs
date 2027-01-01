@@ -21,6 +21,8 @@ pub struct TextStyle {
     pub palette: Option<u32>,
     pub shadow: Option<DropShadow>,
     pub underline: bool,
+    pub bold: bool,
+    pub italic: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -83,6 +85,8 @@ impl Theme {
             palette: None,
             shadow: None,
             underline: false,
+            bold: false,
+            italic: false,
         };
         let text = [
             ("title", style(0xffffffff, 24.0)),

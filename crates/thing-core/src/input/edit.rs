@@ -483,6 +483,7 @@ pub(crate) fn request<'a>(node: &'a str, multiline: bool, disp: &'a Display) -> 
         geometry: true,
         axes: &[],
         features: &[],
+        spans: &[],
     }
 }
 

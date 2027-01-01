@@ -170,6 +170,7 @@ impl Measure for FixedMeasure {
                             byte_range: line.source,
                             x_min: 0.0,
                             x_max: cw * line.text.chars().count() as f32,
+                            span_index: None,
                         }]
                     } else {
                         Vec::new()
@@ -183,7 +184,7 @@ impl Measure for FixedMeasure {
                     TextLine {
                         y: row as f32 * height,
                         height,
-                        runs: vec![Run::Glyphs { font: FontId(0), size: 16.0, axes: None, glyphs }],
+                        runs: vec![Run::Glyphs { font: FontId(0), size: 16.0, axes: None, glyphs, synth: 0, span_index: None }],
                         source: line.source,
                         stops,
                         spans,

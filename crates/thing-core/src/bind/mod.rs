@@ -35,6 +35,7 @@ pub enum Field {
     A11yLabel,
     Tooltip,
     Content,
+    SpanText(usize),
     Alt,
     Enabled,
     Active,
@@ -62,6 +63,7 @@ impl Field {
             Field::A11yLabel => "a11y_label",
             Field::Tooltip => "tooltip",
             Field::Content => "content",
+            Field::SpanText(_) => "spans.text",
             Field::Alt => "alt",
             Field::Enabled => "enabled",
             Field::Active => "active",
@@ -87,11 +89,23 @@ impl Field {
             self,
             Field::Visible
                 | Field::Content
+                | Field::SpanText(_)
                 | Field::Placeholder
                 | Field::Initial
                 | Field::Selected
                 | Field::Asset
         )
+    }
+}
+
+/// Text shown for a single `TextSpan`: `Bound::Error` renders inline replacement character
+/// (painted in `thing.error` color by `render`), while `Bound::Absent` / unbound omits text
+/// without poisoning sibling spans.
+pub(crate) fn span_text(bound: Option<&Bound>) -> &str {
+    match bound {
+        Some(Bound::Text(s)) => s.as_str(),
+        Some(Bound::Error(_)) => "\u{FFFD}",
+        _ => "",
     }
 }
 

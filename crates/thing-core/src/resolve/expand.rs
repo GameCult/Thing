@@ -655,7 +655,23 @@ impl<'a> Expander<'a> {
             Node::Text(t) => {
                 let common = self.common(&t.common, scope, root)?;
                 let content = self.val_string(&t.content, scope)?;
-                Node::Text(TextNode { common, content, ..t.clone() })
+                let spans = t
+                    .spans
+                    .as_ref()
+                    .map(|spans| {
+                        spans
+                            .iter()
+                            .map(|sp| {
+                                Ok(TextSpan {
+                                    text: self.val_string(&sp.text, scope)?,
+                                    color: sp.color.as_ref().map(|c| self.color_val(c, scope)).transpose()?,
+                                    ..sp.clone()
+                                })
+                            })
+                            .collect::<Res<Vec<_>>>()
+                    })
+                    .transpose()?;
+                Node::Text(TextNode { common, content, spans, ..t.clone() })
             }
             Node::Image(i) => {
                 let common = self.common(&i.common, scope, root)?;

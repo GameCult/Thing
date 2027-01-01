@@ -187,6 +187,7 @@ impl SessionOverlay {
                 features: vec![],
                 palette: None,
                 ellipsis: None,
+                spans: None,
             });
             let background = (idx == self.highlight).then(|| {
                 FillPaint::Solid(SolidFill {

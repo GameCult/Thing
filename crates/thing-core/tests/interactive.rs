@@ -2398,6 +2398,7 @@ fn host_hints_wants_keyboard_shortcuts_unfocused_vs_active_and_wants_wheel_scrol
             features: vec![],
             palette: None,
             ellipsis: None,
+            spans: None,
         })],
         on_activate: command("inv_open"),
         enabled: ValBool::Const(ValBoolConst { value: true }),

@@ -252,6 +252,7 @@ fn press_places_caret_with_hbgpu_measure() {
                 geometry: true,
                 axes: &[],
                 features: &[],
+                spans: &[],
             },
             content.w,
         );
@@ -303,6 +304,7 @@ fn multiline_press_selects_correct_line_hbgpu() {
             geometry: true,
             axes: &[],
             features: &[],
+            spans: &[],
         },
         content.w,
     );
@@ -343,6 +345,7 @@ fn pure_rtl_selection_and_caret_with_hbgpu_measure() {
             geometry: true,
             axes: &[],
             features: &[],
+            spans: &[],
         },
         content.w,
     );
@@ -398,6 +401,8 @@ fn mixed_bidi_discontinuous_selection_matches_x_origin_plus_run_offset() {
                 size_px: style.size,
                 axes: &[],
                 features: &[],
+                bold: false,
+                italic: false,
             }],
             wrap_width: None,
             max_lines: Some(1),
@@ -419,6 +424,7 @@ fn mixed_bidi_discontinuous_selection_matches_x_origin_plus_run_offset() {
             geometry: true,
             axes: &[],
             features: &[],
+            spans: &[],
         },
         content.w,
     );
@@ -492,6 +498,7 @@ fn rtl_wrapped_preedit_highlight_and_cursor_caret() {
             geometry: true,
             axes: &[],
             features: &[],
+            spans: &[],
         },
         content.w,
     );
@@ -518,6 +525,7 @@ fn rtl_wrapped_preedit_highlight_and_cursor_caret() {
             geometry: true,
             axes: &[],
             features: &[],
+            spans: &[],
         },
         content.w,
     );
@@ -545,6 +553,7 @@ fn rtl_trailing_whitespace_negative_x_min_span_and_single_line_rtl_scroll() {
             geometry: true,
             axes: &[],
             features: &[],
+            spans: &[],
         },
         45.0,
     );
@@ -571,6 +580,7 @@ fn rtl_trailing_whitespace_negative_x_min_span_and_single_line_rtl_scroll() {
             geometry: true,
             axes: &[],
             features: &[],
+            spans: &[],
         },
         content.w,
     );

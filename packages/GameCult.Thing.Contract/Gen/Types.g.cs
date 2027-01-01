@@ -2409,6 +2409,113 @@ namespace GameCult.Thing.Contract
         public static bool operator !=(NodeCommon? left, NodeCommon? right) => !Equals(left, right);
     }
 
+    [MessagePackObject(AllowPrivate = true)]
+    public sealed partial class TextSpan : IEquatable<TextSpan>
+    {
+        [Key(0)]
+        public ValString Text { get; }
+        [IgnoreMember]
+        private string? _styleToken = null;
+        [Key(1)]
+        public string? StyleToken
+        {
+            get => _styleToken;
+            private set
+            {
+                _styleToken = value;
+            }
+        }
+        [IgnoreMember]
+        private ColorVal? _color = null;
+        [Key(2)]
+        public ColorVal? Color
+        {
+            get => _color;
+            private set
+            {
+                _color = value;
+            }
+        }
+        [IgnoreMember]
+        private bool? _bold = null;
+        [Key(3)]
+        public bool? Bold
+        {
+            get => _bold;
+            private set
+            {
+                _bold = value;
+            }
+        }
+        [IgnoreMember]
+        private bool? _italic = null;
+        [Key(4)]
+        public bool? Italic
+        {
+            get => _italic;
+            private set
+            {
+                _italic = value;
+            }
+        }
+        [IgnoreMember]
+        private bool? _underline = null;
+        [Key(5)]
+        public bool? Underline
+        {
+            get => _underline;
+            private set
+            {
+                _underline = value;
+            }
+        }
+
+        [SerializationConstructor]
+        private TextSpan(ValString text)
+        {
+            Text = __CultgenDomain.Present(text, "Text");
+        }
+
+        public TextSpan(ValString text, string? styleToken = null, ColorVal? color = null, bool? bold = null, bool? italic = null, bool? underline = null)
+        {
+            Text = __CultgenDomain.Present(text, "Text");
+            StyleToken = styleToken;
+            Color = color;
+            Bold = bold;
+            Italic = italic;
+            Underline = underline;
+        }
+
+        public bool Equals(TextSpan? other)
+        {
+            if (other is null) return false;
+            if (ReferenceEquals(this, other)) return true;
+            return object.Equals(this.Text, other.Text)
+                && string.Equals(this.StyleToken, other.StyleToken, StringComparison.Ordinal)
+                && object.Equals(this.Color, other.Color)
+                && this.Bold == other.Bold
+                && this.Italic == other.Italic
+                && this.Underline == other.Underline;
+        }
+
+        public override bool Equals(object? obj) => obj is TextSpan other && Equals(other);
+
+        public override int GetHashCode()
+        {
+            var __hash = new HashCode();
+            __hash.Add(this.Text);
+            __hash.Add(this.StyleToken is null ? 0 : StringComparer.Ordinal.GetHashCode(this.StyleToken));
+            __hash.Add(this.Color);
+            __hash.Add(this.Bold);
+            __hash.Add(this.Italic);
+            __hash.Add(this.Underline);
+            return __hash.ToHashCode();
+        }
+
+        public static bool operator ==(TextSpan? left, TextSpan? right) => Equals(left, right);
+        public static bool operator !=(TextSpan? left, TextSpan? right) => !Equals(left, right);
+    }
+
     [MessagePackObject]
     public sealed partial class SelectOption : IEquatable<SelectOption>
     {
@@ -9145,6 +9252,17 @@ namespace GameCult.Thing.Contract
                 _ellipsis = value;
             }
         }
+        [IgnoreMember]
+        private ImmutableArray<TextSpan>? _spans = null;
+        [Key(10)]
+        public ImmutableArray<TextSpan>? Spans
+        {
+            get => _spans;
+            private set
+            {
+                _spans = value is { } __l_value ? __CultgenDomain.NonNullItems(__CultgenDomain.PresentImmutableArray(__l_value, "Spans"), "Spans") : (ImmutableArray<TextSpan>?)null;
+            }
+        }
 
         [SerializationConstructor]
         private TextNode(NodeCommon common, ValString content, string styleToken, bool wrap, int? maxLines, bool selectable, ImmutableArray<FontAxis> axes, ImmutableArray<FontFeature> features, int? palette)
@@ -9160,7 +9278,7 @@ namespace GameCult.Thing.Contract
             Palette = palette is { } __v_palette ? __CultgenDomain.ValidateCount(__v_palette) : (int?)null;
         }
 
-        public TextNode(NodeCommon common, ValString content, string styleToken, bool wrap, int? maxLines, bool selectable, ImmutableArray<FontAxis> axes, ImmutableArray<FontFeature> features, int? palette, bool? ellipsis = null)
+        public TextNode(NodeCommon common, ValString content, string styleToken, bool wrap, int? maxLines, bool selectable, ImmutableArray<FontAxis> axes, ImmutableArray<FontFeature> features, int? palette, bool? ellipsis = null, ImmutableArray<TextSpan>? spans = null)
         {
             Common = __CultgenDomain.Present(common, "Common");
             Content = __CultgenDomain.Present(content, "Content");
@@ -9172,6 +9290,7 @@ namespace GameCult.Thing.Contract
             Features = __CultgenDomain.NonNullItems(__CultgenDomain.PresentImmutableArray(features, "Features"), "Features");
             Palette = palette is { } __v_palette ? __CultgenDomain.ValidateCount(__v_palette) : (int?)null;
             Ellipsis = ellipsis;
+            Spans = spans;
         }
 
         public bool Equals(TextNode? other)
@@ -9187,7 +9306,8 @@ namespace GameCult.Thing.Contract
                 && __CultgenDomain.ImmutableArrayEquals(this.Axes, other.Axes, EqualityComparer<FontAxis>.Default)
                 && __CultgenDomain.ImmutableArrayEquals(this.Features, other.Features, EqualityComparer<FontFeature>.Default)
                 && this.Palette == other.Palette
-                && this.Ellipsis == other.Ellipsis;
+                && this.Ellipsis == other.Ellipsis
+                && __CultgenDomain.NullableImmutableArrayEquals(this.Spans, other.Spans, EqualityComparer<TextSpan>.Default);
         }
 
         public override bool Equals(object? obj) => obj is TextNode other && Equals(other);
@@ -9205,6 +9325,7 @@ namespace GameCult.Thing.Contract
             __hash.Add(__CultgenDomain.ImmutableArrayHashCode(this.Features, EqualityComparer<FontFeature>.Default));
             __hash.Add(this.Palette);
             __hash.Add(this.Ellipsis);
+            __hash.Add(__CultgenDomain.NullableImmutableArrayHashCode(this.Spans, EqualityComparer<TextSpan>.Default));
             return __hash.ToHashCode();
         }
 

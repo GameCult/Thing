@@ -213,6 +213,7 @@ fn swarm_dashboard() -> SurfaceDocument {
         features: vec![],
         palette: None,
         ellipsis: None,
+        spans: None,
     });
     let minds = Node::Repeat(RepeatNode {
         common: common("minds"),
@@ -233,6 +234,7 @@ fn swarm_dashboard() -> SurfaceDocument {
             features: vec![],
             palette: None,
             ellipsis: None,
+            spans: None,
         })),
     });
     let restart = Node::Button(ButtonNode {
@@ -351,6 +353,7 @@ fn stack_card() -> CompositionDocument {
         features: vec![],
         palette: None,
         ellipsis: None,
+        spans: None,
     });
     let rows = Node::Repeat(RepeatNode {
         common: common("card-rows"),
@@ -367,6 +370,7 @@ fn stack_card() -> CompositionDocument {
             features: vec![],
             palette: None,
             ellipsis: None,
+            spans: None,
         })),
     });
     let act = Node::Button(ButtonNode {
@@ -454,6 +458,7 @@ fn hostile() -> Vec<SurfaceDocument> {
         features: vec![],
         palette: None,
         ellipsis: None,
+        spans: None,
     });
     vec![
         hostile_surface("undeclared-command", vec![undeclared]),
@@ -627,6 +632,7 @@ fn input_target() -> FixtureSet {
         features: vec![],
         palette: None,
         ellipsis: None,
+        spans: None,
     });
     // An absolute Box over the Image: insets from the root's top and left edges, a fixed size.
     let mut over = style();
@@ -776,6 +782,7 @@ fn scroll_list() -> SurfaceDocument {
             features: vec![],
             palette: None,
             ellipsis: None,
+            spans: None,
         })],
         on_pointer: None,
         on_wheel: None,
@@ -915,6 +922,7 @@ fn text_edge() -> SurfaceDocument {
                 features: vec![],
                 palette: None,
                 ellipsis: None,
+                spans: None,
             })
         })
         .collect();

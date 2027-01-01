@@ -524,7 +524,7 @@ fn scale_divides_device_coordinates() {
 fn an_unknown_token_is_the_visible_fallback_and_named_once() {
     let root = flat("root", plain(), vec![
         bx("b", sized(10.0, 10.0), filled("thing.nope"), vec![]),
-        Node::Text(TextNode { common: common("t"), content: lit_text("hi"), style_token: "nope-style".into(), wrap: false, max_lines: None, selectable: false, axes: vec![], features: vec![], palette: None, ellipsis: None }),
+        Node::Text(TextNode { common: common("t"), content: lit_text("hi"), style_token: "nope-style".into(), wrap: false, max_lines: None, selectable: false, axes: vec![], features: vec![], palette: None, ellipsis: None, spans: None }),
     ]);
     let (_, rendered) = inline(root, &pixels(1.0), &ScrollOffsets::default());
     let magenta = rgba_u8(255, 0, 255, 255);
@@ -548,6 +548,7 @@ fn wrapping_text_is_one_command_per_engine_line_at_the_node_origin() {
         features: vec![],
         palette: None,
         ellipsis: None,
+        spans: None,
     })]);
     let width = BoxStyle { size: size2(px(34.0), DimensionVal::Auto), ..plain() };
     let root = if let Node::Box(mut b) = root { b.style.size = width.size; Node::Box(b) } else { unreachable!() };
@@ -568,7 +569,7 @@ fn wrapping_text_is_one_command_per_engine_line_at_the_node_origin() {
 
 #[test]
 fn leaves_draw_what_this_cut_owns() {
-    let error_text = Node::Text(TextNode { common: common("e"), content: ValString::Bind(item_bind(path(&["Nope"]))), style_token: "body".into(), wrap: false, max_lines: None, selectable: false, axes: vec![], features: vec![], palette: None, ellipsis: None });
+    let error_text = Node::Text(TextNode { common: common("e"), content: ValString::Bind(item_bind(path(&["Nope"]))), style_token: "body".into(), wrap: false, max_lines: None, selectable: false, axes: vec![], features: vec![], palette: None, ellipsis: None, spans: None });
     let use_node = Node::Use(UseNode {
         common: common("u"),
         composition: CompositionRef { publisher: "nobody".into(), name: seg("missing"), version: ver(1) },
@@ -667,7 +668,7 @@ fn random_documents_render_without_panic_balanced_and_equal() {
             let pick = next();
             match (pick % 13, depth) {
                 (0, _) => embed(&id, sizes[(next() % 10) as usize].max(0.0), sizes[(next() % 10) as usize].max(0.0)),
-                (1, _) => Node::Text(TextNode { common: common(&id), content: lit_text("some wrapping words"), style_token: tokens[(next() % 4) as usize].into(), wrap: next() % 2 == 0, max_lines: None, selectable: false, axes: vec![], features: vec![], palette: None, ellipsis: None }),
+                (1, _) => Node::Text(TextNode { common: common(&id), content: lit_text("some wrapping words"), style_token: tokens[(next() % 4) as usize].into(), wrap: next() % 2 == 0, max_lines: None, selectable: false, axes: vec![], features: vec![], palette: None, ellipsis: None, spans: None }),
                 (3, _) => Node::Toggle(ToggleNode { common: common(&id), checked: lit_bool(next() % 2 == 0), on_change: command("dismiss") }),
                 (4, _) => Node::Slider(SliderNode {
                     common: common(&id),
@@ -2060,6 +2061,8 @@ fn text_style_axes_palette_and_shadow_forward_into_render_ir() {
             palette: Some(2),
             shadow: Some(shadow),
             underline: false,
+            bold: false,
+            italic: false,
         },
     );
     let node = Node::Text(TextNode {
@@ -2073,6 +2076,7 @@ fn text_style_axes_palette_and_shadow_forward_into_render_ir() {
         features: vec![],
         palette: None,
         ellipsis: None,
+        spans: None,
     });
     let tree = bind(&mut MemState::new(), &surface_of(flat("root", plain(), vec![node]))).unwrap();
     let frame = pixels(1.0);
@@ -2583,6 +2587,7 @@ fn repeat_text_overrides_and_had_invalid_outside_line_loop() {
             features: vec![],
             palette: Some(count(4)),
             ellipsis: None,
+            spans: None,
         })),
     });
 
@@ -2598,6 +2603,7 @@ fn repeat_text_overrides_and_had_invalid_outside_line_loop() {
         features: vec![],
         palette: None,
         ellipsis: None,
+        spans: None,
     });
     let zero_lines_bad = Node::Text(TextNode {
         common: common("zero-bad"),
@@ -2615,6 +2621,7 @@ fn repeat_text_overrides_and_had_invalid_outside_line_loop() {
         }],
         palette: None,
         ellipsis: None,
+        spans: None,
     });
 
     let doc = surface_of(flat("root", plain(), vec![repeat, empty_bad, zero_lines_bad]));
@@ -3026,6 +3033,8 @@ fn text_style_underline_emits_one_px_fill_rect_per_line() {
             palette: None,
             shadow: None,
             underline: true,
+            bold: false,
+            italic: false,
         },
     );
     let root = Node::Text(TextNode {
@@ -3039,6 +3048,7 @@ fn text_style_underline_emits_one_px_fill_rect_per_line() {
         features: vec![],
         palette: None,
         ellipsis: None,
+        spans: None,
     });
     let tree = bind(&mut MemState::new(), &surface_of(root)).expect("resolves");
     let f = pixels(1.0);
@@ -3080,6 +3090,8 @@ fn text_style_underline_emits_one_px_fill_rect_per_line() {
             palette: None,
             shadow: None,
             underline: true,
+            bold: false,
+            italic: false,
         },
     );
     let h_root = Node::Text(TextNode {
@@ -3093,6 +3105,7 @@ fn text_style_underline_emits_one_px_fill_rect_per_line() {
         features: vec![],
         palette: None,
         ellipsis: None,
+        spans: None,
     });
     let h_tree = bind(&mut MemState::new(), &surface_of(h_root)).expect("resolves");
     let h_laid = layout(&h_tree, &f, &mut *measure(&f)).unwrap();

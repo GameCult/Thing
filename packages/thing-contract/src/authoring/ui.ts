@@ -62,6 +62,7 @@ import {
   type StyleClass,
   type StyleOverride,
   type SurfaceDocument,
+  type TextSpan,
   type TranslateVal,
   type WidgetManifest,
   type WidgetSpan,
@@ -245,6 +246,15 @@ export interface BoxInput extends NodeCommonInput {
   readonly tooltipNode?: Node | null;
 }
 
+export interface TextSpanInput {
+  readonly text: ValStringInput;
+  readonly styleToken?: string | null;
+  readonly color?: ColorInput | null;
+  readonly bold?: boolean | null;
+  readonly italic?: boolean | null;
+  readonly underline?: boolean | null;
+}
+
 export interface TextInput extends NodeCommonInput {
   readonly styleToken?: string;
   readonly wrap?: boolean;
@@ -254,6 +264,7 @@ export interface TextInput extends NodeCommonInput {
   readonly axes?: readonly FontAxis[];
   readonly features?: readonly FontFeature[];
   readonly palette?: number | null;
+  readonly spans?: readonly (TextSpan | TextSpanInput)[] | null;
 }
 
 export interface PlotSeriesInput {
@@ -262,6 +273,17 @@ export interface PlotSeriesInput {
   readonly strokePaint?: FillInput | null;
   readonly fillPaint?: FillInput | null;
   readonly strokeWidth?: ValF64Input | null;
+}
+
+function toTextSpan(span: TextSpan | TextSpanInput): TextSpan {
+  return {
+    text: toValString(span.text),
+    styleToken: span.styleToken ?? null,
+    color: span.color != null ? toColorVal(span.color) : null,
+    bold: span.bold ?? null,
+    italic: span.italic ?? null,
+    underline: span.underline ?? null,
+  };
 }
 
 function isBuiltPlotSeries(s: PlotSeries | PlotSeriesInput): s is PlotSeries {
@@ -797,7 +819,22 @@ export const ui = {
       features: opts.features ?? [],
       palette: opts.palette ?? null,
       ellipsis: opts.ellipsis ?? null,
+      spans: opts.spans != null ? opts.spans.map(toTextSpan) : null,
     };
+  },
+
+  textSpan(
+    text: ValStringInput,
+    opts: Omit<TextSpanInput, "text"> = {},
+  ): TextSpan {
+    return toTextSpan({ text, ...opts });
+  },
+
+  richText(
+    spans: readonly (TextSpan | TextSpanInput)[],
+    opts: TextInput = {},
+  ): Node {
+    return ui.text("", { ...opts, spans });
   },
 
   button(

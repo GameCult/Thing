@@ -86,6 +86,7 @@ fn param_text(id: &str, name: &str) -> Node {
         features: vec![],
         palette: None,
         ellipsis: None,
+        spans: None,
     })
 }
 

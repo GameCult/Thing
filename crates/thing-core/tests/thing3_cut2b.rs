@@ -1069,6 +1069,7 @@ fn native_tooltip_lifecycle_zero_spin_clock_guard_placement_and_dismissal() {
         features: vec![],
         palette: None,
         ellipsis: None,
+        spans: None,
     });
     let unpainted_card = Node::Box(BoxNode {
         common: NodeCommon { tooltip: Some(ValString::Bind(bind_member("tip", "Msg"))), ..common("kpi-card") },

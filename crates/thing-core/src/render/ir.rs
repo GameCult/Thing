@@ -314,6 +314,7 @@ pub enum TextRunRef {
         glyphs: IrSpan<Glyph>,
         axes: IrSpan<FontAxis>,
         palette: Option<u32>,
+        synth: u8,
     },
 }
 
@@ -802,7 +803,7 @@ pub fn validate(ir: &RenderIr) -> Result<(), RenderIrError> {
                     return Err(RenderIrError::InvalidGeometry("Text origin must be finite"));
                 }
                 match run {
-                    TextRunRef::Glyphs { font: _, size, glyphs, axes, palette: _ } => {
+                    TextRunRef::Glyphs { font: _, size, glyphs, axes, palette: _, synth: _ } => {
                         if !size.is_finite() || size <= 0.0 {
                             return Err(RenderIrError::InvalidText("Text size must be finite and positive"));
                         }

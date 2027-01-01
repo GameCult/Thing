@@ -2,7 +2,7 @@
 //! fallback chain, and UAX #14 line-breaking engine.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::ops::Range;
 
@@ -13,8 +13,9 @@ use icu_segmenter::options::LineBreakOptions;
 use icu_segmenter::{LineSegmenter, LineSegmenterBorrowed};
 use thing_core::bind::Bound;
 use thing_core::layout::{
-    Avail, Constraint, FontAxis, FontFeature, FontId, FontTag, Glyph, Leaf, Measure, Run, Stop,
-    TextDir, TextLayout, TextLine, TextRequest, TextRunSpan,
+    Avail, Constraint, FontAxis, FontFeature, FontId, FontTag, Glyph, Leaf, Measure, Run,
+    SYNTH_BOLD, SYNTH_ITALIC, Stop, TextDir, TextLayout, TextLine, TextRequest, TextRunSpan,
+    TextSpanInput,
 };
 use thing_core::theme::Theme;
 use unicode_bidi::{BidiClass, BidiInfo, Level, bidi_class};
@@ -165,6 +166,23 @@ impl FontFallbackChain {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct SynthStyle(pub u8);
+
+impl SynthStyle {
+    pub const NONE: Self = Self(0);
+    pub const BOLD: Self = Self(SYNTH_BOLD);
+    pub const ITALIC: Self = Self(SYNTH_ITALIC);
+
+    pub const fn contains(self, other: Self) -> bool {
+        (self.0 & other.0) == other.0
+    }
+
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct RichSpan<'a> {
     pub text: &'a str,
@@ -172,6 +190,8 @@ pub struct RichSpan<'a> {
     pub size_px: f32,
     pub axes: &'a [FontAxis],
     pub features: &'a [FontFeature],
+    pub bold: bool,
+    pub italic: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -238,6 +258,7 @@ pub struct ShapedRun {
     pub face: FaceId,
     pub axes: QuantizedAxes,
     pub size_px: f32,
+    pub synth: SynthStyle,
     pub dir: TextDir,
     pub source: (u32, u32),
     pub x_offset: f32,
@@ -267,6 +288,9 @@ pub struct ShapedParagraph {
 /// Backend face operations required by [`TextEngine`].
 pub trait FontBackend: Send + 'static {
     fn face_upem(&self, face: FaceId) -> Result<u16, FontError>;
+    fn has_axis(&self, _face: FaceId, _tag: FontTag) -> Result<bool, FontError> {
+        Ok(false)
+    }
     fn font_metrics(&mut self, face: FaceId, axes: &[FontAxis]) -> Result<FontMetrics, FontError>;
     fn nominal_glyph(
         &mut self,
@@ -300,11 +324,14 @@ struct ResolvedStyle {
     size: f32,
     axes: Vec<FontAxis>,
     features: Vec<FontFeature>,
+    bold: bool,
+    italic: bool,
 }
 
 pub struct TextEngine<B: FontBackend> {
     backend: B,
     fonts: Vec<RegisteredFont>,
+    variants: HashMap<(FaceId, bool, bool), FaceId>,
     styles: BTreeMap<String, ResolvedStyle>,
     theme_errors: Vec<(String, FontError)>,
     fallback: FontFallbackChain,
@@ -322,6 +349,7 @@ impl<B: FontBackend> TextEngine<B> {
         let mut engine = Self {
             backend,
             fonts: Vec::new(),
+            variants: HashMap::new(),
             styles: BTreeMap::new(),
             theme_errors: Vec::new(),
             fallback: FontFallbackChain::new(),
@@ -329,6 +357,64 @@ impl<B: FontBackend> TextEngine<B> {
         };
         engine.set_theme(&Theme::std());
         engine
+    }
+
+    pub fn register_face_variant(
+        &mut self,
+        base: FaceId,
+        bold: bool,
+        italic: bool,
+        variant: FaceId,
+    ) -> Result<(), FontError> {
+        let _ = self.backend.face_upem(base)?;
+        let _ = self.backend.face_upem(variant)?;
+        self.variants.insert((base, bold, italic), variant);
+        Ok(())
+    }
+
+    fn resolve_face_style(
+        &self,
+        base_face: FaceId,
+        explicit_axes: &[FontAxis],
+        want_bold: bool,
+        want_italic: bool,
+    ) -> Result<(FaceId, Vec<FontAxis>, SynthStyle), FontError> {
+        if !want_bold && !want_italic {
+            return Ok((base_face, explicit_axes.to_vec(), SynthStyle::NONE));
+        }
+        if let Some(&var_face) = self.variants.get(&(base_face, want_bold, want_italic)) {
+            return Ok((var_face, explicit_axes.to_vec(), SynthStyle::NONE));
+        }
+        let (cur_face, need_bold, need_italic) = if want_bold && want_italic {
+            if let Some(&bold_face) = self.variants.get(&(base_face, true, false)) {
+                (bold_face, false, true)
+            } else if let Some(&italic_face) = self.variants.get(&(base_face, false, true)) {
+                (italic_face, true, false)
+            } else {
+                (base_face, true, true)
+            }
+        } else {
+            (base_face, want_bold, want_italic)
+        };
+        let mut axes = explicit_axes.to_vec();
+        let mut synth = SynthStyle::NONE;
+        if need_bold && !axes.iter().any(|a| a.tag == FontTag::WGHT) {
+            if self.backend.has_axis(cur_face, FontTag::WGHT)? {
+                axes.push(FontAxis { tag: FontTag::WGHT, value: 700.0 });
+            } else {
+                synth = synth.union(SynthStyle::BOLD);
+            }
+        }
+        if need_italic && !axes.iter().any(|a| a.tag == FontTag::ITAL || a.tag == FontTag::SLNT) {
+            if self.backend.has_axis(cur_face, FontTag::ITAL)? {
+                axes.push(FontAxis { tag: FontTag::ITAL, value: 1.0 });
+            } else if self.backend.has_axis(cur_face, FontTag::SLNT)? {
+                axes.push(FontAxis { tag: FontTag::SLNT, value: -10.0 });
+            } else {
+                synth = synth.union(SynthStyle::ITALIC);
+            }
+        }
+        Ok((cur_face, axes, synth))
     }
 
     pub fn backend(&self) -> &B {
@@ -511,6 +597,8 @@ impl<B: FontBackend> TextEngine<B> {
                         size: font_size,
                         axes: None,
                         glyphs: Vec::new(),
+                        synth: 0,
+                        span_index: None,
                     }],
                     source: (start_u32, end_u32),
                     stops,
@@ -553,11 +641,37 @@ impl<B: FontBackend> TextEngine<B> {
             return Ok(ShapedParagraph::default());
         }
 
-        // Concatenate spans and record span byte offsets.
-        let total_cap: usize = req.spans.iter().map(|s| s.text.len()).sum();
-        let mut full_text = String::with_capacity(total_cap);
-        let mut span_ranges: Vec<(usize, usize)> = Vec::with_capacity(req.spans.len());
+        // Resolve font variants, variable-axis bold/italic, and synthesis flags per span.
+        let mut resolved_faces: Vec<FaceId> = Vec::with_capacity(req.spans.len());
+        let mut resolved_axes_bufs: Vec<Vec<FontAxis>> = Vec::with_capacity(req.spans.len());
+        let mut span_synths: Vec<SynthStyle> = Vec::with_capacity(req.spans.len());
         for span in req.spans {
+            let (face, axes, synth) =
+                self.resolve_face_style(span.face, span.axes, span.bold, span.italic)?;
+            resolved_faces.push(face);
+            resolved_axes_bufs.push(axes);
+            span_synths.push(synth);
+        }
+        let resolved_spans: Vec<RichSpan<'_>> = req
+            .spans
+            .iter()
+            .enumerate()
+            .map(|(i, span)| RichSpan {
+                text: span.text,
+                face: resolved_faces[i],
+                size_px: span.size_px,
+                axes: &resolved_axes_bufs[i],
+                features: span.features,
+                bold: false,
+                italic: false,
+            })
+            .collect();
+
+        // Concatenate spans and record span byte offsets.
+        let total_cap: usize = resolved_spans.iter().map(|s| s.text.len()).sum();
+        let mut full_text = String::with_capacity(total_cap);
+        let mut span_ranges: Vec<(usize, usize)> = Vec::with_capacity(resolved_spans.len());
+        for span in &resolved_spans {
             let start = full_text.len();
             full_text.push_str(span.text);
             let end = full_text.len();
@@ -578,11 +692,11 @@ impl<B: FontBackend> TextEngine<B> {
 
         // Palette of resolved (face, QuantizedAxes, axes, upem) variants for this call.
         let mut variants: Vec<ResolvedVariant> = Vec::new();
-        let mut span_variants: Vec<usize> = Vec::with_capacity(req.spans.len());
-        let mut span_fb_variants: Vec<Vec<usize>> = Vec::with_capacity(req.spans.len());
+        let mut span_variants: Vec<usize> = Vec::with_capacity(resolved_spans.len());
+        let mut span_fb_variants: Vec<Vec<usize>> = Vec::with_capacity(resolved_spans.len());
 
         let fallback_entries = self.fallback.entries().to_vec();
-        for span in req.spans {
+        for span in &resolved_spans {
             let primary_idx = intern_variant(&mut variants, &self.backend, span.face, span.axes)?;
             span_variants.push(primary_idx);
             let mut fb_idxs = Vec::with_capacity(fallback_entries.len());
@@ -643,9 +757,11 @@ impl<B: FontBackend> TextEngine<B> {
                             "",
                             para.full_range.start,
                             base_dir,
-                            req.spans,
+                            &resolved_spans,
+                            &span_ranges,
                             &span_variants,
                             &span_fb_variants,
+                            &span_synths,
                             &mut variants,
                             &empty_clusters,
                             0,
@@ -665,7 +781,7 @@ impl<B: FontBackend> TextEngine<B> {
                         let var = &variants[span_variants[span_idx]];
                         let fm = self.backend.font_metrics(var.face, &var.axes)?;
                         let metrics =
-                            TextLineMetrics::from_font_metrics(fm, req.spans[span_idx].size_px);
+                            TextLineMetrics::from_font_metrics(fm, resolved_spans[span_idx].size_px);
                         let byte = para.full_range.start as u32;
                         shaped_lines.push(ShapedLine {
                             y: 0.0,
@@ -764,7 +880,7 @@ impl<B: FontBackend> TextEngine<B> {
                 &mut self.shape_scratch,
                 para_content,
                 para_global_start,
-                req.spans,
+                &resolved_spans,
                 &span_ranges,
                 &variants,
                 &mut clusters,
@@ -824,9 +940,11 @@ impl<B: FontBackend> TextEngine<B> {
                             para_content,
                             para_global_start,
                             base_dir,
-                            req.spans,
+                            &resolved_spans,
+                            &span_ranges,
                             &span_variants,
                             &span_fb_variants,
+                            &span_synths,
                             &mut variants,
                             &clusters,
                             cand_start,
@@ -852,9 +970,10 @@ impl<B: FontBackend> TextEngine<B> {
                             &bidi,
                             bidi_para,
                             base_dir,
-                            req.spans,
+                            &resolved_spans,
                             &span_ranges,
                             &span_variants,
+                            &span_synths,
                             &variants,
                             &clusters,
                             line,
@@ -883,7 +1002,7 @@ impl<B: FontBackend> TextEngine<B> {
                         let var = &variants[span_variants[span_idx]];
                         let fm = self.backend.font_metrics(var.face, &var.axes)?;
                         let metrics =
-                            TextLineMetrics::from_font_metrics(fm, req.spans[span_idx].size_px);
+                            TextLineMetrics::from_font_metrics(fm, resolved_spans[span_idx].size_px);
                         shaped_lines.push(ShapedLine {
                             y: 0.0,
                             metrics,
@@ -930,9 +1049,10 @@ impl<B: FontBackend> TextEngine<B> {
                                 &bidi,
                                 bidi_para,
                                 base_dir,
-                                req.spans,
+                                &resolved_spans,
                                 &span_ranges,
                                 &span_variants,
+                                &span_synths,
                                 &variants,
                                 &clusters,
                                 &line,
@@ -995,11 +1115,13 @@ impl<B: FontBackend> TextEngine<B> {
     fn build_ellipsized_line(
         &mut self,
         para_content: &str,
-        para_global_start: usize,
+        _para_global_start: usize,
         base_dir: TextDir,
         spans: &[RichSpan<'_>],
+        span_ranges: &[(usize, usize)],
         span_variants: &[usize],
         span_fb_variants: &[Vec<usize>],
+        span_synths: &[SynthStyle],
         variants: &mut Vec<ResolvedVariant>,
         clusters: &[ClusterInfo],
         cand_start_ci: usize,
@@ -1013,39 +1135,48 @@ impl<B: FontBackend> TextEngine<B> {
         prop_names: PropertyNamesShortBorrowed<'_, Script>,
         collect_stops: bool,
     ) -> Result<(ShapedLine, f32), FontError> {
-        let span_idx = if cand_end_ci > cand_start_ci {
+        let initial_span_idx = if cand_end_ci > cand_start_ci {
             clusters[cand_end_ci - 1].span_index
         } else {
             fallback_span
         };
-        let span = &spans[span_idx];
         let ellipsis_str = "\u{2026}";
         let ellipsis_script = resolve_paragraph_scripts(ellipsis_str, swe, prop_names)
             .first()
             .map_or(FontTag(*b"Latn"), |x| x.2);
-        let ellipsis_variant_idx = resolve_cluster_variant(
+        let measure_ellipsis = |backend: &mut B,
+                                shape_scratch: &mut Vec<_>,
+                                variants: &mut Vec<ResolvedVariant>,
+                                span_idx: usize|
+         -> Result<(usize, f32), FontError> {
+            let v_idx = resolve_cluster_variant(
+                backend,
+                variants,
+                span_variants[span_idx],
+                &span_fb_variants[span_idx],
+                ellipsis_str,
+            )?;
+            let ev = &variants[v_idx];
+            backend.shape_utf8(
+                ev.face,
+                &ev.axes,
+                ellipsis_str,
+                base_dir,
+                ellipsis_script,
+                &[],
+                shape_scratch,
+            )?;
+            let ev_scale = spans[span_idx].size_px / f32::from(ev.upem);
+            let adv: f32 = shape_scratch.iter().map(|sg| (sg.x_adv as f32) * ev_scale).sum();
+            Ok((v_idx, adv))
+        };
+        let mut cached_el_span = initial_span_idx;
+        let (mut ellipsis_variant_idx, mut ellipsis_adv) = measure_ellipsis(
             &mut self.backend,
-            variants,
-            span_variants[span_idx],
-            &span_fb_variants[span_idx],
-            ellipsis_str,
-        )?;
-        let ev = &variants[ellipsis_variant_idx];
-        self.backend.shape_utf8(
-            ev.face,
-            &ev.axes,
-            ellipsis_str,
-            base_dir,
-            ellipsis_script,
-            &[],
             &mut self.shape_scratch,
+            variants,
+            initial_span_idx,
         )?;
-        let ev_scale = span.size_px / f32::from(ev.upem);
-        let ellipsis_adv: f32 = self
-            .shape_scratch
-            .iter()
-            .map(|sg| (sg.x_adv as f32) * ev_scale)
-            .sum();
 
         let empty_line = |backend: &mut B,
                           variants: &[ResolvedVariant],
@@ -1074,8 +1205,17 @@ impl<B: FontBackend> TextEngine<B> {
             ))
         };
 
-        if max_w.is_some_and(|w| w + 1e-5 < ellipsis_adv) {
-            return empty_line(&mut self.backend, variants, span_variants[span_idx], span.size_px);
+        let single_span_cand = cand_start_ci == cand_end_ci
+            || clusters[cand_start_ci..cand_end_ci]
+                .iter()
+                .all(|c| c.span_index == initial_span_idx);
+        if single_span_cand && max_w.is_some_and(|w| w + 1e-5 < ellipsis_adv) {
+            return empty_line(
+                &mut self.backend,
+                variants,
+                span_variants[initial_span_idx],
+                spans[initial_span_idx].size_px,
+            );
         }
 
         let mut trim_end = cand_end_ci;
@@ -1089,6 +1229,22 @@ impl<B: FontBackend> TextEngine<B> {
                     .iter()
                     .map(|c| c.advance)
                     .sum();
+                let tail_span = if non_ws > cand_start_ci {
+                    clusters[non_ws - 1].span_index
+                } else if cand_end_ci > cand_start_ci {
+                    clusters[cand_start_ci].span_index
+                } else {
+                    fallback_span
+                };
+                if tail_span != cached_el_span {
+                    (ellipsis_variant_idx, ellipsis_adv) = measure_ellipsis(
+                        &mut self.backend,
+                        &mut self.shape_scratch,
+                        variants,
+                        tail_span,
+                    )?;
+                    cached_el_span = tail_span;
+                }
                 if prefix_w + ellipsis_adv <= w + 1e-5 {
                     trim_end = non_ws;
                     break;
@@ -1106,21 +1262,84 @@ impl<B: FontBackend> TextEngine<B> {
         }
 
         loop {
-            let (kept_str, kept_global_start, kept_global_end) = if trim_end > cand_start_ci {
-                let ks = clusters[cand_start_ci].para_range.start;
-                let ke = clusters[trim_end - 1].para_range.end;
+            let orig_slice = if trim_end > cand_start_ci {
+                &clusters[cand_start_ci..trim_end]
+            } else {
+                &[]
+            };
+            let last_span_idx = if let Some(last) = orig_slice.last() {
+                last.span_index
+            } else if cand_end_ci > cand_start_ci {
+                clusters[cand_start_ci].span_index
+            } else {
+                fallback_span
+            };
+            if last_span_idx != cached_el_span {
+                ellipsis_variant_idx = resolve_cluster_variant(
+                    &mut self.backend,
+                    variants,
+                    span_variants[last_span_idx],
+                    &span_fb_variants[last_span_idx],
+                    ellipsis_str,
+                )?;
+                cached_el_span = last_span_idx;
+            }
+
+            let (kept_str, ks, kept_global_start, kept_global_end) = if !orig_slice.is_empty() {
+                let ks = orig_slice[0].para_range.start;
+                let ke = orig_slice[orig_slice.len() - 1].para_range.end;
                 (
                     &para_content[ks..ke],
-                    clusters[cand_start_ci].global_range.0 as usize,
-                    clusters[trim_end - 1].global_range.1,
+                    ks,
+                    orig_slice[0].global_range.0 as usize,
+                    orig_slice[orig_slice.len() - 1].global_range.1,
                 )
             } else {
-                ("", line_source.0 as usize, line_source.0)
+                ("", 0, line_source.0 as usize, line_source.0)
             };
             let kept_len = kept_str.len();
             let mut trunc_text = String::with_capacity(kept_len + ellipsis_str.len());
             trunc_text.push_str(kept_str);
             trunc_text.push_str(ellipsis_str);
+
+            let mut kept_orig_spans: Vec<usize> = Vec::new();
+            let mut trunc_span_ranges: Vec<(usize, usize)> = Vec::new();
+            let mut trunc_span_variants: Vec<usize> = Vec::new();
+            let mut trunc_span_synths: Vec<SynthStyle> = Vec::new();
+            let mut trunc_feature_bufs: Vec<Vec<FontFeature>> = Vec::new();
+
+            if orig_slice.is_empty() {
+                kept_orig_spans.push(last_span_idx);
+                trunc_span_ranges.push((0, trunc_text.len()));
+                trunc_span_variants.push(span_variants[last_span_idx]);
+                trunc_span_synths.push(span_synths[last_span_idx]);
+                trunc_feature_bufs.push(Vec::new());
+            } else {
+                let mut grp_start = 0usize;
+                while grp_start < orig_slice.len() {
+                    let orig_si = orig_slice[grp_start].span_index;
+                    let mut grp_end = grp_start + 1;
+                    while grp_end < orig_slice.len() && orig_slice[grp_end].span_index == orig_si {
+                        grp_end += 1;
+                    }
+                    let is_last_grp = grp_end == orig_slice.len();
+                    let trunc_s = orig_slice[grp_start].para_range.start - ks;
+                    let trunc_e = (orig_slice[grp_end - 1].para_range.end - ks)
+                        + if is_last_grp { ellipsis_str.len() } else { 0 };
+                    let orig_rel_s =
+                        orig_slice[grp_start].global_range.0 - span_ranges[orig_si].0 as u32;
+                    let orig_rel_e =
+                        orig_slice[grp_end - 1].global_range.1 - span_ranges[orig_si].0 as u32;
+                    let mut feats = Vec::new();
+                    slice_features(spans[orig_si].features, orig_rel_s, orig_rel_e, &mut feats);
+                    kept_orig_spans.push(orig_si);
+                    trunc_span_ranges.push((trunc_s, trunc_e));
+                    trunc_span_variants.push(span_variants[orig_si]);
+                    trunc_span_synths.push(span_synths[orig_si]);
+                    trunc_feature_bufs.push(feats);
+                    grp_start = grp_end;
+                }
+            }
 
             let explicit_level = Some(if base_dir == TextDir::Rtl {
                 Level::rtl()
@@ -1155,21 +1374,24 @@ impl<B: FontBackend> TextEngine<B> {
                 char_cursor = scan;
 
                 let is_ellipsis_cluster = g_start >= kept_len;
-                let variant_idx = if is_ellipsis_cluster {
-                    ellipsis_variant_idx
+                let (trunc_span_idx, variant_idx) = if is_ellipsis_cluster {
+                    (kept_orig_spans.len() - 1, ellipsis_variant_idx)
                 } else {
-                    let orig_para_start =
-                        clusters[cand_start_ci].para_range.start + g_start;
-                    let orig_slice = &clusters[cand_start_ci..trim_end];
+                    let orig_para_start = ks + g_start;
                     let pos = orig_slice
                         .partition_point(|c| c.para_range.start <= orig_para_start)
                         .saturating_sub(1);
-                    orig_slice[pos].variant_idx
+                    let orig_c = &orig_slice[pos];
+                    let trunc_si = kept_orig_spans
+                        .iter()
+                        .position(|&s| s == orig_c.span_index)
+                        .expect("kept_orig_spans contains every span in orig_slice");
+                    (trunc_si, orig_c.variant_idx)
                 };
                 trunc_clusters.push(ClusterInfo {
                     para_range: g_start..g_end,
                     global_range: (g_start as u32, g_end as u32),
-                    span_index: 0,
+                    span_index: trunc_span_idx,
                     bidi_level: trunc_bidi.levels[g_start],
                     script_tag,
                     variant_idx,
@@ -1180,21 +1402,20 @@ impl<B: FontBackend> TextEngine<B> {
                 });
             }
 
-            let trunc_span_ranges = [(0usize, trunc_text.len())];
-            let mut kept_features = Vec::new();
-            if trim_end > cand_start_ci {
-                let rel_s = (para_global_start + clusters[cand_start_ci].para_range.start) as u32;
-                let rel_e = (para_global_start + clusters[trim_end - 1].para_range.end) as u32;
-                slice_features(span.features, rel_s, rel_e, &mut kept_features);
-            }
-            let trunc_spans = [RichSpan {
-                text: &trunc_text,
-                face: span.face,
-                size_px: span.size_px,
-                axes: span.axes,
-                features: &kept_features,
-            }];
-            let trunc_span_variants = [span_variants[span_idx]];
+            let trunc_spans: Vec<RichSpan<'_>> = kept_orig_spans
+                .iter()
+                .zip(trunc_span_ranges.iter())
+                .zip(trunc_feature_bufs.iter())
+                .map(|((&orig_si, &(ts, te)), feats)| RichSpan {
+                    text: &trunc_text[ts..te],
+                    face: spans[orig_si].face,
+                    size_px: spans[orig_si].size_px,
+                    axes: spans[orig_si].axes,
+                    features: feats.as_slice(),
+                    bold: false,
+                    italic: false,
+                })
+                .collect();
 
             shape_clusters_logical(
                 &mut self.backend,
@@ -1225,6 +1446,7 @@ impl<B: FontBackend> TextEngine<B> {
                 &trunc_spans,
                 &trunc_span_ranges,
                 &trunc_span_variants,
+                &trunc_span_synths,
                 variants,
                 &trunc_clusters,
                 &broken_line,
@@ -1241,7 +1463,12 @@ impl<B: FontBackend> TextEngine<B> {
                     }
                     continue;
                 }
-                return empty_line(&mut self.backend, variants, span_variants[span_idx], span.size_px);
+                return empty_line(
+                    &mut self.backend,
+                    variants,
+                    span_variants[last_span_idx],
+                    spans[last_span_idx].size_px,
+                );
             }
 
             let map_byte = |b: u32| -> u32 {
@@ -1253,7 +1480,7 @@ impl<B: FontBackend> TextEngine<B> {
                 }
             };
             for run in &mut shaped.runs {
-                run.span_index = span_idx;
+                run.span_index = kept_orig_spans[run.span_index];
                 run.source = (map_byte(run.source.0), map_byte(run.source.1));
                 for g in &mut run.glyphs {
                     g.cluster = map_byte(g.cluster);
@@ -1268,10 +1495,10 @@ impl<B: FontBackend> TextEngine<B> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn measure_text_impl(
+    fn measure_spans_impl(
         &mut self,
-        text: &str,
-        style_token: &str,
+        input_spans: &[TextSpanInput<'_>],
+        single_style: bool,
         wrap: bool,
         max_lines: Option<u32>,
         ellipsis: bool,
@@ -1280,53 +1507,100 @@ impl<B: FontBackend> TextEngine<B> {
         room: Avail,
         collect: Option<bool>,
     ) -> ((f32, f32), Vec<TextLine>) {
+        struct SpanPrep<'a> {
+            text: &'a str,
+            font_id: FontId,
+            face: FaceId,
+            size_px: f32,
+            axes: Vec<FontAxis>,
+            q_axes: QuantizedAxes,
+            features: Vec<FontFeature>,
+            bold: bool,
+            italic: bool,
+        }
+
         let collect_lines = collect.is_some();
         let geometry = collect.unwrap_or(false);
-        let (font_id, font_size, style_axes, style_features) = match self.resolve_style(style_token)
-        {
-            Some(s) => (s.font, s.size, s.axes.clone(), s.features.clone()),
-            None => (FontId(0), 16.0, Vec::new(), Vec::new()),
-        };
         let effective_max_lines = if ellipsis && max_lines.is_none() {
             Some(1)
         } else {
             max_lines
         };
         let cap = effective_max_lines.map_or(usize::MAX, |n| n as usize);
-        let Some(reg) = self.fonts.get(font_id.0 as usize).cloned() else {
+
+        let mut preps: Vec<SpanPrep<'_>> = Vec::with_capacity(input_spans.len());
+        let mut missing_font: Option<(FontId, f32)> = None;
+        for sp in input_spans {
+            let (font_id, font_size, style_axes, style_features, style_bold, style_italic) =
+                match self.resolve_style(sp.style_token) {
+                    Some(s) => (
+                        s.font,
+                        s.size,
+                        s.axes.clone(),
+                        s.features.clone(),
+                        s.bold,
+                        s.italic,
+                    ),
+                    None => (FontId(0), 16.0, Vec::new(), Vec::new(), false, false),
+                };
+            let Some(reg) = self.fonts.get(font_id.0 as usize).cloned() else {
+                missing_font = Some((font_id, font_size));
+                break;
+            };
+            let base = merge_axes(&reg.axes, &style_axes).unwrap_or_else(|_| reg.axes.clone());
+            let merged_axes = merge_axes(&base, node_axes).unwrap_or(base);
+            let q_axes =
+                QuantizedAxes::from_axes(&merged_axes).unwrap_or_else(|_| reg.q_axes.clone());
+            let mut features = style_features;
+            features.extend(node_features.iter().filter(|f| f.start <= f.end).copied());
+            preps.push(SpanPrep {
+                text: sp.text,
+                font_id,
+                face: reg.face,
+                size_px: font_size,
+                axes: merged_axes,
+                q_axes,
+                features,
+                bold: sp.bold.unwrap_or(style_bold),
+                italic: sp.italic.unwrap_or(style_italic),
+            });
+        }
+
+        if let Some((font_id, font_size)) = missing_font {
             if ellipsis && room == Avail::MinContent {
                 let h = if cap == 0 { 0.0 } else { font_size };
                 return ((0.0, h), Vec::new());
             }
+            let combined: String = input_spans.iter().map(|s| s.text).collect();
             let boundaries = (collect_lines && geometry).then(|| {
-                text.grapheme_indices(true)
+                combined
+                    .grapheme_indices(true)
                     .map(|(i, _)| i as u32)
-                    .chain(std::iter::once(text.len() as u32))
+                    .chain(std::iter::once(combined.len() as u32))
                     .collect()
             });
             return Self::fallback_lines(
-                text,
+                &combined,
                 font_id,
                 font_size,
                 cap,
                 collect_lines,
                 boundaries.as_ref(),
             );
-        };
+        }
 
-        let base = merge_axes(&reg.axes, &style_axes).unwrap_or_else(|_| reg.axes.clone());
-        let merged_axes = merge_axes(&base, node_axes).unwrap_or(base);
-        let primary_q_axes =
-            QuantizedAxes::from_axes(&merged_axes).unwrap_or_else(|_| reg.q_axes.clone());
-        let mut features = style_features;
-        features.extend(node_features.iter().filter(|f| f.start <= f.end).copied());
-        let spans = [RichSpan {
-            text,
-            face: reg.face,
-            size_px: font_size,
-            axes: &merged_axes,
-            features: &features,
-        }];
+        let spans: Vec<RichSpan<'_>> = preps
+            .iter()
+            .map(|p| RichSpan {
+                text: p.text,
+                face: p.face,
+                size_px: p.size_px,
+                axes: &p.axes,
+                features: &p.features,
+                bold: p.bold,
+                italic: p.italic,
+            })
+            .collect();
 
         if ellipsis && room == Avail::MinContent {
             let req = ShapeParagraph {
@@ -1374,25 +1648,32 @@ impl<B: FontBackend> TextEngine<B> {
                 .into_iter()
                 .map(|line| {
                     let mut runs_out: Vec<Run> = Vec::new();
-                    let mut spans = if geometry {
+                    let mut line_spans = if geometry {
                         Vec::with_capacity(line.runs.len())
                     } else {
                         Vec::new()
                     };
                     for run in line.runs {
+                        let run_span_index = if single_style {
+                            None
+                        } else {
+                            Some(run.span_index as u32)
+                        };
                         if geometry {
                             let a = line.x_origin + run.x_offset;
                             let b = a + run.advance;
-                            spans.push(TextRunSpan {
+                            line_spans.push(TextRunSpan {
                                 dir: run.dir,
                                 byte_range: run.source,
                                 x_min: a.min(b),
                                 x_max: a.max(b),
+                                span_index: run_span_index,
                             });
                         }
+                        let prep = &preps[run.span_index];
                         let (run_font, axes_override) =
-                            if run.face == reg.face && run.axes == primary_q_axes {
-                                (font_id, None)
+                            if run.face == prep.face && run.axes == prep.q_axes {
+                                (prep.font_id, None)
                             } else {
                                 (
                                     self.intern_default_font_id(run.face),
@@ -1400,6 +1681,7 @@ impl<B: FontBackend> TextEngine<B> {
                                 )
                             };
                         let run_size = run.size_px;
+                        let run_synth = run.synth.0;
                         let mapped_glyphs = run.glyphs.into_iter().map(|g| Glyph {
                             id: g.glyph_id,
                             x: g.x,
@@ -1409,11 +1691,15 @@ impl<B: FontBackend> TextEngine<B> {
                             font: prev_font,
                             size: prev_size,
                             axes: prev_axes,
+                            synth: prev_synth,
+                            span_index: prev_span_index,
                             glyphs: prev_glyphs,
                         }) = runs_out.last_mut()
                             && *prev_font == run_font
                             && *prev_size == run_size
                             && *prev_axes == axes_override
+                            && *prev_synth == run_synth
+                            && *prev_span_index == run_span_index
                         {
                             prev_glyphs.extend(mapped_glyphs);
                         } else {
@@ -1422,6 +1708,8 @@ impl<B: FontBackend> TextEngine<B> {
                                 size: run_size,
                                 axes: axes_override,
                                 glyphs: mapped_glyphs.collect(),
+                                synth: run_synth,
+                                span_index: run_span_index,
                             });
                         }
                     }
@@ -1431,7 +1719,7 @@ impl<B: FontBackend> TextEngine<B> {
                         runs: runs_out,
                         source: line.source,
                         stops: if geometry { line.stops } else { Vec::new() },
-                        spans,
+                        spans: line_spans,
                     }
                 })
                 .collect()
@@ -1475,6 +1763,8 @@ impl<B: FontBackend> Measure for TextEngine<B> {
                     size,
                     axes,
                     features,
+                    bold: style.bold,
+                    italic: style.italic,
                 },
             );
         }
@@ -1490,18 +1780,32 @@ impl<B: FontBackend> Measure for TextEngine<B> {
                 ellipsis,
                 axes,
                 features,
+                spans,
                 ..
             } => {
-                let text = match content {
-                    Bound::Text(text) => text.as_str(),
-                    _ => "",
-                };
                 let room = constraint.known[0]
                     .map(Avail::Definite)
                     .unwrap_or(constraint.available[0]);
-                let (mut size, _) = self.measure_text_impl(
-                    text,
-                    style_token,
+                let single_span;
+                let (input_spans, single_style): (&[TextSpanInput<'_>], bool) = if spans.is_empty()
+                {
+                    let text = match content {
+                        Bound::Text(text) => text.as_str(),
+                        _ => "",
+                    };
+                    single_span = [TextSpanInput {
+                        text,
+                        style_token,
+                        bold: None,
+                        italic: None,
+                    }];
+                    (&single_span, true)
+                } else {
+                    (spans.as_ref(), false)
+                };
+                let (mut size, _) = self.measure_spans_impl(
+                    input_spans,
+                    single_style,
                     *wrap,
                     *max_lines,
                     *ellipsis,
@@ -1542,9 +1846,22 @@ impl<B: FontBackend> Measure for TextEngine<B> {
     }
 
     fn text(&mut self, request: &TextRequest, width: f32) -> TextLayout {
-        let (_, lines) = self.measure_text_impl(
-            request.text,
-            request.style_token,
+        let single_span;
+        let (input_spans, single_style): (&[TextSpanInput<'_>], bool) = if request.spans.is_empty()
+        {
+            single_span = [TextSpanInput {
+                text: request.text,
+                style_token: request.style_token,
+                bold: None,
+                italic: None,
+            }];
+            (&single_span, true)
+        } else {
+            (request.spans, false)
+        };
+        let (_, lines) = self.measure_spans_impl(
+            input_spans,
+            single_style,
             request.wrap,
             request.max_lines,
             request.ellipsis,
@@ -2117,6 +2434,7 @@ fn build_shaped_line<B: FontBackend>(
     spans: &[RichSpan<'_>],
     span_ranges: &[(usize, usize)],
     span_variants: &[usize],
+    span_synths: &[SynthStyle],
     variants: &[ResolvedVariant],
     clusters: &[ClusterInfo],
     line: &BrokenLine,
@@ -2316,6 +2634,7 @@ fn build_shaped_line<B: FontBackend>(
                 face: var.face,
                 axes: var.q_axes.clone(),
                 size_px,
+                synth: span_synths[span_index],
                 dir,
                 source: (sub_global_start, sub_global_end),
                 x_offset: run_x_offset,
@@ -2401,6 +2720,7 @@ mod tests {
         upem: u16,
         metrics: FontMetrics,
         glyphs: HashMap<char, (u32, i32)>,
+        axes: Vec<FontTag>,
     }
 
     #[derive(Default)]
@@ -2410,6 +2730,17 @@ mod tests {
 
     impl MockBackend {
         fn add_face(&mut self, asc: f32, desc: f32, gap: f32, cmap: &[(char, u32, i32)]) -> FaceId {
+            self.add_face_with_axes(asc, desc, gap, cmap, &[])
+        }
+
+        fn add_face_with_axes(
+            &mut self,
+            asc: f32,
+            desc: f32,
+            gap: f32,
+            cmap: &[(char, u32, i32)],
+            axes: &[FontTag],
+        ) -> FaceId {
             let id = FaceId(self.faces.len() as u32);
             let glyphs = cmap.iter().map(|&(c, gid, adv)| (c, (gid, adv))).collect();
             self.faces.push(MockFace {
@@ -2423,6 +2754,7 @@ mod tests {
                     x_height: asc * 0.5,
                 },
                 glyphs,
+                axes: axes.to_vec(),
             });
             id
         }
@@ -2434,6 +2766,14 @@ mod tests {
                 .get(face.0 as usize)
                 .map(|f| f.upem)
                 .ok_or(FontError::UnknownFace(face))
+        }
+
+        fn has_axis(&self, face: FaceId, tag: FontTag) -> Result<bool, FontError> {
+            let f = self
+                .faces
+                .get(face.0 as usize)
+                .ok_or(FontError::UnknownFace(face))?;
+            Ok(f.axes.contains(&tag))
         }
 
         fn font_metrics(&mut self, face: FaceId, _axes: &[FontAxis]) -> Result<FontMetrics, FontError> {
@@ -2563,6 +2903,7 @@ mod tests {
                 ellipsis: false,
                 axes: &[FontAxis { tag: FontTag::WGHT, value: 700.0 }],
                 features: &[],
+                spans: std::borrow::Cow::Borrowed(&[]),
             },
             Constraint {
                 known: [None, None],
@@ -2583,6 +2924,7 @@ mod tests {
                 geometry: true,
                 axes: &[FontAxis { tag: FontTag::WGHT, value: 700.0 }],
                 features: &[],
+                spans: &[],
             },
             500.0,
         );
@@ -2651,6 +2993,7 @@ mod tests {
                     geometry: false,
                     axes: &axes,
                     features: &[],
+                    spans: &[],
                 },
                 500.0,
             );
@@ -2681,6 +3024,7 @@ mod tests {
                 geometry: false,
                 axes: &[FontAxis { tag: FontTag::WGHT, value: 700.0 }],
                 features: &[],
+                spans: &[],
             },
             500.0,
         );
@@ -2729,6 +3073,7 @@ mod tests {
                 geometry: true,
                 axes: &[],
                 features: &[],
+                spans: &[],
             },
             400.0,
         );
@@ -2748,6 +3093,7 @@ mod tests {
                 geometry: true,
                 axes: &[],
                 features: &[],
+                spans: &[],
             },
             60.0,
         );
@@ -2771,6 +3117,7 @@ mod tests {
                 geometry: false,
                 axes: &[],
                 features: &liga_on,
+                spans: &[],
             },
             200.0,
         );
@@ -2785,6 +3132,7 @@ mod tests {
                 geometry: false,
                 axes: &[],
                 features: &liga_off,
+                spans: &[],
             },
             200.0,
         );
@@ -2840,6 +3188,7 @@ mod tests {
                 geometry: false,
                 axes: &[],
                 features: &[],
+                spans: &[],
             },
             glyph_w * 4.0,
         );
@@ -2860,6 +3209,7 @@ mod tests {
                 geometry: false,
                 axes: &[],
                 features: &[],
+                spans: &[],
             },
             wrap_w,
         );
@@ -2879,6 +3229,7 @@ mod tests {
             ellipsis: true,
             axes: &[],
             features: &[],
+            spans: std::borrow::Cow::Borrowed(&[]),
         };
         let (min_w, min_h) = engine.measure(
             &leaf,
@@ -2969,6 +3320,7 @@ mod tests {
                 geometry: false,
                 axes: &[],
                 features: &[],
+                spans: &[],
             },
             ellip_w * 0.4,
         );
@@ -2987,6 +3339,7 @@ mod tests {
                 geometry: false,
                 axes: &[],
                 features: &[],
+                spans: &[],
             },
             ellip_w * 0.4,
         );
@@ -3005,6 +3358,7 @@ mod tests {
                 geometry: true,
                 axes: &[],
                 features: &[],
+                spans: &[],
             },
             body_size * 2.5,
         );
@@ -3029,6 +3383,7 @@ mod tests {
                 geometry: true,
                 axes: &[],
                 features: &[],
+                spans: &[],
             },
             body_size * 3.0,
         );
@@ -3047,6 +3402,7 @@ mod tests {
                 geometry: false,
                 axes: &[],
                 features: &[],
+                spans: &[],
             },
             // Only room for 'a' + ellipsis, not the ZWJ cluster (2000 upem = 2 * body_size).
             body_size * 1.8,
@@ -3074,6 +3430,7 @@ mod tests {
                 geometry: true,
                 axes: &[],
                 features: &[],
+                spans: &[],
             },
             body_size * 2.5,
         );
@@ -3085,5 +3442,299 @@ mod tests {
             }
         });
         assert!(has_dwim_ellip, "wrap: true + max_lines: None + ellipsis: true must ellipsize on line 1");
+    }
+
+    #[test]
+    fn build_ellipsized_line_preserves_multi_span_indices_and_features() {
+        let mut backend = MockBackend::default();
+        let cmap = [
+            ('A', 1, 500),
+            ('B', 2, 500),
+            ('C', 3, 500),
+            ('f', 4, 400),
+            ('i', 5, 300),
+            (' ', 6, 300),
+            ('l', 7, 500),
+            ('o', 8, 500),
+            ('n', 9, 500),
+            ('g', 10, 500),
+            ('t', 11, 500),
+            ('a', 12, 500),
+            ('\u{2026}', 50, 1000),
+        ];
+        let face = backend.add_face(800.0, -200.0, 100.0, &cmap);
+        let mut engine = TextEngine::new(backend);
+        let fid = engine.register_face_axes(face, &[]).unwrap();
+        let mut theme = Theme::std();
+        theme.text.get_mut("body").unwrap().font = Some(fid);
+        let size = theme.text["body"].size;
+        engine.set_theme(&theme);
+
+        // 1. Truncation inside span 2 ("A" + "B" + "C long tail") keeps span_index 0, 1, 2!
+        let spans = [
+            TextSpanInput { text: "A", style_token: "body", bold: None, italic: None },
+            TextSpanInput { text: "B", style_token: "body", bold: None, italic: None },
+            TextSpanInput { text: "C long tail", style_token: "body", bold: None, italic: None },
+        ];
+        // Room for 3 glyphs ("A", "B", "C") * 0.5*size + ellipsis (1.0*size) = 2.5*size
+        let wrap_w = size * 2.5 + 0.1;
+        let laid = engine.text(
+            &TextRequest {
+                node: "ms",
+                text: "",
+                style_token: "body",
+                wrap: false,
+                max_lines: None,
+                ellipsis: true,
+                geometry: true,
+                axes: &[],
+                features: &[],
+                spans: &spans,
+            },
+            wrap_w,
+        );
+        assert_eq!(laid.lines.len(), 1);
+        let runs = &laid.lines[0].runs;
+        assert_eq!(runs.len(), 3, "3 kept spans must not clobber or coalesce: {runs:?}");
+        let Run::Glyphs { glyphs: g0, span_index: s0, .. } = &runs[0];
+        let Run::Glyphs { glyphs: g1, span_index: s1, .. } = &runs[1];
+        let Run::Glyphs { glyphs: g2, span_index: s2, .. } = &runs[2];
+        assert_eq!(*s0, Some(0));
+        assert_eq!(*s1, Some(1));
+        assert_eq!(*s2, Some(2));
+        assert_eq!(g0.iter().map(|g| g.id).collect::<Vec<_>>(), vec![1]);
+        assert_eq!(g1.iter().map(|g| g.id).collect::<Vec<_>>(), vec![2]);
+        assert_eq!(g2.iter().map(|g| g.id).collect::<Vec<_>>(), vec![3, 50]);
+        assert_eq!(laid.lines[0].spans.len(), 3);
+        assert_eq!(laid.lines[0].spans[0].span_index, Some(0));
+        assert_eq!(laid.lines[0].spans[1].span_index, Some(1));
+        assert_eq!(laid.lines[0].spans[2].span_index, Some(2));
+
+        // 2. Narrower width trims span 2 completely -> ellipsis inherits span 1 (last kept span)!
+        let narrower_w = size * 1.5 + 0.1; // room for "A" (0.5) + "…" (1.0)
+        let laid2 = engine.text(
+            &TextRequest {
+                node: "ms2",
+                text: "",
+                style_token: "body",
+                wrap: false,
+                max_lines: None,
+                ellipsis: true,
+                geometry: true,
+                axes: &[],
+                features: &[],
+                spans: &spans,
+            },
+            narrower_w,
+        );
+        assert_eq!(laid2.lines.len(), 1);
+        assert_eq!(laid2.lines[0].runs.len(), 1);
+        let Run::Glyphs { glyphs: g_narrow, span_index: s_narrow, .. } = &laid2.lines[0].runs[0];
+        assert_eq!(*s_narrow, Some(0));
+        assert_eq!(g_narrow.iter().map(|g| g.id).collect::<Vec<_>>(), vec![1, 50]);
+    }
+
+    #[test]
+    fn register_face_variant_and_style_resolution_priority() {
+        let mut backend = MockBackend::default();
+        let cmap = [('a', 1, 500), (' ', 2, 300)];
+        let base = backend.add_face(800.0, -200.0, 0.0, &cmap);
+        let bold_f = backend.add_face(800.0, -200.0, 0.0, &cmap);
+        let italic_f = backend.add_face(800.0, -200.0, 0.0, &cmap);
+        let bold_italic_f = backend.add_face(800.0, -200.0, 0.0, &cmap);
+        let partial_base = backend.add_face(800.0, -200.0, 0.0, &cmap);
+        let partial_bold = backend.add_face(800.0, -200.0, 0.0, &cmap);
+        let var_face = backend.add_face_with_axes(
+            800.0,
+            -200.0,
+            0.0,
+            &cmap,
+            &[FontTag::WGHT, FontTag::SLNT],
+        );
+        let static_plain = backend.add_face(800.0, -200.0, 0.0, &cmap);
+
+        let mut engine = TextEngine::new(backend);
+        engine.register_face_variant(base, true, false, bold_f).unwrap();
+        engine.register_face_variant(base, false, true, italic_f).unwrap();
+        engine.register_face_variant(base, true, true, bold_italic_f).unwrap();
+        engine.register_face_variant(partial_base, true, false, partial_bold).unwrap();
+
+        // 1. Exact variants on `base`
+        let r_b = engine
+            .shape_paragraph(&ShapeParagraph {
+                spans: &[RichSpan { text: "a", face: base, size_px: 16.0, axes: &[], features: &[], bold: true, italic: false }],
+                wrap_width: None, max_lines: None, base_dir: None,
+            })
+            .unwrap();
+        assert_eq!(r_b.lines[0].runs[0].face, bold_f);
+        assert_eq!(r_b.lines[0].runs[0].synth, SynthStyle::NONE);
+
+        let r_i = engine
+            .shape_paragraph(&ShapeParagraph {
+                spans: &[RichSpan { text: "a", face: base, size_px: 16.0, axes: &[], features: &[], bold: false, italic: true }],
+                wrap_width: None, max_lines: None, base_dir: None,
+            })
+            .unwrap();
+        assert_eq!(r_i.lines[0].runs[0].face, italic_f);
+        assert_eq!(r_i.lines[0].runs[0].synth, SynthStyle::NONE);
+
+        let r_bi = engine
+            .shape_paragraph(&ShapeParagraph {
+                spans: &[RichSpan { text: "a", face: base, size_px: 16.0, axes: &[], features: &[], bold: true, italic: true }],
+                wrap_width: None, max_lines: None, base_dir: None,
+            })
+            .unwrap();
+        assert_eq!(r_bi.lines[0].runs[0].face, bold_italic_f);
+        assert_eq!(r_bi.lines[0].runs[0].synth, SynthStyle::NONE);
+
+        // 2. Partial variant `(partial_base, true, false)` + `italic=true` -> bold face + SYNTH_ITALIC
+        let r_partial = engine
+            .shape_paragraph(&ShapeParagraph {
+                spans: &[RichSpan { text: "a", face: partial_base, size_px: 16.0, axes: &[], features: &[], bold: true, italic: true }],
+                wrap_width: None, max_lines: None, base_dir: None,
+            })
+            .unwrap();
+        assert_eq!(r_partial.lines[0].runs[0].face, partial_bold);
+        assert_eq!(r_partial.lines[0].runs[0].synth, SynthStyle::ITALIC);
+
+        // 3. Variable font injects wght=700 & slnt=-10, zero synth, and respects pinned wght=500
+        let r_var = engine
+            .shape_paragraph(&ShapeParagraph {
+                spans: &[RichSpan { text: "a", face: var_face, size_px: 16.0, axes: &[], features: &[], bold: true, italic: true }],
+                wrap_width: None, max_lines: None, base_dir: None,
+            })
+            .unwrap();
+        assert_eq!(r_var.lines[0].runs[0].synth, SynthStyle::NONE);
+        assert_eq!(
+            r_var.lines[0].runs[0].axes.to_font_axes(),
+            vec![
+                FontAxis { tag: FontTag::SLNT, value: -10.0 },
+                FontAxis { tag: FontTag::WGHT, value: 700.0 },
+            ]
+        );
+        let pinned_wght = [FontAxis { tag: FontTag::WGHT, value: 500.0 }];
+        let r_pinned = engine
+            .shape_paragraph(&ShapeParagraph {
+                spans: &[RichSpan { text: "a", face: var_face, size_px: 16.0, axes: &pinned_wght, features: &[], bold: true, italic: false }],
+                wrap_width: None, max_lines: None, base_dir: None,
+            })
+            .unwrap();
+        assert_eq!(r_pinned.lines[0].runs[0].synth, SynthStyle::NONE);
+        assert_eq!(r_pinned.lines[0].runs[0].axes.to_font_axes(), pinned_wght);
+
+        // 4. Static font with no variants & no axes -> SYNTH_BOLD | SYNTH_ITALIC
+        let r_static = engine
+            .shape_paragraph(&ShapeParagraph {
+                spans: &[RichSpan { text: "a", face: static_plain, size_px: 16.0, axes: &[], features: &[], bold: true, italic: true }],
+                wrap_width: None, max_lines: None, base_dir: None,
+            })
+            .unwrap();
+        assert_eq!(r_static.lines[0].runs[0].face, static_plain);
+        assert_eq!(
+            r_static.lines[0].runs[0].synth,
+            SynthStyle::BOLD.union(SynthStyle::ITALIC)
+        );
+    }
+
+    #[test]
+    fn ellipsis_dwim_max_lines_none_preserved_for_rich_spans() {
+        let mut backend = MockBackend::default();
+        let face = backend.add_face(
+            800.0,
+            -200.0,
+            100.0,
+            &[('a', 1, 500), ('b', 2, 500), (' ', 3, 300), ('\u{2026}', 50, 1000)],
+        );
+        let mut engine = TextEngine::new(backend);
+        let fid = engine.register_face_axes(face, &[]).unwrap();
+        let mut theme = Theme::std();
+        theme.text.get_mut("body").unwrap().font = Some(fid);
+        let size = theme.text["body"].size;
+        engine.set_theme(&theme);
+
+        let spans = [
+            TextSpanInput { text: "ab ", style_token: "body", bold: None, italic: None },
+            TextSpanInput { text: "ab ab ab", style_token: "body", bold: None, italic: None },
+        ];
+        let laid = engine.text(
+            &TextRequest {
+                node: "dwim",
+                text: "",
+                style_token: "body",
+                wrap: true,
+                max_lines: None,
+                ellipsis: true,
+                geometry: false,
+                axes: &[],
+                features: &[],
+                spans: &spans,
+            },
+            size * 2.5,
+        );
+        assert_eq!(laid.lines.len(), 1, "wrap: true + max_lines: None + ellipsis: true must clamp to 1 line");
+        let last_gid = laid.lines[0].runs.last().and_then(|r| match r {
+            Run::Glyphs { glyphs, .. } => glyphs.last().map(|g| g.id),
+        });
+        assert_eq!(last_gid, Some(50));
+    }
+
+    #[test]
+    fn build_ellipsized_line_recomputes_ellipsis_advance_across_span_sizes() {
+        let mut backend = MockBackend::default();
+        // 'A' = 600 upem (6px at 10px), '\u{2026}' = 1000 upem (10px at 10px, 32px at 32px).
+        // With wrap: false and width 32px, candidate line holds "AAAABB".
+        // Trimming drops trailing 32px "BB" and enters 10px "AAAA": "AAA…" = 18 + 10 = 28px <= 32px.
+        // Without recomputing ellipsis_adv on span change, 32px ellipsis_adv would wipe all 'A's!
+        let face = backend.add_face(
+            800.0,
+            -200.0,
+            100.0,
+            &[('A', 10, 600), ('B', 20, 1000), ('\u{2026}', 99, 1000)],
+        );
+        let mut engine = TextEngine::new(backend);
+        let fid = engine.register_face_axes(face, &[]).unwrap();
+        let mut theme = Theme::std();
+        let mut small = theme.text["body"].clone();
+        small.font = Some(fid);
+        small.size = 10.0;
+        let mut big = small.clone();
+        big.size = 32.0;
+        theme.text.insert("small".into(), small);
+        theme.text.insert("big".into(), big);
+        engine.set_theme(&theme);
+
+        let spans = [
+            TextSpanInput { text: "AAAA", style_token: "small", bold: None, italic: None },
+            TextSpanInput { text: "BB", style_token: "big", bold: None, italic: None },
+        ];
+        let laid = engine.text(
+            &TextRequest {
+                node: "el_sz",
+                text: "",
+                style_token: "small",
+                wrap: false,
+                max_lines: Some(1),
+                ellipsis: true,
+                geometry: false,
+                axes: &[],
+                features: &[],
+                spans: &spans,
+            },
+            32.0,
+        );
+
+        assert_eq!(laid.lines.len(), 1);
+        let glyph_ids: Vec<u32> = laid.lines[0]
+            .runs
+            .iter()
+            .flat_map(|r| match r {
+                Run::Glyphs { glyphs, .. } => glyphs.iter().map(|g| g.id),
+            })
+            .collect();
+        assert_eq!(
+            glyph_ids,
+            vec![10, 10, 10, 99],
+            "expected 'AAA…' to survive alongside ellipsis, got {glyph_ids:?}"
+        );
     }
 }

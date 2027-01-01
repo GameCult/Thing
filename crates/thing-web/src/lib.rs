@@ -594,6 +594,8 @@ fn build_theme(
                 palette: None,
                 shadow: None,
                 underline: (flags & STYLE_FLAG_UNDERLINE) != 0,
+                bold: false,
+                italic: false,
             },
         );
     }
@@ -1593,7 +1595,7 @@ impl WebHost {
                     }
                 }
                 RenderOp::Text { origin, run, color, shadow } => match run {
-                    TextRunRef::Glyphs { font, size, glyphs, axes, palette: _ } => {
+                    TextRunRef::Glyphs { font, size, glyphs, axes, palette: _, synth: _ } => {
                         let sh = shadow.map_or(NO_INDEX, |s| s.index);
                         frame.op_kinds.push(OP_TEXT);
                         frame.op_data.extend_from_slice(&[
@@ -2814,6 +2816,7 @@ mod tests {
                 features: vec![],
                 palette: None,
                 ellipsis: None,
+                spans: None,
             })],
             on_activate: build::command("run"),
             enabled: build::lit_bool(true),
@@ -3618,6 +3621,7 @@ mod tests {
                     features: vec![],
                     palette: None,
                     ellipsis: None,
+                    spans: None,
                 })],
                 on_pointer: None,
                 on_wheel: None,
@@ -4023,6 +4027,7 @@ mod tests {
                         features: vec![],
                         palette: None,
                         ellipsis: None,
+                        spans: None,
                     }),
                     Node::TextInput(thing_contract::TextInputNode {
                         common: build::common("ti"),

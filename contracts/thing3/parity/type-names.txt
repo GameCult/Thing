@@ -279,6 +279,7 @@ SurfaceDocument
 TextArg
 TextInputNode
 TextNode
+TextSpan
 TextValue
 ThingDomainException
 ThresholdColor

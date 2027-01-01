@@ -541,6 +541,45 @@ namespace GameCult.Thing.Contract
         public static implicit operator StaticFillPaint(Rgba rgba) => new StaticSolidFill(rgba);
     }
 
+    public sealed partial class TextSpan
+    {
+        public static TextSpan Of(
+            ValString text,
+            string? styleToken = null,
+            ColorVal? color = null,
+            bool? bold = null,
+            bool? italic = null,
+            bool? underline = null) =>
+            new(text ?? throw new ArgumentNullException(nameof(text)), styleToken, color, bold, italic, underline);
+
+        public static TextSpan Bind(
+            Bind bind,
+            string? styleToken = null,
+            ColorVal? color = null,
+            bool? bold = null,
+            bool? italic = null,
+            bool? underline = null)
+        {
+            if (bind is null) throw new ArgumentNullException(nameof(bind));
+            return new(
+                new ValStringBind(bind.Source, bind.Member, bind.Format, bind.Transform),
+                styleToken,
+                color,
+                bold,
+                italic,
+                underline);
+        }
+
+        public static TextSpan Bind<T>(
+            Authoring.Bind<T> bind,
+            string? styleToken = null,
+            ColorVal? color = null,
+            bool? bold = null,
+            bool? italic = null,
+            bool? underline = null) =>
+            Bind(bind.ToBind(), styleToken, color, bold, italic, underline);
+    }
+
     public sealed partial class WidgetManifest
     {
         public WidgetManifest AddCard(

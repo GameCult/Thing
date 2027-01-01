@@ -440,6 +440,7 @@ fn canonical_surface() -> SurfaceDocument {
                 }],
                 palette: Some(Count::try_new(0).unwrap()),
                 ellipsis: None,
+                spans: None,
             }),
             Node::Image(ImageNode {
                 common: common_min("img"),
@@ -462,6 +463,7 @@ fn canonical_surface() -> SurfaceDocument {
                     features: vec![],
                     palette: None,
                     ellipsis: None,
+                    spans: None,
                 })],
                 on_activate: cmd_id.clone(),
                 enabled: ValBool::Const(ValBoolConst { value: true }),
@@ -528,6 +530,7 @@ fn canonical_surface() -> SurfaceDocument {
                     features: vec![],
                     palette: None,
                     ellipsis: None,
+                    spans: None,
                 })),
             }),
             Node::Overlay(OverlayNode {

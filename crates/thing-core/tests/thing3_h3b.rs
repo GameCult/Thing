@@ -582,7 +582,7 @@ impl Measure for EllipsisRecordingMeasure {
             lines: vec![TextLine {
                 y: 0.0,
                 height: 16.0,
-                runs: vec![Run::Glyphs { font: FontId(0), size: 14.0, axes: None, glyphs }],
+                runs: vec![Run::Glyphs { font: FontId(0), size: 14.0, axes: None, glyphs, synth: 0, span_index: None }],
                 source: (0, request.text.len() as u32),
                 stops: Vec::new(),
                 spans: Vec::new(),

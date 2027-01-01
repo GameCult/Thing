@@ -200,6 +200,7 @@ pub fn text(id: &str, content: &str) -> Node {
         features: vec![],
         palette: None,
         ellipsis: None,
+        spans: None,
     })
 }
 

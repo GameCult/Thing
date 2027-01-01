@@ -4445,6 +4445,14 @@
                   "default": "Null",
                   "catalog_type_name": "System.Nullable<System.Boolean>",
                   "domain": null
+                },
+                "10": {
+                  "name": "spans",
+                  "wire_type": "option<immutable_array<ref:TextSpan>>",
+                  "nullable": true,
+                  "default": "Null",
+                  "catalog_type_name": "System.Nullable<System.Collections.Immutable.ImmutableArray<GameCult.Thing.Contract.TextSpan>>",
+                  "domain": null
                 }
               },
               "reserved_slots": []
@@ -9729,6 +9737,74 @@
         },
         "9": {
           "name": "ellipsis",
+          "wire_type": "option<bool>",
+          "nullable": true,
+          "default": "Null",
+          "catalog_type_name": "System.Nullable<System.Boolean>",
+          "domain": null
+        },
+        "10": {
+          "name": "spans",
+          "wire_type": "option<immutable_array<ref:TextSpan>>",
+          "nullable": true,
+          "default": "Null",
+          "catalog_type_name": "System.Nullable<System.Collections.Immutable.ImmutableArray<GameCult.Thing.Contract.TextSpan>>",
+          "domain": null
+        }
+      },
+      "arms": {},
+      "reserved_slots": [],
+      "reserved_arms": []
+    },
+    "gamecult.thing3::TextSpan": {
+      "kind": "Record",
+      "schema": null,
+      "schema_version": null,
+      "cs_type_name": "TextSpan",
+      "validate": false,
+      "slots": {
+        "0": {
+          "name": "text",
+          "wire_type": "ref:ValString",
+          "nullable": false,
+          "default": null,
+          "catalog_type_name": "GameCult.Thing.Contract.ValString",
+          "domain": null
+        },
+        "1": {
+          "name": "style_token",
+          "wire_type": "option<string>",
+          "nullable": true,
+          "default": "Null",
+          "catalog_type_name": "System.String",
+          "domain": null
+        },
+        "2": {
+          "name": "color",
+          "wire_type": "option<ref:ColorVal>",
+          "nullable": true,
+          "default": "Null",
+          "catalog_type_name": "GameCult.Thing.Contract.ColorVal",
+          "domain": null
+        },
+        "3": {
+          "name": "bold",
+          "wire_type": "option<bool>",
+          "nullable": true,
+          "default": "Null",
+          "catalog_type_name": "System.Nullable<System.Boolean>",
+          "domain": null
+        },
+        "4": {
+          "name": "italic",
+          "wire_type": "option<bool>",
+          "nullable": true,
+          "default": "Null",
+          "catalog_type_name": "System.Nullable<System.Boolean>",
+          "domain": null
+        },
+        "5": {
+          "name": "underline",
           "wire_type": "option<bool>",
           "nullable": true,
           "default": "Null",

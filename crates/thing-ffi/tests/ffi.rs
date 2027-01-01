@@ -1471,6 +1471,7 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
                 features: vec![],
                 palette: None,
                 ellipsis: None,
+                spans: None,
             })],
             on_pointer: None,
             on_wheel: None,
@@ -1521,6 +1522,7 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
                         features: vec![],
                         palette: None,
                         ellipsis: None,
+                        spans: None,
                     }),
                     Node::TextInput(TextInputNode {
                         common: common("ti"),
@@ -3584,6 +3586,7 @@ fn host_config_debounce_stream_timeout_and_theme_bold_italic_underline() {
                 features: vec![],
                 palette: None,
                 ellipsis: None,
+                spans: None,
             })],
             on_pointer: Some(command("ptr")),
             on_wheel: None,

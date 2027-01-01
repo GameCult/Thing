@@ -840,6 +840,7 @@ impl GpuFrameCompiler {
                         glyphs,
                         axes,
                         palette,
+                        synth: _,
                     } = run;
                     let glyph_slice = ir.glyphs(glyphs).expect("validated glyphs");
                     if glyph_slice.is_empty() {

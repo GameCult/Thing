@@ -778,6 +778,17 @@
             ],
         ),
         (
+            name: "TextSpan",
+            slots: [
+                (key: 0, name: "text", ty: Named("ValString")),
+                (key: 1, name: "style_token", ty: Option(String), default: Some(Null)),
+                (key: 2, name: "color", ty: Option(Named("ColorVal")), default: Some(Null)),
+                (key: 3, name: "bold", ty: Option(Bool), default: Some(Null)),
+                (key: 4, name: "italic", ty: Option(Bool), default: Some(Null)),
+                (key: 5, name: "underline", ty: Option(Bool), default: Some(Null)),
+            ],
+        ),
+        (
             name: "TextNode",
             slots: [
                 (key: 0, name: "common", ty: Named("NodeCommon")),
@@ -790,6 +801,7 @@
                 (key: 7, name: "features", ty: ImmutableArray(Named("FontFeature"))),
                 (key: 8, name: "palette", ty: Option(Named("Count"))),
                 (key: 9, name: "ellipsis", ty: Option(Bool), default: Some(Null)),
+                (key: 10, name: "spans", ty: Option(ImmutableArray(Named("TextSpan"))), default: Some(Null)),
             ],
         ),
         (

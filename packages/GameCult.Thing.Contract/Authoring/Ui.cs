@@ -290,6 +290,30 @@ namespace GameCult.Thing.Contract.Authoring
             return builder;
         }
 
+        public NodeBuilder RichText(
+            IEnumerable<TextSpan> spans,
+            string styleToken = "body",
+            bool wrap = true,
+            int? maxLines = null,
+            bool selectable = false,
+            string? id = null,
+            bool? ellipsis = null)
+        {
+            if (spans is null) throw new ArgumentNullException(nameof(spans));
+            var builder = new NodeBuilder(_ctx.ResolveId(id), NodeKind.Text, _ctx)
+            {
+                TextContent = "",
+                TextStyleToken = styleToken,
+                TextWrap = wrap,
+                TextMaxLines = maxLines,
+                TextSelectable = selectable,
+                TextEllipsis = ellipsis,
+                TextSpans = spans.ToImmutableArray(),
+            };
+            Children.Add(builder);
+            return builder;
+        }
+
         public NodeBuilder Button(
             ValString label,
             CommandRef onActivate,
@@ -656,6 +680,7 @@ namespace GameCult.Thing.Contract.Authoring
         internal int? TextMaxLines;
         internal bool TextSelectable;
         internal bool? TextEllipsis;
+        internal ImmutableArray<TextSpan>? TextSpans;
         internal int? TextPalette;
         internal ImmutableArray<FontAxis> TextAxes = ImmutableArray<FontAxis>.Empty;
         internal ImmutableArray<FontFeature> TextFeatures = ImmutableArray<FontFeature>.Empty;
@@ -848,6 +873,14 @@ namespace GameCult.Thing.Contract.Authoring
             TextEllipsis = ellipsis;
             return this;
         }
+        public NodeBuilder Spans(IEnumerable<TextSpan> spans)
+        {
+            if (Kind != NodeKind.Text) throw new InvalidOperationException($"Spans is only supported on Text nodes (found {Kind}).");
+            if (spans is null) throw new ArgumentNullException(nameof(spans));
+            TextSpans = spans.ToImmutableArray();
+            return this;
+        }
+        public NodeBuilder Spans(params TextSpan[] spans) => Spans((IEnumerable<TextSpan>)spans);
         public NodeBuilder WrapText(bool wrap = true) { TextWrap = wrap; return this; }
         public NodeBuilder Palette(int? palette) { TextPalette = palette; return this; }
         public NodeBuilder Axes(params FontAxis[] axes) { TextAxes = axes.ToImmutableArray(); return this; }
@@ -992,7 +1025,7 @@ namespace GameCult.Thing.Contract.Authoring
                     PointerCmd,
                     WheelCmd,
                     tooltipNode),
-                NodeKind.Text => new TextNode(common, TextContent, TextStyleToken, TextWrap, TextMaxLines, TextSelectable, TextAxes, TextFeatures, TextPalette, TextEllipsis),
+                NodeKind.Text => new TextNode(common, TextContent, TextStyleToken, TextWrap, TextMaxLines, TextSelectable, TextAxes, TextFeatures, TextPalette, TextEllipsis, TextSpans),
                 NodeKind.Image => new ImageNode(common, TextStyleToken, TextSecondaryStr, ImageFitVal, TextContent, tooltipNode),
                 NodeKind.Button => new ButtonNode(common, children, CommandPrimary!, BoolPrimary, BoolSecondary, tooltipNode, ButtonArg),
                 NodeKind.Toggle => new ToggleNode(common, BoolPrimary, CommandPrimary!),

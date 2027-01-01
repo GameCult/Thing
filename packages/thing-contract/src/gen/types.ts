@@ -522,6 +522,15 @@ export interface BoxNode {
   readonly tooltipNode: Node | null;
 }
 
+export interface TextSpan {
+  readonly text: ValString;
+  readonly styleToken: string | null;
+  readonly color: ColorVal | null;
+  readonly bold: boolean | null;
+  readonly italic: boolean | null;
+  readonly underline: boolean | null;
+}
+
 export interface TextNode {
   readonly common: NodeCommon;
   readonly content: ValString;
@@ -533,6 +542,7 @@ export interface TextNode {
   readonly features: readonly FontFeature[];
   readonly palette: Count | null;
   readonly ellipsis: boolean | null;
+  readonly spans: readonly TextSpan[] | null;
 }
 
 export interface PathMoveTo {
@@ -1136,7 +1146,7 @@ export type ParamKind =
 
 export type Node =
   | { readonly kind: "Box"; readonly common: NodeCommon; readonly style: BoxStyle; readonly paint: Paint; readonly role: Role; readonly children: readonly Node[]; readonly onPointer: CommandRef | null; readonly onWheel: CommandRef | null; readonly tooltipNode: Node | null }
-  | { readonly kind: "Text"; readonly common: NodeCommon; readonly content: ValString; readonly styleToken: string; readonly wrap: boolean; readonly maxLines: Count | null; readonly selectable: boolean; readonly axes: readonly FontAxis[]; readonly features: readonly FontFeature[]; readonly palette: Count | null; readonly ellipsis: boolean | null }
+  | { readonly kind: "Text"; readonly common: NodeCommon; readonly content: ValString; readonly styleToken: string; readonly wrap: boolean; readonly maxLines: Count | null; readonly selectable: boolean; readonly axes: readonly FontAxis[]; readonly features: readonly FontFeature[]; readonly palette: Count | null; readonly ellipsis: boolean | null; readonly spans: readonly TextSpan[] | null }
   | { readonly kind: "Image"; readonly common: NodeCommon; readonly catalog: string; readonly asset: string; readonly fit: ImageFit; readonly alt: ValString; readonly tooltipNode: Node | null }
   | { readonly kind: "Button"; readonly common: NodeCommon; readonly content: readonly Node[]; readonly onActivate: CommandRef; readonly enabled: ValBool; readonly active: ValBool | null; readonly tooltipNode: Node | null; readonly arg: ValString | null }
   | { readonly kind: "Toggle"; readonly common: NodeCommon; readonly checked: ValBool; readonly onChange: CommandRef }
