@@ -726,7 +726,12 @@ impl<'a> Painter<'a, '_> {
             h: inner.h,
         };
         if label_rect.w > 0.0 {
-            self.draw_text(id, label, "thing.text", false, Some(1), true, label_rect, label_rect.h, text, &[], &[], None, false, node_text_color);
+            let label_color = if enabled {
+                node_text_color
+            } else {
+                Some(node_text_color.unwrap_or_else(|| self.named(id, "thing.control.disabled")))
+            };
+            self.draw_text(id, label, "thing.text", false, Some(1), true, label_rect, label_rect.h, text, &[], &[], None, false, label_color);
         }
     }
 

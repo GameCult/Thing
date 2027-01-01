@@ -3765,7 +3765,19 @@ fn password_renders_bullets_and_disabled_four_controls_apply_disabled_style() {
     });
 
     let doc = surface_of(flat("root", plain(), vec![pw, dis_tog, dis_sld, dis_ti, dis_sel]));
-    let tree = bind(&mut MemState::new(), &doc).expect("resolves");
+    let mut mem = MemState::new();
+    mem.put_value(
+        thing_core::port::Address {
+            provider: "provider.a".into(),
+            schema: "gamecult.thing3.test.v1".into(),
+            key: "row-1".into(),
+        },
+        thing_core::port::StateValue::Record(vec![(
+            "Choice".into(),
+            thing_core::port::StateValue::Text("a".into()),
+        )]),
+    );
+    let tree = bind(&mut mem, &doc).expect("resolves");
     let f = pixels(1.0);
     let scroll = ScrollOffsets::default();
     let mut cap = CaptureTexts { inner: FixedMeasure::pixels(), texts: Vec::new() };
@@ -3799,4 +3811,15 @@ fn password_renders_bullets_and_disabled_four_controls_apply_disabled_style() {
         .filter(|op| matches!(op, RenderOp::OpacityPush { alpha } if (*alpha - 0.4).abs() < 1e-6))
         .count();
     assert_eq!(opacity_count, 4, "all 4 disabled controls must apply :disabled opacity override");
+
+    // Disabled Select label must dim to thing.control.disabled when no :disabled text_color is authored
+    let disabled_color = Theme::std().color("thing.control.disabled").unwrap();
+    let has_disabled_select_label = rendered.ir.ops.iter().any(|op| {
+        matches!(
+            op,
+            RenderOp::Text { color, run: TextRunRef::Glyphs { glyphs, .. }, .. }
+                if *color == disabled_color && glyphs.len == "Alpha".len() as u32
+        )
+    });
+    assert!(has_disabled_select_label, "disabled Select label must render with thing.control.disabled color");
 }

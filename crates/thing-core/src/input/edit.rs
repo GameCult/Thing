@@ -381,12 +381,12 @@ fn next_word(text: &str, pos: usize) -> usize {
         .unwrap_or(text.len())
 }
 
-fn move_target(text: &str, pos: usize, unit: Unit, dir: Dir) -> usize {
+fn move_target(text: &str, pos: usize, unit: Unit, dir: Dir, password: bool) -> usize {
     match (unit, dir) {
         (Unit::Cluster, Dir::Backward) => prev_cluster(text, pos),
         (Unit::Cluster, Dir::Forward) => next_cluster(text, pos),
-        (Unit::Word, Dir::Backward) => prev_word(text, pos),
-        (Unit::Word, Dir::Forward) => next_word(text, pos),
+        (Unit::Word, Dir::Backward) => if password { 0 } else { prev_word(text, pos) },
+        (Unit::Word, Dir::Forward) => if password { text.len() } else { next_word(text, pos) },
         (Unit::Document, Dir::Backward) => 0,
         (Unit::Document, Dir::Forward) => text.len(),
     }
@@ -403,10 +403,16 @@ fn delete_range(text: &str, start: usize, end: usize) -> String {
 /// Returns `Some(new_text)` only when the committed text changed.
 #[cfg(test)]
 pub(crate) fn apply(text: &str, edit: &mut Edit, op: Op<'_>) -> Option<String> {
-    apply_with_limit(text, edit, op, None)
+    apply_with_limit(text, edit, op, None, false)
 }
 
-pub(crate) fn apply_with_limit(text: &str, edit: &mut Edit, op: Op<'_>, max_length: Option<usize>) -> Option<String> {
+pub(crate) fn apply_with_limit(
+    text: &str,
+    edit: &mut Edit,
+    op: Op<'_>,
+    max_length: Option<usize>,
+    password: bool,
+) -> Option<String> {
     edit.goal_x = None;
     let anchor = clamp_boundary(text, edit.anchor);
     let focus = clamp_boundary(text, edit.focus);
@@ -448,7 +454,11 @@ pub(crate) fn apply_with_limit(text: &str, edit: &mut Edit, op: Op<'_>, max_leng
                 edit.focus = 0;
                 return None;
             }
-            let del_start = if word { prev_word(text, focus) } else { prev_cluster(text, focus) };
+            let del_start = if word {
+                if password { 0 } else { prev_word(text, focus) }
+            } else {
+                prev_cluster(text, focus)
+            };
             if del_start == focus {
                 edit.anchor = focus as u32;
                 edit.focus = focus as u32;
@@ -472,7 +482,11 @@ pub(crate) fn apply_with_limit(text: &str, edit: &mut Edit, op: Op<'_>, max_leng
                 edit.focus = end;
                 return None;
             }
-            let del_end = if word { next_word(text, focus) } else { next_cluster(text, focus) };
+            let del_end = if word {
+                if password { text.len() } else { next_word(text, focus) }
+            } else {
+                next_cluster(text, focus)
+            };
             if del_end == focus {
                 edit.anchor = focus as u32;
                 edit.focus = focus as u32;
@@ -485,7 +499,7 @@ pub(crate) fn apply_with_limit(text: &str, edit: &mut Edit, op: Op<'_>, max_leng
         }
         Op::Move { unit, dir, extend } => {
             if extend {
-                let next = move_target(text, focus, unit, dir);
+                let next = move_target(text, focus, unit, dir, password);
                 edit.anchor = anchor as u32;
                 edit.focus = next as u32;
             } else if unit == Unit::Cluster && has_selection {
@@ -496,7 +510,7 @@ pub(crate) fn apply_with_limit(text: &str, edit: &mut Edit, op: Op<'_>, max_leng
                 edit.anchor = edge as u32;
                 edit.focus = edge as u32;
             } else {
-                let next = move_target(text, focus, unit, dir);
+                let next = move_target(text, focus, unit, dir, password);
                 edit.anchor = next as u32;
                 edit.focus = next as u32;
             }
@@ -538,7 +552,7 @@ pub(crate) fn apply_on_node(tree: &BoundTree, drafts: &mut Drafts, node: &str, o
     };
     let is_break = matches!(op, Op::Move { .. } | Op::SelectAll);
     let mut changed = false;
-    if let Some(next) = apply_with_limit(&text, &mut edit, op, meta.max_length) {
+    if let Some(next) = apply_with_limit(&text, &mut edit, op, meta.max_length, meta.password) {
         let coalesces = matches!((run_kind, edit.history.run), (Some(a), Some(b)) if a == b);
         if !coalesces {
             edit.history.push_undo(Snapshot {
@@ -594,7 +608,7 @@ pub(crate) fn cut(tree: &BoundTree, drafts: &mut Drafts, node: &str) -> Option<S
     }
     let copied = text[sel_start..sel_end].to_string();
     let prior_value = draft_string(drafts, &surface, node);
-    let next = apply_with_limit(&text, &mut edit, Op::Delete { word: false }, meta.max_length)?;
+    let next = apply_with_limit(&text, &mut edit, Op::Delete { word: false }, meta.max_length, false)?;
     edit.compose = None;
     edit.history.push_undo(Snapshot {
         value: prior_value,

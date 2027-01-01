@@ -2648,3 +2648,138 @@ fn min_thumb_span_keeps_tall_pane_thumb_grabbable_and_drags_to_bottom() {
         "thumb must reach bottom of 300px pane cleanly (expected bottom {track_bottom}): {end_thumb:?}"
     );
 }
+
+#[test]
+fn select_dynamic_disable_while_open_closes_session_and_clears_overlay_immediately() {
+    let flag_addr = Address {
+        provider: PROVIDER.into(),
+        schema: "gamecult.thing3.test.flag.v1".into(),
+        key: "sel_flag".into(),
+    };
+    let flag_bind = ValBool::Bind(Bind {
+        source: StateSource::Record(StateRef {
+            provider: None,
+            schema: flag_addr.schema.clone(),
+            key: flag_addr.key.clone(),
+        }),
+        member: path(&["Enabled"]),
+        format: None,
+        transform: None,
+    });
+    let choice_addr = Address {
+        provider: PROVIDER.into(),
+        schema: "gamecult.thing3.test.choice.v1".into(),
+        key: "sel_choice".into(),
+    };
+    let choice_bind = Bind {
+        source: StateSource::Record(StateRef {
+            provider: None,
+            schema: choice_addr.schema.clone(),
+            key: choice_addr.key.clone(),
+        }),
+        member: path(&["Choice"]),
+        format: None,
+        transform: None,
+    };
+    let doc = SurfaceDocument {
+        provider_id: PROVIDER.into(),
+        label: seg("sel-dyn-disable"),
+        version: ver(1),
+        title: "sel-dyn-disable".into(),
+        root: boxed(
+            "root",
+            vec![Node::Select(SelectNode {
+                common: common("sel"),
+                options: OptionList::Literal(LiteralOptions {
+                    options: vec![
+                        SelectOption { value: "a".into(), label: "Alpha".into() },
+                        SelectOption { value: "b".into(), label: "Beta".into() },
+                    ],
+                }),
+                value: choice_bind,
+                on_change: command("pick"),
+                enabled: Some(flag_bind),
+            })],
+        ),
+        commands: vec![CommandDecl {
+            id: "pick".into(),
+            payload_schema: "gamecult.thing3.test.pick.v1".into(),
+            captures: vec![],
+            confirm: None,
+        }],
+        shortcuts: vec![],
+        styles: None,
+    };
+
+    let mut state = MemState::new();
+    state.put(&doc.provider_id, &doc);
+    state.put_value(flag_addr.clone(), StateValue::Record(vec![("Enabled".into(), StateValue::Bool(true))]));
+    state.put_value(choice_addr, StateValue::Record(vec![("Choice".into(), StateValue::Text("a".into()))]));
+    let mut core = fresh();
+    show(&mut core, &doc);
+
+    let baseline = run(&mut core, &mut state, input((400.0, 300.0), 1.0));
+    let sel_rect = baseline
+        .ir
+        .ops
+        .iter()
+        .find_map(|op| match op {
+            RenderOp::StrokeRect { rect, .. } => Some(*rect),
+            _ => None,
+        })
+        .expect("select border StrokeRect");
+    let center = (sel_rect.x + sel_rect.w * 0.5, sel_rect.y + sel_rect.h * 0.5);
+
+    // Click Select to open SessionOverlay dropdown
+    let opened = run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(1),
+            viewport: (400.0, 300.0),
+            scale: 1.0,
+            events: vec![
+                InputEvent::PointerDown { at: center, button: PointerButton::Primary, modifiers: Modifiers::default() },
+                InputEvent::PointerUp { at: center, button: PointerButton::Primary, modifiers: Modifiers::default() },
+            ],
+        },
+    );
+    let opened_hints = core.host_hints(Some((390.0, 290.0)));
+    assert!(opened_hints.wants_pointer && opened_hints.wants_keyboard, "Select click must open session: {opened_hints:?}");
+    assert!(opened.ir.ops.len() > baseline.ir.ops.len(), "open dropdown must emit overlay ops");
+    assert!(
+        opened.ir.glyphs.len() > baseline.ir.glyphs.len(),
+        "open dropdown must render option labels"
+    );
+
+    // Reactively flip Field::Enabled true -> false while surface layout stays unchanged (!need_layout)
+    state.put_value(flag_addr, StateValue::Record(vec![("Enabled".into(), StateValue::Bool(false))]));
+    let disabled = run(
+        &mut core,
+        &mut state,
+        FrameInput { now: Timestamp(2), viewport: (400.0, 300.0), scale: 1.0, events: vec![] },
+    );
+    let disabled_hints = core.host_hints(Some((390.0, 290.0)));
+    assert!(
+        !disabled_hints.wants_pointer && !disabled_hints.wants_keyboard,
+        "dynamic disable must close Select session: {disabled_hints:?}"
+    );
+    assert_eq!(
+        disabled.ir.ops.len(),
+        baseline.ir.ops.len(),
+        "dropdown overlay ops must disappear on the exact dynamic-disable frame"
+    );
+    assert_eq!(
+        disabled.ir.glyphs.len(),
+        baseline.ir.glyphs.len(),
+        "dropdown option text glyphs must disappear on the exact dynamic-disable frame"
+    );
+
+    let after = run(
+        &mut core,
+        &mut state,
+        FrameInput { now: Timestamp(3), viewport: (400.0, 300.0), scale: 1.0, events: vec![] },
+    );
+    assert_eq!(after.ir, disabled.ir);
+    assert!(!core.host_hints(Some((390.0, 290.0))).wants_keyboard);
+}

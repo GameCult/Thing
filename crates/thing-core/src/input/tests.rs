@@ -3013,6 +3013,48 @@ fn password_masks_blocks_copy_cut_compose_selects_all_on_dblclick_and_forces_sin
     assert!(scroll_ime.is_none());
     let view = super::edit::view(&rig_scroll.tree, Some(&rig_scroll.drafts), "pw");
     assert!(view.0 > 0.0, "horizontal scroll reveal must update Edit.view.0 for long Password, got {view:?}");
+
+    // Word navigation & word deletion must treat Password as a single opaque unit (never reveal word boundaries)
+    let mut pw_word = TextRig::new(Port::new(), &doc, 1.0);
+    let pw_rect = pw_word.placed("pw").content.unwrap();
+    pw_word.click_at((pw_rect.x + 2.0, pw_rect.y + 4.0));
+    pw_word.send(InputEvent::Key { key: Key::Char('a'), modifiers: Modifiers { ctrl: true, ..mods() }, repeat: false });
+    pw_word.send(InputEvent::Text("alpha beta".into()));
+    assert_eq!(super::edit::shown_clamped(&pw_word.tree, Some(&pw_word.drafts), "pw"), "alpha beta");
+    // Ctrl+Left from end (10) must jump straight to 0 (not to "beta" at 6)
+    pw_word.send(InputEvent::Key { key: Key::Left, modifiers: Modifiers { ctrl: true, ..mods() }, repeat: false });
+    assert_eq!(pw_word.edit("pw").1, 0, "Ctrl+Left on Password must jump to 0 without leaking word boundary");
+    // Ctrl+Right from 0 must jump straight to end (10)
+    pw_word.send(InputEvent::Key { key: Key::Right, modifiers: Modifiers { ctrl: true, ..mods() }, repeat: false });
+    assert_eq!(pw_word.edit("pw").1, 10, "Ctrl+Right on Password must jump to end without leaking word boundary");
+    // Ctrl+Backspace at end must delete entire password, not just "beta"
+    pw_word.send(InputEvent::Key { key: Key::Backspace, modifiers: Modifiers { ctrl: true, ..mods() }, repeat: false });
+    assert_eq!(super::edit::shown_clamped(&pw_word.tree, Some(&pw_word.drafts), "pw"), "", "Ctrl+Backspace on Password must delete the entire secret");
+    // Ctrl+Delete at 0 must delete entire password
+    pw_word.send(InputEvent::Text("alpha beta".into()));
+    pw_word.send(InputEvent::Key { key: Key::Home, modifiers: mods(), repeat: false });
+    pw_word.send(InputEvent::Key { key: Key::Delete, modifiers: Modifiers { ctrl: true, ..mods() }, repeat: false });
+    assert_eq!(super::edit::shown_clamped(&pw_word.tree, Some(&pw_word.drafts), "pw"), "", "Ctrl+Delete on Password must delete the entire secret");
+
+    // pending_wants_keyboard must NOT treat Compose as blocking Escape on Password
+    let mut core_pending = Core::new(Config::new("renderer.test"), Box::new(MonoMeasure));
+    core_pending.show(doc.provider_id.clone(), doc.record_key());
+    let mut p_state = Port::new();
+    p_state.put(&doc.provider_id, &doc);
+    let mut p_ids = Counter::default();
+    core_pending.frame(FrameInput { now: Timestamp(1), viewport: VIEWPORT, scale: 1.0, events: vec![] }, Ports { state: &mut p_state, ids: &mut p_ids });
+    core_pending.frame(FrameInput { now: Timestamp(2), viewport: VIEWPORT, scale: 1.0, events: vec![down(click_0), up(click_0)] }, Ports { state: &mut p_state, ids: &mut p_ids });
+    assert!(core_pending.host_hints(None).wants_keyboard);
+    assert!(
+        !core_pending.pending_wants_keyboard(
+            &[
+                InputEvent::Compose { text: "か".into(), cursor: None },
+                InputEvent::Key { key: Key::Escape, modifiers: mods(), repeat: false },
+            ],
+            true,
+        ),
+        "Compose on Password must not block Escape in pending_wants_keyboard"
+    );
 }
 
 #[test]
@@ -3389,6 +3431,19 @@ fn read_only_allows_navigation_selection_copy_and_blocks_all_mutations_and_submi
         Ports { state: &mut state, ids: &mut ids },
     );
     assert_eq!(f_ropw.clipboard, None, "read_only Password must still block Ctrl+C");
+
+    // pending_wants_keyboard must NOT treat Compose as blocking Escape on read_only TextInput
+    assert!(
+        !core.pending_wants_keyboard(
+            &[
+                InputEvent::Key { key: Key::Tab, modifiers: mods(), repeat: false },
+                InputEvent::Compose { text: "か".into(), cursor: None },
+                InputEvent::Key { key: Key::Escape, modifiers: mods(), repeat: false },
+            ],
+            false,
+        ),
+        "Compose on read_only TextInput must not block Escape in pending_wants_keyboard"
+    );
 }
 
 #[test]
