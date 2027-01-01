@@ -200,6 +200,50 @@
                 (key: 0, name: "source", ty: Named("StateSource")),
                 (key: 1, name: "member", ty: Named("MemberPath")),
                 (key: 2, name: "format", ty: Option(Named("Format"))),
+                (key: 3, name: "transform", ty: Option(Named("ValueTransform")), default: Some(Null)),
+            ],
+        ),
+        (
+            name: "LinearMap",
+            doc: Some("Maps [in_min, in_max] linearly to [out_min, out_max], optionally clamped."),
+            slots: [
+                (key: 0, name: "in_min", ty: Named("FiniteF64")),
+                (key: 1, name: "in_max", ty: Named("FiniteF64")),
+                (key: 2, name: "out_min", ty: Named("FiniteF64")),
+                (key: 3, name: "out_max", ty: Named("FiniteF64")),
+                (key: 4, name: "clamp", ty: Bool),
+            ],
+        ),
+        (
+            name: "ColorStop",
+            doc: Some("Threshold stop: applies color when input >= min (duplicate min: last stop wins)."),
+            slots: [
+                (key: 0, name: "min", ty: Named("FiniteF64")),
+                (key: 1, name: "color", ty: Named("Rgba")),
+            ],
+        ),
+        (
+            name: "ThresholdColor",
+            doc: Some("Selects default_color below all stops, or the highest stop with input >= min."),
+            slots: [
+                (key: 0, name: "default_color", ty: Named("Rgba")),
+                (key: 1, name: "stops", ty: ImmutableArray(Named("ColorStop"))),
+            ],
+        ),
+        (
+            name: "CompareBool",
+            doc: Some("Single numeric comparison yielding a bool."),
+            slots: [
+                (key: 0, name: "op", ty: Named("CompareOp")),
+                (key: 1, name: "value", ty: Named("FiniteF64")),
+            ],
+        ),
+        (
+            name: "StringEq",
+            doc: Some("Single string equality comparison yielding a bool (invert flips result)."),
+            slots: [
+                (key: 0, name: "value", ty: String),
+                (key: 1, name: "invert", ty: Bool),
             ],
         ),
         (
@@ -873,6 +917,7 @@
                 (key: 3, name: "enabled", ty: Named("ValBool")),
                 (key: 4, name: "active", ty: Option(Named("ValBool"))),
                 (key: 5, name: "tooltip_node", ty: Option(Named("Node")), default: Some(Null)),
+                (key: 6, name: "arg", ty: Option(Named("ValString")), default: Some(Null)),
             ],
         ),
         (
@@ -1113,6 +1158,27 @@
                 (key: 0, variant_name: "Records", payload: Some(Ref("RecordsSource"))),
                 (key: 1, variant_name: "Member", payload: Some(Ref("Bind"))),
                 (key: 2, variant_name: "Param", payload: Some(Ref("ParamName"))),
+            ],
+        ),
+        (
+            name: "CompareOp",
+            arms: [
+                (key: 0, variant_name: "Gt"),
+                (key: 1, variant_name: "Gte"),
+                (key: 2, variant_name: "Lt"),
+                (key: 3, variant_name: "Lte"),
+                (key: 4, variant_name: "Eq"),
+                (key: 5, variant_name: "Neq"),
+            ],
+        ),
+        (
+            name: "ValueTransform",
+            doc: Some("Closed, total, non-VM projection applied in bind::walk::terminal."),
+            arms: [
+                (key: 0, variant_name: "LinearMap", payload: Some(Ref("LinearMap"))),
+                (key: 1, variant_name: "ThresholdColor", payload: Some(Ref("ThresholdColor"))),
+                (key: 2, variant_name: "CompareBool", payload: Some(Ref("CompareBool"))),
+                (key: 3, variant_name: "StringEq", payload: Some(Ref("StringEq"))),
             ],
         ),
 
@@ -1570,6 +1636,7 @@
                 (key: 8, name: "delegation", ty: Option(String)),
                 (key: 9, name: "source", ty: String),
                 (key: 10, name: "items", ty: ImmutableArray(String)),
+                (key: 11, name: "arg", ty: Option(String), default: Some(Null)),
             ],
         ),
         (

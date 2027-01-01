@@ -797,7 +797,13 @@ export const ui = {
   button(
     contentOrLabel: ValStringInput | readonly Node[],
     onActivate: CommandInput,
-    opts: NodeCommonInput & { readonly enabled?: ValBoolInput; readonly active?: ValBoolInput | null; readonly styleToken?: string; readonly tooltipNode?: Node | null } = {},
+    opts: NodeCommonInput & {
+      readonly enabled?: ValBoolInput;
+      readonly active?: ValBoolInput | null;
+      readonly styleToken?: string;
+      readonly tooltipNode?: Node | null;
+      readonly arg?: ValStringInput | null;
+    } = {},
   ): Node {
     const content: readonly Node[] = Array.isArray(contentOrLabel)
       ? contentOrLabel
@@ -810,6 +816,7 @@ export const ui = {
       enabled: opts.enabled !== undefined ? toValBool(opts.enabled) : { kind: "Const", value: true },
       active: opts.active != null ? toValBool(opts.active) : null,
       tooltipNode: opts.tooltipNode ?? null,
+      arg: opts.arg != null ? toValString(opts.arg) : null,
     };
   },
 

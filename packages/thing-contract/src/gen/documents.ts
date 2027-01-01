@@ -81,7 +81,8 @@ export const commandInvocationCodec: SlotsCodec<CommandInvocation> = codecs.slot
   7: ["issuedAt", present(codecs.string)],
   8: ["delegation", codecs.nullable(codecs.string)],
   9: ["source", present(codecs.string)],
-  10: ["items", nonNullImmutableArray(codecs.string)]
+  10: ["items", nonNullImmutableArray(codecs.string)],
+  11: ["arg", codecs.nullable(codecs.string), null]
 }, "GameCult.Thing.Contract.CommandInvocation");
 
 export const COMMAND_INVOCATION_DOCUMENT_TYPE = "gamecult.thing3.command_invocation";

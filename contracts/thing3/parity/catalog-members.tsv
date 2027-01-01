@@ -14,6 +14,7 @@ gamecult.thing3.command_invocation	gamecult.thing3.command_invocation	gamecult.t
 gamecult.thing3.command_invocation	gamecult.thing3.command_invocation	gamecult.thing3.command_invocation.v1	8	Delegation	System.String	false	false		false	
 gamecult.thing3.command_invocation	gamecult.thing3.command_invocation	gamecult.thing3.command_invocation.v1	9	Source	System.String	false	false		false	
 gamecult.thing3.command_invocation	gamecult.thing3.command_invocation	gamecult.thing3.command_invocation.v1	10	Items	System.Collections.Immutable.ImmutableArray<System.String>	false	false		false	
+gamecult.thing3.command_invocation	gamecult.thing3.command_invocation	gamecult.thing3.command_invocation.v1	11	Arg	System.String	false	false		false	
 gamecult.thing3.command_result	gamecult.thing3.command_result	gamecult.thing3.command_result.v1	0	InvocationId	System.String	false	false		false	
 gamecult.thing3.command_result	gamecult.thing3.command_result	gamecult.thing3.command_result.v1	1	Seq	System.Int32	false	false		false	
 gamecult.thing3.command_result	gamecult.thing3.command_result	gamecult.thing3.command_result.v1	2	Outcome	GameCult.Thing.Contract.Outcome	false	false		false	

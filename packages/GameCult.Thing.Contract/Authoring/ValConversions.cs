@@ -98,7 +98,7 @@ namespace GameCult.Thing.Contract
     {
         public static implicit operator ValString(string value) => new ValStringConst(value);
         public static implicit operator ValString(Bind bind) =>
-            bind is null ? throw new ArgumentNullException(nameof(bind)) : new ValStringBind(bind.Source, bind.Member, bind.Format);
+            bind is null ? throw new ArgumentNullException(nameof(bind)) : new ValStringBind(bind.Source, bind.Member, bind.Format, bind.Transform);
         public static implicit operator ValString(ParamName param) =>
             param is null ? throw new ArgumentNullException(nameof(param)) : new ValStringParam(param.Name);
     }
@@ -107,7 +107,7 @@ namespace GameCult.Thing.Contract
     {
         public static implicit operator ValBool(bool value) => new ValBoolConst(value);
         public static implicit operator ValBool(Bind bind) =>
-            bind is null ? throw new ArgumentNullException(nameof(bind)) : new ValBoolBind(bind.Source, bind.Member, bind.Format);
+            bind is null ? throw new ArgumentNullException(nameof(bind)) : new ValBoolBind(bind.Source, bind.Member, bind.Format, bind.Transform);
         public static implicit operator ValBool(ParamName param) =>
             param is null ? throw new ArgumentNullException(nameof(param)) : new ValBoolParam(param.Name);
     }
@@ -117,7 +117,7 @@ namespace GameCult.Thing.Contract
         public static implicit operator ValFiniteF64(double value) => new ValFiniteF64Const(value);
         public static implicit operator ValFiniteF64(int value) => new ValFiniteF64Const(value);
         public static implicit operator ValFiniteF64(Bind bind) =>
-            bind is null ? throw new ArgumentNullException(nameof(bind)) : new ValFiniteF64Bind(bind.Source, bind.Member, bind.Format);
+            bind is null ? throw new ArgumentNullException(nameof(bind)) : new ValFiniteF64Bind(bind.Source, bind.Member, bind.Format, bind.Transform);
         public static implicit operator ValFiniteF64(ParamName param) =>
             param is null ? throw new ArgumentNullException(nameof(param)) : new ValFiniteF64Param(param.Name);
     }
@@ -126,19 +126,23 @@ namespace GameCult.Thing.Contract
     {
         public static implicit operator ValOpacity(double value) => new ValOpacityConst(value);
         public static implicit operator ValOpacity(Bind bind) =>
-            bind is null ? throw new ArgumentNullException(nameof(bind)) : new ValOpacityBind(bind.Source, bind.Member, bind.Format);
+            bind is null ? throw new ArgumentNullException(nameof(bind)) : new ValOpacityBind(bind.Source, bind.Member, bind.Format, bind.Transform);
         public static implicit operator ValOpacity(ParamName param) =>
             param is null ? throw new ArgumentNullException(nameof(param)) : new ValOpacityParam(param.Name);
     }
 
     public abstract partial class ColorRef
     {
-        public static implicit operator ColorRef(Rgba rgba) => new ColorRefRgba(rgba.R, rgba.G, rgba.B, rgba.A);
+        public static implicit operator ColorRef(Authoring.Rgba rgba) => new ColorRefRgba(rgba.R, rgba.G, rgba.B, rgba.A);
+        public static implicit operator ColorRef(Rgba rgba) =>
+            rgba is null ? throw new ArgumentNullException(nameof(rgba)) : new ColorRefRgba(rgba.R, rgba.G, rgba.B, rgba.A);
     }
 
     public abstract partial class ColorVal
     {
-        public static implicit operator ColorVal(Rgba rgba) => new ColorValRgba(rgba.R, rgba.G, rgba.B, rgba.A);
+        public static implicit operator ColorVal(Authoring.Rgba rgba) => new ColorValRgba(rgba.R, rgba.G, rgba.B, rgba.A);
+        public static implicit operator ColorVal(Rgba rgba) =>
+            rgba is null ? throw new ArgumentNullException(nameof(rgba)) : new ColorValRgba(rgba.R, rgba.G, rgba.B, rgba.A);
         public static implicit operator ColorVal(ColorRef colorRef) => colorRef switch
         {
             null => throw new ArgumentNullException(nameof(colorRef)),
@@ -147,7 +151,7 @@ namespace GameCult.Thing.Contract
             _ => throw new ArgumentException($"Unsupported ColorRef type: {colorRef.GetType().Name}", nameof(colorRef)),
         };
         public static implicit operator ColorVal(Bind bind) =>
-            bind is null ? throw new ArgumentNullException(nameof(bind)) : new ColorValBind(bind.Source, bind.Member, bind.Format);
+            bind is null ? throw new ArgumentNullException(nameof(bind)) : new ColorValBind(bind.Source, bind.Member, bind.Format, bind.Transform);
         public static implicit operator ColorVal(ParamName param) =>
             param is null ? throw new ArgumentNullException(nameof(param)) : new ColorValParam(param.Name);
     }
@@ -173,6 +177,7 @@ namespace GameCult.Thing.Contract
     {
         public static implicit operator FillPaint(ColorVal color) => new SolidFill(color);
         public static implicit operator FillPaint(ColorRef colorRef) => new SolidFill(colorRef);
+        public static implicit operator FillPaint(Authoring.Rgba rgba) => new SolidFill(rgba);
         public static implicit operator FillPaint(Rgba rgba) => new SolidFill(rgba);
         public static implicit operator FillPaint(Bind bind) => new SolidFill(bind);
         public static implicit operator FillPaint(ParamName param) => new SolidFill(param);
@@ -181,6 +186,7 @@ namespace GameCult.Thing.Contract
     public abstract partial class StaticFillPaint
     {
         public static implicit operator StaticFillPaint(ColorRef colorRef) => new StaticSolidFill(colorRef);
+        public static implicit operator StaticFillPaint(Authoring.Rgba rgba) => new StaticSolidFill(rgba);
         public static implicit operator StaticFillPaint(Rgba rgba) => new StaticSolidFill(rgba);
     }
 

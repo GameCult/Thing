@@ -58,7 +58,7 @@ pub struct StateRef {
 }
 
 /// One member of a state record or Repeat item, read through a path and optionally formatted.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, ::cultcache_rs::CultSlots)]
+#[derive(Clone, Debug, PartialEq, ::cultcache_rs::CultSlots)]
 #[cultcache(type_name = "GameCult.Thing.Contract.Bind")]
 pub struct Bind {
     #[cultcache(key = 0)]
@@ -67,6 +67,60 @@ pub struct Bind {
     pub member: super::types::MemberPath,
     #[cultcache(key = 2)]
     pub format: ::std::option::Option<super::types::Format>,
+    #[cultcache(key = 3, default)]
+    pub transform: ::std::option::Option<super::types::ValueTransform>,
+}
+
+/// Maps [in_min, in_max] linearly to [out_min, out_max], optionally clamped.
+#[derive(Clone, Copy, Debug, PartialEq, ::cultcache_rs::CultSlots)]
+pub struct LinearMap {
+    #[cultcache(key = 0)]
+    pub in_min: super::domain::FiniteF64,
+    #[cultcache(key = 1)]
+    pub in_max: super::domain::FiniteF64,
+    #[cultcache(key = 2)]
+    pub out_min: super::domain::FiniteF64,
+    #[cultcache(key = 3)]
+    pub out_max: super::domain::FiniteF64,
+    #[cultcache(key = 4)]
+    pub clamp: bool,
+}
+
+/// Threshold stop: applies color when input >= min (duplicate min: last stop wins).
+#[derive(Clone, Copy, Debug, PartialEq, ::cultcache_rs::CultSlots)]
+#[cultcache(type_name = "GameCult.Thing.Contract.ColorStop")]
+pub struct ColorStop {
+    #[cultcache(key = 0)]
+    pub min: super::domain::FiniteF64,
+    #[cultcache(key = 1)]
+    pub color: super::types::Rgba,
+}
+
+/// Selects default_color below all stops, or the highest stop with input >= min.
+#[derive(Clone, Debug, PartialEq, ::cultcache_rs::CultSlots)]
+pub struct ThresholdColor {
+    #[cultcache(key = 0)]
+    pub default_color: super::types::Rgba,
+    #[cultcache(key = 1)]
+    pub stops: ::std::vec::Vec<super::types::ColorStop>,
+}
+
+/// Single numeric comparison yielding a bool.
+#[derive(Clone, Copy, Debug, PartialEq, ::cultcache_rs::CultSlots)]
+pub struct CompareBool {
+    #[cultcache(key = 0)]
+    pub op: super::types::CompareOp,
+    #[cultcache(key = 1)]
+    pub value: super::domain::FiniteF64,
+}
+
+/// Single string equality comparison yielding a bool (invert flips result).
+#[derive(Clone, Debug, PartialEq, Eq, Hash, ::cultcache_rs::CultSlots)]
+pub struct StringEq {
+    #[cultcache(key = 0)]
+    pub value: ::std::string::String,
+    #[cultcache(key = 1)]
+    pub invert: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, ::cultcache_rs::CultSlots)]
@@ -179,6 +233,7 @@ pub struct ThemeToken {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, ::cultcache_rs::CultSlots)]
+#[cultcache(type_name = "GameCult.Thing.Contract.Rgba")]
 pub struct Rgba {
     #[cultcache(key = 0)]
     pub r: super::domain::Channel,
@@ -246,7 +301,7 @@ pub struct Gradient {
     pub stops: ::std::vec::Vec<super::types::GradientStop>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash, ::cultcache_rs::CultSlots)]
+#[derive(Clone, Debug, PartialEq, ::cultcache_rs::CultSlots)]
 pub struct SolidFill {
     #[cultcache(key = 0)]
     pub color: super::types::ColorVal,
@@ -997,6 +1052,8 @@ pub struct ButtonNode {
     pub active: ::std::option::Option<super::types::ValBool>,
     #[cultcache(key = 5, default)]
     pub tooltip_node: ::std::option::Option<::std::boxed::Box<super::types::Node>>,
+    #[cultcache(key = 6, default)]
+    pub arg: ::std::option::Option<super::types::ValString>,
 }
 
 #[derive(Clone, Debug, PartialEq, ::cultcache_rs::CultSlots)]
@@ -1060,7 +1117,7 @@ pub struct LiteralOptions {
     pub options: ::std::vec::Vec<super::types::SelectOption>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash, ::cultcache_rs::CultSlots)]
+#[derive(Clone, Debug, PartialEq, ::cultcache_rs::CultSlots)]
 pub struct BoundOptions {
     #[cultcache(key = 0)]
     pub collection: super::types::CollectionSource,
@@ -1238,7 +1295,7 @@ pub struct BoolArg {
     pub value: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash, ::cultcache_rs::CultSlots)]
+#[derive(Clone, Debug, PartialEq, ::cultcache_rs::CultSlots)]
 pub struct CollectionArg {
     #[cultcache(key = 0)]
     pub source: super::types::CollectionSource,
@@ -1366,7 +1423,7 @@ pub enum StateSource {
     Item,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash, ::cultcache_rs::CultUnion)]
+#[derive(Clone, Debug, PartialEq, ::cultcache_rs::CultUnion)]
 #[cultcache(type_name = "GameCult.Thing.Contract.CollectionSource")]
 pub enum CollectionSource {
     #[cultcache(key = 0)]
@@ -1375,6 +1432,37 @@ pub enum CollectionSource {
     Member(Bind),
     #[cultcache(key = 2)]
     Param(ParamName),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, ::cultcache_rs::CultUnion)]
+#[cultcache(type_name = "GameCult.Thing.Contract.CompareOp")]
+pub enum CompareOp {
+    #[cultcache(key = 0)]
+    Gt,
+    #[cultcache(key = 1)]
+    Gte,
+    #[cultcache(key = 2)]
+    Lt,
+    #[cultcache(key = 3)]
+    Lte,
+    #[cultcache(key = 4)]
+    Eq,
+    #[cultcache(key = 5)]
+    Neq,
+}
+
+/// Closed, total, non-VM projection applied in bind::walk::terminal.
+#[derive(Clone, Debug, PartialEq, ::cultcache_rs::CultUnion)]
+#[cultcache(type_name = "GameCult.Thing.Contract.ValueTransform")]
+pub enum ValueTransform {
+    #[cultcache(key = 0)]
+    LinearMap(LinearMap),
+    #[cultcache(key = 1)]
+    ThresholdColor(ThresholdColor),
+    #[cultcache(key = 2)]
+    CompareBool(CompareBool),
+    #[cultcache(key = 3)]
+    StringEq(StringEq),
 }
 
 #[derive(Clone, Debug, PartialEq, ::cultcache_rs::CultUnion)]
@@ -1507,7 +1595,7 @@ pub enum ColorRef {
     Rgba(Rgba),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash, ::cultcache_rs::CultUnion)]
+#[derive(Clone, Debug, PartialEq, ::cultcache_rs::CultUnion)]
 #[cultcache(type_name = "GameCult.Thing.Contract.ColorVal")]
 pub enum ColorVal {
     #[cultcache(key = 0)]
@@ -1813,7 +1901,7 @@ pub enum InputKind {
     Number,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash, ::cultcache_rs::CultUnion)]
+#[derive(Clone, Debug, PartialEq, ::cultcache_rs::CultUnion)]
 #[cultcache(type_name = "GameCult.Thing.Contract.OptionList")]
 pub enum OptionList {
     #[cultcache(key = 0)]
@@ -1928,7 +2016,7 @@ pub enum Node {
 }
 
 /// A reactive string value slot.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, ::cultcache_rs::CultUnion)]
+#[derive(Clone, Debug, PartialEq, ::cultcache_rs::CultUnion)]
 #[cultcache(type_name = "GameCult.Thing.Contract.ValString")]
 pub enum ValString {
     /// A constant inline value.
@@ -1943,7 +2031,7 @@ pub enum ValString {
 }
 
 /// A reactive boolean value slot.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, ::cultcache_rs::CultUnion)]
+#[derive(Clone, Debug, PartialEq, ::cultcache_rs::CultUnion)]
 #[cultcache(type_name = "GameCult.Thing.Contract.ValBool")]
 pub enum ValBool {
     /// A constant inline value.

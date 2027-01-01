@@ -16,7 +16,7 @@ import {
   spanDimCodec,
   versionCodec,
 } from "./domain";
-import type { ParamName, MemberName, MemberIndex, MemberPath, NumberFormat, AffixFormat, StateRef, Bind, RecordsSource, Size2, Edges, InsetVal, BoxStyle, ThemeToken, Rgba, LinearGradient, RadialGradient, StrokeStyle, GradientStop, Gradient, SolidFill, Border, CornerRadii, DropShadow, Paint, StaticGradientStop, StaticGradient, StaticSolidFill, StaticBorder, StaticCornerRadii, StaticDropShadow, StyleOverride, InteractionStyles, StyleClass, FontAxis, FontFeature, KeyModifiers, PointerHitTarget, PointerEventPayload, WheelEventPayload, DragConfig, DragEventPayload, FunctionKey, ShortcutDecl, CommandDecl, CommandIdRef, RecordPayload, TextValue, NumberValue, BoolValue, ChoiceValue, CapturedInput, PendingOutcome, CompletedOutcome, DeniedOutcome, FailedOutcome, OpenSurfaceEffect, OpenExternalEffect, AssetEntry, WidgetSpan, WidgetDescriptor, TranslateVal, NodeCommon, BoxNode, TextNode, PathMoveTo, PathLineTo, PathQuadTo, PathCubicTo, PathLine, PathRect, PathCircle, PathRoundedRect, PathArc, PathNode, ImageNode, ButtonNode, ToggleNode, SliderNode, TextInputNode, SelectOption, LiteralOptions, BoundOptions, SelectNode, RepeatNode, AnchorNode, OverlayNode, PlotSeries, PlotNode, EmbedNode, CompositionRef, UseNode, SlotNode, Arg, TextArg, NumberArg, BoolArg, CollectionArg, CommandArg, SlotArg, ColorArg, DimensionArg, OpacityArg, ParamDecl, DimensionValPx, DimensionValPercent, DimensionValFr, ShortcutKeyChar, ValStringConst, ValBoolConst, ValFiniteF64Const, ValOpacityConst, MemberStep, Format, StateSource, CollectionSource, DimensionVal, Display, Direction, FlexWrap, Position, Overflow, ItemAlign, ContentAlign, GridAutoFlow, ColorRef, ColorVal, StrokeCap, StrokeJoin, GradientUnits, GradientKind, FillPaint, StaticFillPaint, Role, CursorIcon, HitMode, PointerPhase, DragPhase, PointerButton, WheelUnit, ShortcutKey, CommandRef, InputValue, Outcome, Effect, PathOp, ImageFit, InputKind, OptionList, Anchor, PlotMark, ArgValue, ParamKind, Node, ValString, ValBool, ValFiniteF64, ValOpacity } from "./types";
+import type { ParamName, MemberName, MemberIndex, MemberPath, NumberFormat, AffixFormat, StateRef, Bind, LinearMap, ColorStop, ThresholdColor, CompareBool, StringEq, RecordsSource, Size2, Edges, InsetVal, BoxStyle, ThemeToken, Rgba, LinearGradient, RadialGradient, StrokeStyle, GradientStop, Gradient, SolidFill, Border, CornerRadii, DropShadow, Paint, StaticGradientStop, StaticGradient, StaticSolidFill, StaticBorder, StaticCornerRadii, StaticDropShadow, StyleOverride, InteractionStyles, StyleClass, FontAxis, FontFeature, KeyModifiers, PointerHitTarget, PointerEventPayload, WheelEventPayload, DragConfig, DragEventPayload, FunctionKey, ShortcutDecl, CommandDecl, CommandIdRef, RecordPayload, TextValue, NumberValue, BoolValue, ChoiceValue, CapturedInput, PendingOutcome, CompletedOutcome, DeniedOutcome, FailedOutcome, OpenSurfaceEffect, OpenExternalEffect, AssetEntry, WidgetSpan, WidgetDescriptor, TranslateVal, NodeCommon, BoxNode, TextNode, PathMoveTo, PathLineTo, PathQuadTo, PathCubicTo, PathLine, PathRect, PathCircle, PathRoundedRect, PathArc, PathNode, ImageNode, ButtonNode, ToggleNode, SliderNode, TextInputNode, SelectOption, LiteralOptions, BoundOptions, SelectNode, RepeatNode, AnchorNode, OverlayNode, PlotSeries, PlotNode, EmbedNode, CompositionRef, UseNode, SlotNode, Arg, TextArg, NumberArg, BoolArg, CollectionArg, CommandArg, SlotArg, ColorArg, DimensionArg, OpacityArg, ParamDecl, DimensionValPx, DimensionValPercent, DimensionValFr, ShortcutKeyChar, ValStringConst, ValBoolConst, ValFiniteF64Const, ValOpacityConst, MemberStep, Format, StateSource, CollectionSource, CompareOp, ValueTransform, DimensionVal, Display, Direction, FlexWrap, Position, Overflow, ItemAlign, ContentAlign, GridAutoFlow, ColorRef, ColorVal, StrokeCap, StrokeJoin, GradientUnits, GradientKind, FillPaint, StaticFillPaint, Role, CursorIcon, HitMode, PointerPhase, DragPhase, PointerButton, WheelUnit, ShortcutKey, CommandRef, InputValue, Outcome, Effect, PathOp, ImageFit, InputKind, OptionList, Anchor, PlotMark, ArgValue, ParamKind, Node, ValString, ValBool, ValFiniteF64, ValOpacity } from "./types";
 
 export const memberStepCodec: Codec<MemberStep | null> = codecs.union<MemberStep>("MemberStep", {
   [0]: ["Name", codecs.slots({
@@ -54,6 +54,49 @@ export const memberPathCodec: SlotsCodec<MemberPath> = codecs.slots<MemberPath>(
   0: ["steps", nonNullImmutableArray(memberStepCodec)]
 }, "GameCult.Thing.Contract.MemberPath");
 
+export const rgbaCodec: SlotsCodec<Rgba> = codecs.slots<Rgba>({
+  0: ["r", present(channelCodec)],
+  1: ["g", present(channelCodec)],
+  2: ["b", present(channelCodec)],
+  3: ["a", present(channelCodec)]
+}, "GameCult.Thing.Contract.Rgba");
+
+export const colorStopCodec: SlotsCodec<ColorStop> = codecs.slots<ColorStop>({
+  0: ["min", present(finiteF64Codec)],
+  1: ["color", present(rgbaCodec)]
+}, "GameCult.Thing.Contract.ColorStop");
+
+export const compareOpCodec: Codec<CompareOp | null> = codecs.union<CompareOp>("CompareOp", {
+  [0]: ["Gt", codecs.unit],
+  [1]: ["Gte", codecs.unit],
+  [2]: ["Lt", codecs.unit],
+  [3]: ["Lte", codecs.unit],
+  [4]: ["Eq", codecs.unit],
+  [5]: ["Neq", codecs.unit]
+}, "GameCult.Thing.Contract.CompareOp");
+
+export const valueTransformCodec: Codec<ValueTransform | null> = codecs.union<ValueTransform>("ValueTransform", {
+  [0]: ["LinearMap", codecs.slots({
+    0: ["inMin", present(finiteF64Codec)],
+    1: ["inMax", present(finiteF64Codec)],
+    2: ["outMin", present(finiteF64Codec)],
+    3: ["outMax", present(finiteF64Codec)],
+    4: ["clamp", present(codecs.boolean)]
+  }, "GameCult.Thing.Contract.LinearMap")],
+  [1]: ["ThresholdColor", codecs.slots({
+    0: ["defaultColor", present(rgbaCodec)],
+    1: ["stops", nonNullImmutableArray(colorStopCodec)]
+  }, "GameCult.Thing.Contract.ThresholdColor")],
+  [2]: ["CompareBool", codecs.slots({
+    0: ["op", present(compareOpCodec)],
+    1: ["value", present(finiteF64Codec)]
+  }, "GameCult.Thing.Contract.CompareBool")],
+  [3]: ["StringEq", codecs.slots({
+    0: ["value", present(codecs.string)],
+    1: ["invert", present(codecs.boolean)]
+  }, "GameCult.Thing.Contract.StringEq")]
+}, "GameCult.Thing.Contract.ValueTransform");
+
 export const collectionSourceCodec: Codec<CollectionSource | null> = codecs.union<CollectionSource>("CollectionSource", {
   [0]: ["Records", codecs.slots({
     0: ["provider", codecs.nullable(codecs.string)],
@@ -63,7 +106,8 @@ export const collectionSourceCodec: Codec<CollectionSource | null> = codecs.unio
   [1]: ["Member", codecs.slots({
     0: ["source", present(stateSourceCodec)],
     1: ["member", present(memberPathCodec)],
-    2: ["format", codecs.nullable(formatCodec)]
+    2: ["format", codecs.nullable(formatCodec)],
+    3: ["transform", codecs.nullable(valueTransformCodec), null]
   }, "GameCult.Thing.Contract.CollectionSourceMember")],
   [2]: ["Param", codecs.slots({
     0: ["name", present(codecs.string)]
@@ -77,7 +121,8 @@ export const valFiniteF64Codec: Codec<ValFiniteF64 | null> = codecs.union<ValFin
   [1]: ["Bind", codecs.slots({
     0: ["source", present(stateSourceCodec)],
     1: ["member", present(memberPathCodec)],
-    2: ["format", codecs.nullable(formatCodec)]
+    2: ["format", codecs.nullable(formatCodec)],
+    3: ["transform", codecs.nullable(valueTransformCodec), null]
   }, "GameCult.Thing.Contract.ValFiniteF64Bind")],
   [2]: ["Param", codecs.slots({
     0: ["name", present(codecs.string)]
@@ -180,7 +225,8 @@ export const colorValCodec: Codec<ColorVal | null> = codecs.union<ColorVal>("Col
   [2]: ["Bind", codecs.slots({
     0: ["source", present(stateSourceCodec)],
     1: ["member", present(memberPathCodec)],
-    2: ["format", codecs.nullable(formatCodec)]
+    2: ["format", codecs.nullable(formatCodec)],
+    3: ["transform", codecs.nullable(valueTransformCodec), null]
   }, "GameCult.Thing.Contract.ColorValBind")],
   [3]: ["Param", codecs.slots({
     0: ["name", present(codecs.string)]
@@ -506,7 +552,8 @@ export const argValueCodec: Codec<ArgValue | null> = codecs.union<ArgValue>("Arg
   [3]: ["Bind", codecs.slots({
     0: ["source", present(stateSourceCodec)],
     1: ["member", present(memberPathCodec)],
-    2: ["format", codecs.nullable(formatCodec)]
+    2: ["format", codecs.nullable(formatCodec)],
+    3: ["transform", codecs.nullable(valueTransformCodec), null]
   }, "GameCult.Thing.Contract.ArgValueBind")],
   [4]: ["Collection", codecs.slots({
     0: ["source", present(collectionSourceCodec)]
@@ -548,7 +595,8 @@ export const valBoolCodec: Codec<ValBool | null> = codecs.union<ValBool>("ValBoo
   [1]: ["Bind", codecs.slots({
     0: ["source", present(stateSourceCodec)],
     1: ["member", present(memberPathCodec)],
-    2: ["format", codecs.nullable(formatCodec)]
+    2: ["format", codecs.nullable(formatCodec)],
+    3: ["transform", codecs.nullable(valueTransformCodec), null]
   }, "GameCult.Thing.Contract.ValBoolBind")],
   [2]: ["Param", codecs.slots({
     0: ["name", present(codecs.string)]
@@ -562,7 +610,8 @@ export const valOpacityCodec: Codec<ValOpacity | null> = codecs.union<ValOpacity
   [1]: ["Bind", codecs.slots({
     0: ["source", present(stateSourceCodec)],
     1: ["member", present(memberPathCodec)],
-    2: ["format", codecs.nullable(formatCodec)]
+    2: ["format", codecs.nullable(formatCodec)],
+    3: ["transform", codecs.nullable(valueTransformCodec), null]
   }, "GameCult.Thing.Contract.ValOpacityBind")],
   [2]: ["Param", codecs.slots({
     0: ["name", present(codecs.string)]
@@ -576,7 +625,8 @@ export const valStringCodec: Codec<ValString | null> = codecs.union<ValString>("
   [1]: ["Bind", codecs.slots({
     0: ["source", present(stateSourceCodec)],
     1: ["member", present(memberPathCodec)],
-    2: ["format", codecs.nullable(formatCodec)]
+    2: ["format", codecs.nullable(formatCodec)],
+    3: ["transform", codecs.nullable(valueTransformCodec), null]
   }, "GameCult.Thing.Contract.ValStringBind")],
   [2]: ["Param", codecs.slots({
     0: ["name", present(codecs.string)]
@@ -737,7 +787,8 @@ export const fontFeatureCodec: SlotsCodec<FontFeature> = codecs.slots<FontFeatur
 export const bindCodec: SlotsCodec<Bind> = codecs.slots<Bind>({
   0: ["source", present(stateSourceCodec)],
   1: ["member", present(memberPathCodec)],
-  2: ["format", codecs.nullable(formatCodec)]
+  2: ["format", codecs.nullable(formatCodec)],
+  3: ["transform", codecs.nullable(valueTransformCodec), null]
 }, "GameCult.Thing.Contract.Bind");
 
 export const plotSeriesCodec: SlotsCodec<PlotSeries> = codecs.slots<PlotSeries>({
@@ -802,7 +853,8 @@ export const nodeCodec: Codec<Node | null> = codecs.union<Node>("Node", {
     2: ["onActivate", present(commandRefCodec)],
     3: ["enabled", present(valBoolCodec)],
     4: ["active", codecs.nullable(valBoolCodec)],
-    5: ["tooltipNode", codecs.nullable(codecs.lazy(() => nodeCodec)), null]
+    5: ["tooltipNode", codecs.nullable(codecs.lazy(() => nodeCodec)), null],
+    6: ["arg", codecs.nullable(valStringCodec), null]
   }, "GameCult.Thing.Contract.ButtonNode")],
   [4]: ["Toggle", codecs.slots({
     0: ["common", present(nodeCommonCodec)],
@@ -922,6 +974,29 @@ export const stateRefCodec: SlotsCodec<StateRef> = codecs.slots<StateRef>({
   2: ["key", present(codecs.string)]
 }, "GameCult.Thing.Contract.StateRef");
 
+export const linearMapCodec: SlotsCodec<LinearMap> = codecs.slots<LinearMap>({
+  0: ["inMin", present(finiteF64Codec)],
+  1: ["inMax", present(finiteF64Codec)],
+  2: ["outMin", present(finiteF64Codec)],
+  3: ["outMax", present(finiteF64Codec)],
+  4: ["clamp", present(codecs.boolean)]
+}, "GameCult.Thing.Contract.LinearMap");
+
+export const thresholdColorCodec: SlotsCodec<ThresholdColor> = codecs.slots<ThresholdColor>({
+  0: ["defaultColor", present(rgbaCodec)],
+  1: ["stops", nonNullImmutableArray(colorStopCodec)]
+}, "GameCult.Thing.Contract.ThresholdColor");
+
+export const compareBoolCodec: SlotsCodec<CompareBool> = codecs.slots<CompareBool>({
+  0: ["op", present(compareOpCodec)],
+  1: ["value", present(finiteF64Codec)]
+}, "GameCult.Thing.Contract.CompareBool");
+
+export const stringEqCodec: SlotsCodec<StringEq> = codecs.slots<StringEq>({
+  0: ["value", present(codecs.string)],
+  1: ["invert", present(codecs.boolean)]
+}, "GameCult.Thing.Contract.StringEq");
+
 export const recordsSourceCodec: SlotsCodec<RecordsSource> = codecs.slots<RecordsSource>({
   0: ["provider", codecs.nullable(codecs.string)],
   1: ["schema", present(codecs.string)],
@@ -931,13 +1006,6 @@ export const recordsSourceCodec: SlotsCodec<RecordsSource> = codecs.slots<Record
 export const themeTokenCodec: SlotsCodec<ThemeToken> = codecs.slots<ThemeToken>({
   0: ["name", present(codecs.string)]
 }, "GameCult.Thing.Contract.ThemeToken");
-
-export const rgbaCodec: SlotsCodec<Rgba> = codecs.slots<Rgba>({
-  0: ["r", present(channelCodec)],
-  1: ["g", present(channelCodec)],
-  2: ["b", present(channelCodec)],
-  3: ["a", present(channelCodec)]
-}, "GameCult.Thing.Contract.Rgba");
 
 export const linearGradientCodec: SlotsCodec<LinearGradient> = codecs.slots<LinearGradient>({
   0: ["startX", present(finiteF64Codec)],
@@ -1255,7 +1323,8 @@ export const buttonNodeCodec: SlotsCodec<ButtonNode> = codecs.slots<ButtonNode>(
   2: ["onActivate", present(commandRefCodec)],
   3: ["enabled", present(valBoolCodec)],
   4: ["active", codecs.nullable(valBoolCodec)],
-  5: ["tooltipNode", codecs.nullable(codecs.lazy(() => nodeCodec)), null]
+  5: ["tooltipNode", codecs.nullable(codecs.lazy(() => nodeCodec)), null],
+  6: ["arg", codecs.nullable(valStringCodec), null]
 }, "GameCult.Thing.Contract.ButtonNode");
 
 export const toggleNodeCodec: SlotsCodec<ToggleNode> = codecs.slots<ToggleNode>({

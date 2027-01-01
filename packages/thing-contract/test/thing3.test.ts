@@ -94,6 +94,7 @@ function sampleBind(field: string): Bind {
       ],
     },
     format: { kind: "Number", precision: 2, percent: false, unit: "%" },
+    transform: null,
   };
 }
 
@@ -112,6 +113,7 @@ function commonFull(id: string, cursor: CursorIcon, hitMode: HitMode): NodeCommo
       source: { kind: "Record", provider: "ygg.dash", schema: "ygg.metrics.v1", key: "metrics:main" },
       member: { steps: [{ kind: "Name", name: "summary" }] },
       format: null,
+      transform: null,
     },
     hitMode,
     cursor,
@@ -332,6 +334,7 @@ function buildCanonicalSurface(): SurfaceDocument {
           enabled: { kind: "Const", value: true },
           active: { kind: "Bind", ...sampleBind("active") },
           tooltipNode: null,
+          arg: null,
         },
         {
           kind: "Toggle",
@@ -379,6 +382,7 @@ function buildCanonicalSurface(): SurfaceDocument {
               source: { kind: "Item" },
               member: { steps: [{ kind: "Name", name: "name" }] },
               format: { kind: "Duration" },
+              transform: null,
             },
             styleToken: "thing.body",
             wrap: false,
@@ -579,6 +583,7 @@ function buildCanonicalInvocation(): CommandInvocation {
     delegation: "delegate.ops",
     source: "btn",
     items: ["row-0", "row-1"],
+    arg: null,
   };
 }
 

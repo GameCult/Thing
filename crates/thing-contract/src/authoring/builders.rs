@@ -543,19 +543,21 @@ impl From<TextBuilder> for Node {
 pub struct ButtonBuilder {
     common: NodeCommon, content: Vec<Node>, on_activate: crate::CommandRef,
     enabled: crate::ValBool, active_flag: Option<crate::ValBool>, tooltip_node: Option<Box<Node>>,
+    arg: Option<crate::ValString>,
 }
 pub fn button(on_activate: impl IntoCommandRef, content: impl Into<Node>) -> ButtonBuilder {
-    ButtonBuilder { common: default_common(), content: vec![content.into()], on_activate: on_activate.into_command_ref(), enabled: true.into_val_bool(), active_flag: None, tooltip_node: None }
+    ButtonBuilder { common: default_common(), content: vec![content.into()], on_activate: on_activate.into_command_ref(), enabled: true.into_val_bool(), active_flag: None, tooltip_node: None, arg: None }
 }
 impl ButtonBuilder {
     pub fn enabled(mut self, enabled: impl IntoValBool) -> Self { self.enabled = enabled.into_val_bool(); self }
     pub fn active_flag(mut self, active: impl IntoValBool) -> Self { self.active_flag = Some(active.into_val_bool()); self }
     pub fn child(mut self, node: impl Into<Node>) -> Self { self.content.push(node.into()); self }
     pub fn tooltip_node(mut self, node: impl Into<Node>) -> Self { self.tooltip_node = Some(Box::new(node.into())); self }
+    pub fn arg(mut self, arg: impl IntoValString) -> Self { self.arg = Some(arg.into_val_string()); self }
     pub fn build(self) -> Node { self.into() }
 }
 impl From<ButtonBuilder> for Node {
-    fn from(b: ButtonBuilder) -> Self { Node::Button(ButtonNode { common: b.common, content: b.content, on_activate: b.on_activate, enabled: b.enabled, active: b.active_flag, tooltip_node: b.tooltip_node }) }
+    fn from(b: ButtonBuilder) -> Self { Node::Button(ButtonNode { common: b.common, content: b.content, on_activate: b.on_activate, enabled: b.enabled, active: b.active_flag, tooltip_node: b.tooltip_node, arg: b.arg }) }
 }
 
 pub struct ToggleBuilder { common: NodeCommon, checked: crate::ValBool, on_change: crate::CommandRef }

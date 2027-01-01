@@ -161,6 +161,14 @@
           "default": null,
           "catalog_type_name": "System.Collections.Immutable.ImmutableArray<System.String>",
           "domain": null
+        },
+        "11": {
+          "name": "arg",
+          "wire_type": "option<string>",
+          "nullable": true,
+          "default": "Null",
+          "catalog_type_name": "System.String",
+          "domain": null
         }
       },
       "arms": {},
@@ -639,6 +647,14 @@
                   "default": null,
                   "catalog_type_name": "GameCult.Thing.Contract.Format",
                   "domain": null
+                },
+                "3": {
+                  "name": "transform",
+                  "wire_type": "option<ref:ValueTransform>",
+                  "nullable": true,
+                  "default": "Null",
+                  "catalog_type_name": "GameCult.Thing.Contract.ValueTransform",
+                  "domain": null
                 }
               },
               "reserved_slots": []
@@ -868,6 +884,14 @@
           "nullable": true,
           "default": null,
           "catalog_type_name": "GameCult.Thing.Contract.Format",
+          "domain": null
+        },
+        "3": {
+          "name": "transform",
+          "wire_type": "option<ref:ValueTransform>",
+          "nullable": true,
+          "default": "Null",
+          "catalog_type_name": "GameCult.Thing.Contract.ValueTransform",
           "domain": null
         }
       },
@@ -1355,6 +1379,14 @@
           "default": "Null",
           "catalog_type_name": "GameCult.Thing.Contract.Node",
           "domain": null
+        },
+        "6": {
+          "name": "arg",
+          "wire_type": "option<ref:ValString>",
+          "nullable": true,
+          "default": "Null",
+          "catalog_type_name": "GameCult.Thing.Contract.ValString",
+          "domain": null
         }
       },
       "arms": {},
@@ -1501,6 +1533,14 @@
                   "default": null,
                   "catalog_type_name": "GameCult.Thing.Contract.Format",
                   "domain": null
+                },
+                "3": {
+                  "name": "transform",
+                  "wire_type": "option<ref:ValueTransform>",
+                  "nullable": true,
+                  "default": "Null",
+                  "catalog_type_name": "GameCult.Thing.Contract.ValueTransform",
+                  "domain": null
                 }
               },
               "reserved_slots": []
@@ -1640,6 +1680,40 @@
       "reserved_slots": [],
       "reserved_arms": []
     },
+    "gamecult.thing3::ColorStop": {
+      "kind": "Record",
+      "schema": null,
+      "schema_version": null,
+      "cs_type_name": "ColorStop",
+      "validate": false,
+      "slots": {
+        "0": {
+          "name": "min",
+          "wire_type": "f64",
+          "nullable": false,
+          "default": null,
+          "catalog_type_name": "System.Double",
+          "domain": {
+            "name": "FiniteF64",
+            "base": "F64",
+            "rules": [
+              "Finite"
+            ]
+          }
+        },
+        "1": {
+          "name": "color",
+          "wire_type": "ref:Rgba",
+          "nullable": false,
+          "default": null,
+          "catalog_type_name": "GameCult.Thing.Contract.Rgba",
+          "domain": null
+        }
+      },
+      "arms": {},
+      "reserved_slots": [],
+      "reserved_arms": []
+    },
     "gamecult.thing3::ColorVal": {
       "kind": "Union",
       "schema": null,
@@ -1754,6 +1828,14 @@
                   "nullable": true,
                   "default": null,
                   "catalog_type_name": "GameCult.Thing.Contract.Format",
+                  "domain": null
+                },
+                "3": {
+                  "name": "transform",
+                  "wire_type": "option<ref:ValueTransform>",
+                  "nullable": true,
+                  "default": "Null",
+                  "catalog_type_name": "GameCult.Thing.Contract.ValueTransform",
                   "domain": null
                 }
               },
@@ -1913,6 +1995,82 @@
               "reserved_slots": []
             }
           }
+        }
+      },
+      "reserved_slots": [],
+      "reserved_arms": []
+    },
+    "gamecult.thing3::CompareBool": {
+      "kind": "Record",
+      "schema": null,
+      "schema_version": null,
+      "cs_type_name": "CompareBool",
+      "validate": false,
+      "slots": {
+        "0": {
+          "name": "op",
+          "wire_type": "ref:CompareOp",
+          "nullable": false,
+          "default": null,
+          "catalog_type_name": "GameCult.Thing.Contract.CompareOp",
+          "domain": null
+        },
+        "1": {
+          "name": "value",
+          "wire_type": "f64",
+          "nullable": false,
+          "default": null,
+          "catalog_type_name": "System.Double",
+          "domain": {
+            "name": "FiniteF64",
+            "base": "F64",
+            "rules": [
+              "Finite"
+            ]
+          }
+        }
+      },
+      "arms": {},
+      "reserved_slots": [],
+      "reserved_arms": []
+    },
+    "gamecult.thing3::CompareOp": {
+      "kind": "Union",
+      "schema": null,
+      "schema_version": null,
+      "cs_type_name": "CompareOp",
+      "validate": false,
+      "slots": {},
+      "arms": {
+        "0": {
+          "variant_name": "Gt",
+          "cs_type_name": null,
+          "payload": "Unit"
+        },
+        "1": {
+          "variant_name": "Gte",
+          "cs_type_name": null,
+          "payload": "Unit"
+        },
+        "2": {
+          "variant_name": "Lt",
+          "cs_type_name": null,
+          "payload": "Unit"
+        },
+        "3": {
+          "variant_name": "Lte",
+          "cs_type_name": null,
+          "payload": "Unit"
+        },
+        "4": {
+          "variant_name": "Eq",
+          "cs_type_name": null,
+          "payload": "Unit"
+        },
+        "5": {
+          "variant_name": "Neq",
+          "cs_type_name": null,
+          "payload": "Unit"
         }
       },
       "reserved_slots": [],
@@ -3889,6 +4047,82 @@
       "reserved_slots": [],
       "reserved_arms": []
     },
+    "gamecult.thing3::LinearMap": {
+      "kind": "Record",
+      "schema": null,
+      "schema_version": null,
+      "cs_type_name": "LinearMap",
+      "validate": false,
+      "slots": {
+        "0": {
+          "name": "in_min",
+          "wire_type": "f64",
+          "nullable": false,
+          "default": null,
+          "catalog_type_name": "System.Double",
+          "domain": {
+            "name": "FiniteF64",
+            "base": "F64",
+            "rules": [
+              "Finite"
+            ]
+          }
+        },
+        "1": {
+          "name": "in_max",
+          "wire_type": "f64",
+          "nullable": false,
+          "default": null,
+          "catalog_type_name": "System.Double",
+          "domain": {
+            "name": "FiniteF64",
+            "base": "F64",
+            "rules": [
+              "Finite"
+            ]
+          }
+        },
+        "2": {
+          "name": "out_min",
+          "wire_type": "f64",
+          "nullable": false,
+          "default": null,
+          "catalog_type_name": "System.Double",
+          "domain": {
+            "name": "FiniteF64",
+            "base": "F64",
+            "rules": [
+              "Finite"
+            ]
+          }
+        },
+        "3": {
+          "name": "out_max",
+          "wire_type": "f64",
+          "nullable": false,
+          "default": null,
+          "catalog_type_name": "System.Double",
+          "domain": {
+            "name": "FiniteF64",
+            "base": "F64",
+            "rules": [
+              "Finite"
+            ]
+          }
+        },
+        "4": {
+          "name": "clamp",
+          "wire_type": "bool",
+          "nullable": false,
+          "default": null,
+          "catalog_type_name": "System.Boolean",
+          "domain": null
+        }
+      },
+      "arms": {},
+      "reserved_slots": [],
+      "reserved_arms": []
+    },
     "gamecult.thing3::LiteralOptions": {
       "kind": "Record",
       "schema": null,
@@ -4328,6 +4562,14 @@
                   "nullable": true,
                   "default": "Null",
                   "catalog_type_name": "GameCult.Thing.Contract.Node",
+                  "domain": null
+                },
+                "6": {
+                  "name": "arg",
+                  "wire_type": "option<ref:ValString>",
+                  "nullable": true,
+                  "default": "Null",
+                  "catalog_type_name": "GameCult.Thing.Contract.ValString",
                   "domain": null
                 }
               },
@@ -9035,6 +9277,34 @@
       "reserved_slots": [],
       "reserved_arms": []
     },
+    "gamecult.thing3::StringEq": {
+      "kind": "Record",
+      "schema": null,
+      "schema_version": null,
+      "cs_type_name": "StringEq",
+      "validate": false,
+      "slots": {
+        "0": {
+          "name": "value",
+          "wire_type": "string",
+          "nullable": false,
+          "default": null,
+          "catalog_type_name": "System.String",
+          "domain": null
+        },
+        "1": {
+          "name": "invert",
+          "wire_type": "bool",
+          "nullable": false,
+          "default": null,
+          "catalog_type_name": "System.Boolean",
+          "domain": null
+        }
+      },
+      "arms": {},
+      "reserved_slots": [],
+      "reserved_arms": []
+    },
     "gamecult.thing3::StrokeCap": {
       "kind": "Union",
       "schema": null,
@@ -9510,6 +9780,34 @@
       "reserved_slots": [],
       "reserved_arms": []
     },
+    "gamecult.thing3::ThresholdColor": {
+      "kind": "Record",
+      "schema": null,
+      "schema_version": null,
+      "cs_type_name": "ThresholdColor",
+      "validate": false,
+      "slots": {
+        "0": {
+          "name": "default_color",
+          "wire_type": "ref:Rgba",
+          "nullable": false,
+          "default": null,
+          "catalog_type_name": "GameCult.Thing.Contract.Rgba",
+          "domain": null
+        },
+        "1": {
+          "name": "stops",
+          "wire_type": "immutable_array<ref:ColorStop>",
+          "nullable": false,
+          "default": null,
+          "catalog_type_name": "System.Collections.Immutable.ImmutableArray<GameCult.Thing.Contract.ColorStop>",
+          "domain": null
+        }
+      },
+      "arms": {},
+      "reserved_slots": [],
+      "reserved_arms": []
+    },
     "gamecult.thing3::ToggleNode": {
       "kind": "Record",
       "schema": null,
@@ -9666,6 +9964,14 @@
                   "default": null,
                   "catalog_type_name": "GameCult.Thing.Contract.Format",
                   "domain": null
+                },
+                "3": {
+                  "name": "transform",
+                  "wire_type": "option<ref:ValueTransform>",
+                  "nullable": true,
+                  "default": "Null",
+                  "catalog_type_name": "GameCult.Thing.Contract.ValueTransform",
+                  "domain": null
                 }
               },
               "reserved_slots": []
@@ -9756,6 +10062,14 @@
                   "nullable": true,
                   "default": null,
                   "catalog_type_name": "GameCult.Thing.Contract.Format",
+                  "domain": null
+                },
+                "3": {
+                  "name": "transform",
+                  "wire_type": "option<ref:ValueTransform>",
+                  "nullable": true,
+                  "default": "Null",
+                  "catalog_type_name": "GameCult.Thing.Contract.ValueTransform",
                   "domain": null
                 }
               },
@@ -9854,6 +10168,14 @@
                   "default": null,
                   "catalog_type_name": "GameCult.Thing.Contract.Format",
                   "domain": null
+                },
+                "3": {
+                  "name": "transform",
+                  "wire_type": "option<ref:ValueTransform>",
+                  "nullable": true,
+                  "default": "Null",
+                  "catalog_type_name": "GameCult.Thing.Contract.ValueTransform",
+                  "domain": null
                 }
               },
               "reserved_slots": []
@@ -9939,6 +10261,14 @@
                   "default": null,
                   "catalog_type_name": "GameCult.Thing.Contract.Format",
                   "domain": null
+                },
+                "3": {
+                  "name": "transform",
+                  "wire_type": "option<ref:ValueTransform>",
+                  "nullable": true,
+                  "default": "Null",
+                  "catalog_type_name": "GameCult.Thing.Contract.ValueTransform",
+                  "domain": null
                 }
               },
               "reserved_slots": []
@@ -9957,6 +10287,180 @@
                   "nullable": false,
                   "default": null,
                   "catalog_type_name": "System.String",
+                  "domain": null
+                }
+              },
+              "reserved_slots": []
+            }
+          }
+        }
+      },
+      "reserved_slots": [],
+      "reserved_arms": []
+    },
+    "gamecult.thing3::ValueTransform": {
+      "kind": "Union",
+      "schema": null,
+      "schema_version": null,
+      "cs_type_name": "ValueTransform",
+      "validate": false,
+      "slots": {},
+      "arms": {
+        "0": {
+          "variant_name": "LinearMap",
+          "cs_type_name": "LinearMap",
+          "payload": {
+            "Record": {
+              "slots": {
+                "0": {
+                  "name": "in_min",
+                  "wire_type": "f64",
+                  "nullable": false,
+                  "default": null,
+                  "catalog_type_name": "System.Double",
+                  "domain": {
+                    "name": "FiniteF64",
+                    "base": "F64",
+                    "rules": [
+                      "Finite"
+                    ]
+                  }
+                },
+                "1": {
+                  "name": "in_max",
+                  "wire_type": "f64",
+                  "nullable": false,
+                  "default": null,
+                  "catalog_type_name": "System.Double",
+                  "domain": {
+                    "name": "FiniteF64",
+                    "base": "F64",
+                    "rules": [
+                      "Finite"
+                    ]
+                  }
+                },
+                "2": {
+                  "name": "out_min",
+                  "wire_type": "f64",
+                  "nullable": false,
+                  "default": null,
+                  "catalog_type_name": "System.Double",
+                  "domain": {
+                    "name": "FiniteF64",
+                    "base": "F64",
+                    "rules": [
+                      "Finite"
+                    ]
+                  }
+                },
+                "3": {
+                  "name": "out_max",
+                  "wire_type": "f64",
+                  "nullable": false,
+                  "default": null,
+                  "catalog_type_name": "System.Double",
+                  "domain": {
+                    "name": "FiniteF64",
+                    "base": "F64",
+                    "rules": [
+                      "Finite"
+                    ]
+                  }
+                },
+                "4": {
+                  "name": "clamp",
+                  "wire_type": "bool",
+                  "nullable": false,
+                  "default": null,
+                  "catalog_type_name": "System.Boolean",
+                  "domain": null
+                }
+              },
+              "reserved_slots": []
+            }
+          }
+        },
+        "1": {
+          "variant_name": "ThresholdColor",
+          "cs_type_name": "ThresholdColor",
+          "payload": {
+            "Record": {
+              "slots": {
+                "0": {
+                  "name": "default_color",
+                  "wire_type": "ref:Rgba",
+                  "nullable": false,
+                  "default": null,
+                  "catalog_type_name": "GameCult.Thing.Contract.Rgba",
+                  "domain": null
+                },
+                "1": {
+                  "name": "stops",
+                  "wire_type": "immutable_array<ref:ColorStop>",
+                  "nullable": false,
+                  "default": null,
+                  "catalog_type_name": "System.Collections.Immutable.ImmutableArray<GameCult.Thing.Contract.ColorStop>",
+                  "domain": null
+                }
+              },
+              "reserved_slots": []
+            }
+          }
+        },
+        "2": {
+          "variant_name": "CompareBool",
+          "cs_type_name": "CompareBool",
+          "payload": {
+            "Record": {
+              "slots": {
+                "0": {
+                  "name": "op",
+                  "wire_type": "ref:CompareOp",
+                  "nullable": false,
+                  "default": null,
+                  "catalog_type_name": "GameCult.Thing.Contract.CompareOp",
+                  "domain": null
+                },
+                "1": {
+                  "name": "value",
+                  "wire_type": "f64",
+                  "nullable": false,
+                  "default": null,
+                  "catalog_type_name": "System.Double",
+                  "domain": {
+                    "name": "FiniteF64",
+                    "base": "F64",
+                    "rules": [
+                      "Finite"
+                    ]
+                  }
+                }
+              },
+              "reserved_slots": []
+            }
+          }
+        },
+        "3": {
+          "variant_name": "StringEq",
+          "cs_type_name": "StringEq",
+          "payload": {
+            "Record": {
+              "slots": {
+                "0": {
+                  "name": "value",
+                  "wire_type": "string",
+                  "nullable": false,
+                  "default": null,
+                  "catalog_type_name": "System.String",
+                  "domain": null
+                },
+                "1": {
+                  "name": "invert",
+                  "wire_type": "bool",
+                  "nullable": false,
+                  "default": null,
+                  "catalog_type_name": "System.Boolean",
                   "domain": null
                 }
               },

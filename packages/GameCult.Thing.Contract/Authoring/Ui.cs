@@ -661,6 +661,7 @@ namespace GameCult.Thing.Contract.Authoring
         internal ImmutableArray<FontFeature> TextFeatures = ImmutableArray<FontFeature>.Empty;
         internal ValBool BoolPrimary = true;
         internal ValBool? BoolSecondary;
+        internal ValString? ButtonArg;
         internal CommandRef? CommandPrimary;
         internal CommandRef? CommandSecondary;
         internal double NumMin;
@@ -868,6 +869,12 @@ namespace GameCult.Thing.Contract.Authoring
         }
         public NodeBuilder ZOrder(ValFiniteF64 zOrder) { _zOrder = zOrder ?? throw new ArgumentNullException(nameof(zOrder)); return this; }
         public NodeBuilder Selected(ValBool selected) { _selected = selected ?? throw new ArgumentNullException(nameof(selected)); return this; }
+        public NodeBuilder Arg(ValString arg)
+        {
+            if (Kind != NodeKind.Button) throw new InvalidOperationException($"Arg is only supported on Button nodes (found {Kind}).");
+            ButtonArg = arg ?? throw new ArgumentNullException(nameof(arg));
+            return this;
+        }
         public NodeBuilder StyleClass(string styleClass) { _styleClass = styleClass ?? throw new ArgumentNullException(nameof(styleClass)); return this; }
         public NodeBuilder Drag(DragConfig drag) { _drag = drag ?? throw new ArgumentNullException(nameof(drag)); return this; }
         public NodeBuilder Drag(
@@ -987,7 +994,7 @@ namespace GameCult.Thing.Contract.Authoring
                     tooltipNode),
                 NodeKind.Text => new TextNode(common, TextContent, TextStyleToken, TextWrap, TextMaxLines, TextSelectable, TextAxes, TextFeatures, TextPalette, TextEllipsis),
                 NodeKind.Image => new ImageNode(common, TextStyleToken, TextSecondaryStr, ImageFitVal, TextContent, tooltipNode),
-                NodeKind.Button => new ButtonNode(common, children, CommandPrimary!, BoolPrimary, BoolSecondary, tooltipNode),
+                NodeKind.Button => new ButtonNode(common, children, CommandPrimary!, BoolPrimary, BoolSecondary, tooltipNode, ButtonArg),
                 NodeKind.Toggle => new ToggleNode(common, BoolPrimary, CommandPrimary!),
                 NodeKind.Slider => new SliderNode(common, NumMin, NumMax, NumStep, ScalarVal, CommandPrimary!, CommandSecondary),
                 NodeKind.TextInput => new TextInputNode(common, IsMultiline, InputKindVal, TextContent, TextSecondary, CommandPrimary!, CommandSecondary),

@@ -77,7 +77,7 @@ namespace GameCult.Thing.Contract
     /// <summary>
     /// One member of a state record or Repeat item, read through a path and optionally formatted.
     /// </summary>
-    [MessagePackObject]
+    [MessagePackObject(AllowPrivate = true)]
     public sealed partial class Bind : IEquatable<Bind>
     {
         [Key(0)]
@@ -86,13 +86,32 @@ namespace GameCult.Thing.Contract
         public MemberPath Member { get; }
         [Key(2)]
         public Format? Format { get; }
+        [IgnoreMember]
+        private ValueTransform? _transform = null;
+        [Key(3)]
+        public ValueTransform? Transform
+        {
+            get => _transform;
+            private set
+            {
+                _transform = value;
+            }
+        }
 
         [SerializationConstructor]
-        public Bind(StateSource source, MemberPath member, Format? format)
+        private Bind(StateSource source, MemberPath member, Format? format)
         {
             Source = __CultgenDomain.Present(source, "Source");
             Member = __CultgenDomain.Present(member, "Member");
             Format = format;
+        }
+
+        public Bind(StateSource source, MemberPath member, Format? format, ValueTransform? transform = null)
+        {
+            Source = __CultgenDomain.Present(source, "Source");
+            Member = __CultgenDomain.Present(member, "Member");
+            Format = format;
+            Transform = transform;
         }
 
         public bool Equals(Bind? other)
@@ -101,7 +120,8 @@ namespace GameCult.Thing.Contract
             if (ReferenceEquals(this, other)) return true;
             return object.Equals(this.Source, other.Source)
                 && object.Equals(this.Member, other.Member)
-                && object.Equals(this.Format, other.Format);
+                && object.Equals(this.Format, other.Format)
+                && object.Equals(this.Transform, other.Transform);
         }
 
         public override bool Equals(object? obj) => obj is Bind other && Equals(other);
@@ -112,11 +132,52 @@ namespace GameCult.Thing.Contract
             __hash.Add(this.Source);
             __hash.Add(this.Member);
             __hash.Add(this.Format);
+            __hash.Add(this.Transform);
             return __hash.ToHashCode();
         }
 
         public static bool operator ==(Bind? left, Bind? right) => Equals(left, right);
         public static bool operator !=(Bind? left, Bind? right) => !Equals(left, right);
+    }
+
+    /// <summary>
+    /// Threshold stop: applies color when input &gt;= min (duplicate min: last stop wins).
+    /// </summary>
+    [MessagePackObject]
+    public sealed partial class ColorStop : IEquatable<ColorStop>
+    {
+        [Key(0)]
+        public double Min { get; }
+        [Key(1)]
+        public Rgba Color { get; }
+
+        [SerializationConstructor]
+        public ColorStop(double min, Rgba color)
+        {
+            Min = __CultgenDomain.ValidateFiniteF64(min);
+            Color = __CultgenDomain.Present(color, "Color");
+        }
+
+        public bool Equals(ColorStop? other)
+        {
+            if (other is null) return false;
+            if (ReferenceEquals(this, other)) return true;
+            return this.Min.Equals(other.Min)
+                && object.Equals(this.Color, other.Color);
+        }
+
+        public override bool Equals(object? obj) => obj is ColorStop other && Equals(other);
+
+        public override int GetHashCode()
+        {
+            var __hash = new HashCode();
+            __hash.Add(this.Min);
+            __hash.Add(this.Color);
+            return __hash.ToHashCode();
+        }
+
+        public static bool operator ==(ColorStop? left, ColorStop? right) => Equals(left, right);
+        public static bool operator !=(ColorStop? left, ColorStop? right) => !Equals(left, right);
     }
 
     [MessagePackObject]
@@ -448,6 +509,53 @@ namespace GameCult.Thing.Contract
 
         public static bool operator ==(BoxStyle? left, BoxStyle? right) => Equals(left, right);
         public static bool operator !=(BoxStyle? left, BoxStyle? right) => !Equals(left, right);
+    }
+
+    [MessagePackObject]
+    public sealed partial class Rgba : IEquatable<Rgba>
+    {
+        [Key(0)]
+        public byte R { get; }
+        [Key(1)]
+        public byte G { get; }
+        [Key(2)]
+        public byte B { get; }
+        [Key(3)]
+        public byte A { get; }
+
+        [SerializationConstructor]
+        public Rgba(byte r, byte g, byte b, byte a)
+        {
+            R = __CultgenDomain.ValidateChannel(r);
+            G = __CultgenDomain.ValidateChannel(g);
+            B = __CultgenDomain.ValidateChannel(b);
+            A = __CultgenDomain.ValidateChannel(a);
+        }
+
+        public bool Equals(Rgba? other)
+        {
+            if (other is null) return false;
+            if (ReferenceEquals(this, other)) return true;
+            return this.R == other.R
+                && this.G == other.G
+                && this.B == other.B
+                && this.A == other.A;
+        }
+
+        public override bool Equals(object? obj) => obj is Rgba other && Equals(other);
+
+        public override int GetHashCode()
+        {
+            var __hash = new HashCode();
+            __hash.Add(this.R);
+            __hash.Add(this.G);
+            __hash.Add(this.B);
+            __hash.Add(this.A);
+            return __hash.ToHashCode();
+        }
+
+        public static bool operator ==(Rgba? left, Rgba? right) => Equals(left, right);
+        public static bool operator !=(Rgba? left, Rgba? right) => !Equals(left, right);
     }
 
     [MessagePackObject]
@@ -2904,7 +3012,7 @@ namespace GameCult.Thing.Contract
         public static bool operator !=(RecordsSource? left, RecordsSource? right) => !Equals(left, right);
     }
 
-    [MessagePackObject]
+    [MessagePackObject(AllowPrivate = true)]
     public sealed partial class CollectionSourceMember : CollectionSource, IEquatable<CollectionSourceMember>
     {
         [Key(0)]
@@ -2913,13 +3021,32 @@ namespace GameCult.Thing.Contract
         public MemberPath Member { get; }
         [Key(2)]
         public Format? Format { get; }
+        [IgnoreMember]
+        private ValueTransform? _transform = null;
+        [Key(3)]
+        public ValueTransform? Transform
+        {
+            get => _transform;
+            private set
+            {
+                _transform = value;
+            }
+        }
 
         [SerializationConstructor]
-        public CollectionSourceMember(StateSource source, MemberPath member, Format? format)
+        private CollectionSourceMember(StateSource source, MemberPath member, Format? format)
         {
             Source = __CultgenDomain.Present(source, "Source");
             Member = __CultgenDomain.Present(member, "Member");
             Format = format;
+        }
+
+        public CollectionSourceMember(StateSource source, MemberPath member, Format? format, ValueTransform? transform = null)
+        {
+            Source = __CultgenDomain.Present(source, "Source");
+            Member = __CultgenDomain.Present(member, "Member");
+            Format = format;
+            Transform = transform;
         }
 
         public bool Equals(CollectionSourceMember? other)
@@ -2928,7 +3055,8 @@ namespace GameCult.Thing.Contract
             if (ReferenceEquals(this, other)) return true;
             return object.Equals(this.Source, other.Source)
                 && object.Equals(this.Member, other.Member)
-                && object.Equals(this.Format, other.Format);
+                && object.Equals(this.Format, other.Format)
+                && object.Equals(this.Transform, other.Transform);
         }
 
         public override bool Equals(object? obj) => obj is CollectionSourceMember other && Equals(other);
@@ -2939,6 +3067,7 @@ namespace GameCult.Thing.Contract
             __hash.Add(this.Source);
             __hash.Add(this.Member);
             __hash.Add(this.Format);
+            __hash.Add(this.Transform);
             return __hash.ToHashCode();
         }
 
@@ -2976,6 +3105,361 @@ namespace GameCult.Thing.Contract
 
         public static bool operator ==(CollectionSourceParam? left, CollectionSourceParam? right) => Equals(left, right);
         public static bool operator !=(CollectionSourceParam? left, CollectionSourceParam? right) => !Equals(left, right);
+    }
+
+    [Union(0, typeof(CompareOpGt))]
+    [Union(1, typeof(CompareOpGte))]
+    [Union(2, typeof(CompareOpLt))]
+    [Union(3, typeof(CompareOpLte))]
+    [Union(4, typeof(CompareOpEq))]
+    [Union(5, typeof(CompareOpNeq))]
+    public abstract partial class CompareOp : IEquatable<CompareOp>
+    {
+        public static readonly CompareOp Gt = new CompareOpGt();
+        public static readonly CompareOp Gte = new CompareOpGte();
+        public static readonly CompareOp Lt = new CompareOpLt();
+        public static readonly CompareOp Lte = new CompareOpLte();
+        public static readonly CompareOp Eq = new CompareOpEq();
+        public static readonly CompareOp Neq = new CompareOpNeq();
+
+        internal CompareOp() { }
+
+        public bool Equals(CompareOp? other) => Equals((object?)other);
+        public override bool Equals(object? obj) => ReferenceEquals(this, obj);
+        public override int GetHashCode() => base.GetHashCode();
+        public static bool operator ==(CompareOp? left, CompareOp? right) => Equals(left, right);
+        public static bool operator !=(CompareOp? left, CompareOp? right) => !Equals(left, right);
+    }
+
+    [MessagePackObject]
+    public sealed partial class CompareOpGt : CompareOp, IEquatable<CompareOpGt>
+    {
+
+        [SerializationConstructor]
+        public CompareOpGt()
+        {
+        }
+
+        public bool Equals(CompareOpGt? other)
+        {
+            return other is not null;
+        }
+
+        public override bool Equals(object? obj) => obj is CompareOpGt other && Equals(other);
+
+        public override int GetHashCode()
+        {
+            return typeof(CompareOpGt).GetHashCode();
+        }
+
+        public static bool operator ==(CompareOpGt? left, CompareOpGt? right) => Equals(left, right);
+        public static bool operator !=(CompareOpGt? left, CompareOpGt? right) => !Equals(left, right);
+    }
+
+    [MessagePackObject]
+    public sealed partial class CompareOpGte : CompareOp, IEquatable<CompareOpGte>
+    {
+
+        [SerializationConstructor]
+        public CompareOpGte()
+        {
+        }
+
+        public bool Equals(CompareOpGte? other)
+        {
+            return other is not null;
+        }
+
+        public override bool Equals(object? obj) => obj is CompareOpGte other && Equals(other);
+
+        public override int GetHashCode()
+        {
+            return typeof(CompareOpGte).GetHashCode();
+        }
+
+        public static bool operator ==(CompareOpGte? left, CompareOpGte? right) => Equals(left, right);
+        public static bool operator !=(CompareOpGte? left, CompareOpGte? right) => !Equals(left, right);
+    }
+
+    [MessagePackObject]
+    public sealed partial class CompareOpLt : CompareOp, IEquatable<CompareOpLt>
+    {
+
+        [SerializationConstructor]
+        public CompareOpLt()
+        {
+        }
+
+        public bool Equals(CompareOpLt? other)
+        {
+            return other is not null;
+        }
+
+        public override bool Equals(object? obj) => obj is CompareOpLt other && Equals(other);
+
+        public override int GetHashCode()
+        {
+            return typeof(CompareOpLt).GetHashCode();
+        }
+
+        public static bool operator ==(CompareOpLt? left, CompareOpLt? right) => Equals(left, right);
+        public static bool operator !=(CompareOpLt? left, CompareOpLt? right) => !Equals(left, right);
+    }
+
+    [MessagePackObject]
+    public sealed partial class CompareOpLte : CompareOp, IEquatable<CompareOpLte>
+    {
+
+        [SerializationConstructor]
+        public CompareOpLte()
+        {
+        }
+
+        public bool Equals(CompareOpLte? other)
+        {
+            return other is not null;
+        }
+
+        public override bool Equals(object? obj) => obj is CompareOpLte other && Equals(other);
+
+        public override int GetHashCode()
+        {
+            return typeof(CompareOpLte).GetHashCode();
+        }
+
+        public static bool operator ==(CompareOpLte? left, CompareOpLte? right) => Equals(left, right);
+        public static bool operator !=(CompareOpLte? left, CompareOpLte? right) => !Equals(left, right);
+    }
+
+    [MessagePackObject]
+    public sealed partial class CompareOpEq : CompareOp, IEquatable<CompareOpEq>
+    {
+
+        [SerializationConstructor]
+        public CompareOpEq()
+        {
+        }
+
+        public bool Equals(CompareOpEq? other)
+        {
+            return other is not null;
+        }
+
+        public override bool Equals(object? obj) => obj is CompareOpEq other && Equals(other);
+
+        public override int GetHashCode()
+        {
+            return typeof(CompareOpEq).GetHashCode();
+        }
+
+        public static bool operator ==(CompareOpEq? left, CompareOpEq? right) => Equals(left, right);
+        public static bool operator !=(CompareOpEq? left, CompareOpEq? right) => !Equals(left, right);
+    }
+
+    [MessagePackObject]
+    public sealed partial class CompareOpNeq : CompareOp, IEquatable<CompareOpNeq>
+    {
+
+        [SerializationConstructor]
+        public CompareOpNeq()
+        {
+        }
+
+        public bool Equals(CompareOpNeq? other)
+        {
+            return other is not null;
+        }
+
+        public override bool Equals(object? obj) => obj is CompareOpNeq other && Equals(other);
+
+        public override int GetHashCode()
+        {
+            return typeof(CompareOpNeq).GetHashCode();
+        }
+
+        public static bool operator ==(CompareOpNeq? left, CompareOpNeq? right) => Equals(left, right);
+        public static bool operator !=(CompareOpNeq? left, CompareOpNeq? right) => !Equals(left, right);
+    }
+
+    /// <summary>
+    /// Closed, total, non-VM projection applied in bind::walk::terminal.
+    /// </summary>
+    [Union(0, typeof(LinearMap))]
+    [Union(1, typeof(ThresholdColor))]
+    [Union(2, typeof(CompareBool))]
+    [Union(3, typeof(StringEq))]
+    public abstract partial class ValueTransform : IEquatable<ValueTransform>
+    {
+        internal ValueTransform() { }
+
+        public bool Equals(ValueTransform? other) => Equals((object?)other);
+        public override bool Equals(object? obj) => ReferenceEquals(this, obj);
+        public override int GetHashCode() => base.GetHashCode();
+        public static bool operator ==(ValueTransform? left, ValueTransform? right) => Equals(left, right);
+        public static bool operator !=(ValueTransform? left, ValueTransform? right) => !Equals(left, right);
+    }
+
+    [MessagePackObject]
+    public sealed partial class LinearMap : ValueTransform, IEquatable<LinearMap>
+    {
+        [Key(0)]
+        public double InMin { get; }
+        [Key(1)]
+        public double InMax { get; }
+        [Key(2)]
+        public double OutMin { get; }
+        [Key(3)]
+        public double OutMax { get; }
+        [Key(4)]
+        public bool Clamp { get; }
+
+        [SerializationConstructor]
+        public LinearMap(double inMin, double inMax, double outMin, double outMax, bool clamp)
+        {
+            InMin = __CultgenDomain.ValidateFiniteF64(inMin);
+            InMax = __CultgenDomain.ValidateFiniteF64(inMax);
+            OutMin = __CultgenDomain.ValidateFiniteF64(outMin);
+            OutMax = __CultgenDomain.ValidateFiniteF64(outMax);
+            Clamp = clamp;
+        }
+
+        public bool Equals(LinearMap? other)
+        {
+            if (other is null) return false;
+            if (ReferenceEquals(this, other)) return true;
+            return this.InMin.Equals(other.InMin)
+                && this.InMax.Equals(other.InMax)
+                && this.OutMin.Equals(other.OutMin)
+                && this.OutMax.Equals(other.OutMax)
+                && this.Clamp == other.Clamp;
+        }
+
+        public override bool Equals(object? obj) => obj is LinearMap other && Equals(other);
+
+        public override int GetHashCode()
+        {
+            var __hash = new HashCode();
+            __hash.Add(this.InMin);
+            __hash.Add(this.InMax);
+            __hash.Add(this.OutMin);
+            __hash.Add(this.OutMax);
+            __hash.Add(this.Clamp);
+            return __hash.ToHashCode();
+        }
+
+        public static bool operator ==(LinearMap? left, LinearMap? right) => Equals(left, right);
+        public static bool operator !=(LinearMap? left, LinearMap? right) => !Equals(left, right);
+    }
+
+    [MessagePackObject]
+    public sealed partial class ThresholdColor : ValueTransform, IEquatable<ThresholdColor>
+    {
+        [Key(0)]
+        public Rgba DefaultColor { get; }
+        [Key(1)]
+        public ImmutableArray<ColorStop> Stops { get; }
+
+        [SerializationConstructor]
+        public ThresholdColor(Rgba defaultColor, ImmutableArray<ColorStop> stops)
+        {
+            DefaultColor = __CultgenDomain.Present(defaultColor, "DefaultColor");
+            Stops = __CultgenDomain.NonNullItems(__CultgenDomain.PresentImmutableArray(stops, "Stops"), "Stops");
+        }
+
+        public bool Equals(ThresholdColor? other)
+        {
+            if (other is null) return false;
+            if (ReferenceEquals(this, other)) return true;
+            return object.Equals(this.DefaultColor, other.DefaultColor)
+                && __CultgenDomain.ImmutableArrayEquals(this.Stops, other.Stops, EqualityComparer<ColorStop>.Default);
+        }
+
+        public override bool Equals(object? obj) => obj is ThresholdColor other && Equals(other);
+
+        public override int GetHashCode()
+        {
+            var __hash = new HashCode();
+            __hash.Add(this.DefaultColor);
+            __hash.Add(__CultgenDomain.ImmutableArrayHashCode(this.Stops, EqualityComparer<ColorStop>.Default));
+            return __hash.ToHashCode();
+        }
+
+        public static bool operator ==(ThresholdColor? left, ThresholdColor? right) => Equals(left, right);
+        public static bool operator !=(ThresholdColor? left, ThresholdColor? right) => !Equals(left, right);
+    }
+
+    [MessagePackObject]
+    public sealed partial class CompareBool : ValueTransform, IEquatable<CompareBool>
+    {
+        [Key(0)]
+        public CompareOp Op { get; }
+        [Key(1)]
+        public double Value { get; }
+
+        [SerializationConstructor]
+        public CompareBool(CompareOp op, double value)
+        {
+            Op = __CultgenDomain.Present(op, "Op");
+            Value = __CultgenDomain.ValidateFiniteF64(value);
+        }
+
+        public bool Equals(CompareBool? other)
+        {
+            if (other is null) return false;
+            if (ReferenceEquals(this, other)) return true;
+            return object.Equals(this.Op, other.Op)
+                && this.Value.Equals(other.Value);
+        }
+
+        public override bool Equals(object? obj) => obj is CompareBool other && Equals(other);
+
+        public override int GetHashCode()
+        {
+            var __hash = new HashCode();
+            __hash.Add(this.Op);
+            __hash.Add(this.Value);
+            return __hash.ToHashCode();
+        }
+
+        public static bool operator ==(CompareBool? left, CompareBool? right) => Equals(left, right);
+        public static bool operator !=(CompareBool? left, CompareBool? right) => !Equals(left, right);
+    }
+
+    [MessagePackObject]
+    public sealed partial class StringEq : ValueTransform, IEquatable<StringEq>
+    {
+        [Key(0)]
+        public string Value { get; }
+        [Key(1)]
+        public bool Invert { get; }
+
+        [SerializationConstructor]
+        public StringEq(string value, bool invert)
+        {
+            Value = __CultgenDomain.Present(value, "Value");
+            Invert = invert;
+        }
+
+        public bool Equals(StringEq? other)
+        {
+            if (other is null) return false;
+            if (ReferenceEquals(this, other)) return true;
+            return string.Equals(this.Value, other.Value, StringComparison.Ordinal)
+                && this.Invert == other.Invert;
+        }
+
+        public override bool Equals(object? obj) => obj is StringEq other && Equals(other);
+
+        public override int GetHashCode()
+        {
+            var __hash = new HashCode();
+            __hash.Add(this.Value, StringComparer.Ordinal);
+            __hash.Add(this.Invert);
+            return __hash.ToHashCode();
+        }
+
+        public static bool operator ==(StringEq? left, StringEq? right) => Equals(left, right);
+        public static bool operator !=(StringEq? left, StringEq? right) => !Equals(left, right);
     }
 
     [Union(0, typeof(DimensionValPx))]
@@ -4316,7 +4800,7 @@ namespace GameCult.Thing.Contract
         public static bool operator !=(ColorValRgba? left, ColorValRgba? right) => !Equals(left, right);
     }
 
-    [MessagePackObject]
+    [MessagePackObject(AllowPrivate = true)]
     public sealed partial class ColorValBind : ColorVal, IEquatable<ColorValBind>
     {
         [Key(0)]
@@ -4325,13 +4809,32 @@ namespace GameCult.Thing.Contract
         public MemberPath Member { get; }
         [Key(2)]
         public Format? Format { get; }
+        [IgnoreMember]
+        private ValueTransform? _transform = null;
+        [Key(3)]
+        public ValueTransform? Transform
+        {
+            get => _transform;
+            private set
+            {
+                _transform = value;
+            }
+        }
 
         [SerializationConstructor]
-        public ColorValBind(StateSource source, MemberPath member, Format? format)
+        private ColorValBind(StateSource source, MemberPath member, Format? format)
         {
             Source = __CultgenDomain.Present(source, "Source");
             Member = __CultgenDomain.Present(member, "Member");
             Format = format;
+        }
+
+        public ColorValBind(StateSource source, MemberPath member, Format? format, ValueTransform? transform = null)
+        {
+            Source = __CultgenDomain.Present(source, "Source");
+            Member = __CultgenDomain.Present(member, "Member");
+            Format = format;
+            Transform = transform;
         }
 
         public bool Equals(ColorValBind? other)
@@ -4340,7 +4843,8 @@ namespace GameCult.Thing.Contract
             if (ReferenceEquals(this, other)) return true;
             return object.Equals(this.Source, other.Source)
                 && object.Equals(this.Member, other.Member)
-                && object.Equals(this.Format, other.Format);
+                && object.Equals(this.Format, other.Format)
+                && object.Equals(this.Transform, other.Transform);
         }
 
         public override bool Equals(object? obj) => obj is ColorValBind other && Equals(other);
@@ -4351,6 +4855,7 @@ namespace GameCult.Thing.Contract
             __hash.Add(this.Source);
             __hash.Add(this.Member);
             __hash.Add(this.Format);
+            __hash.Add(this.Transform);
             return __hash.ToHashCode();
         }
 
@@ -7958,7 +8463,7 @@ namespace GameCult.Thing.Contract
         public static bool operator !=(BoolArg? left, BoolArg? right) => !Equals(left, right);
     }
 
-    [MessagePackObject]
+    [MessagePackObject(AllowPrivate = true)]
     public sealed partial class ArgValueBind : ArgValue, IEquatable<ArgValueBind>
     {
         [Key(0)]
@@ -7967,13 +8472,32 @@ namespace GameCult.Thing.Contract
         public MemberPath Member { get; }
         [Key(2)]
         public Format? Format { get; }
+        [IgnoreMember]
+        private ValueTransform? _transform = null;
+        [Key(3)]
+        public ValueTransform? Transform
+        {
+            get => _transform;
+            private set
+            {
+                _transform = value;
+            }
+        }
 
         [SerializationConstructor]
-        public ArgValueBind(StateSource source, MemberPath member, Format? format)
+        private ArgValueBind(StateSource source, MemberPath member, Format? format)
         {
             Source = __CultgenDomain.Present(source, "Source");
             Member = __CultgenDomain.Present(member, "Member");
             Format = format;
+        }
+
+        public ArgValueBind(StateSource source, MemberPath member, Format? format, ValueTransform? transform = null)
+        {
+            Source = __CultgenDomain.Present(source, "Source");
+            Member = __CultgenDomain.Present(member, "Member");
+            Format = format;
+            Transform = transform;
         }
 
         public bool Equals(ArgValueBind? other)
@@ -7982,7 +8506,8 @@ namespace GameCult.Thing.Contract
             if (ReferenceEquals(this, other)) return true;
             return object.Equals(this.Source, other.Source)
                 && object.Equals(this.Member, other.Member)
-                && object.Equals(this.Format, other.Format);
+                && object.Equals(this.Format, other.Format)
+                && object.Equals(this.Transform, other.Transform);
         }
 
         public override bool Equals(object? obj) => obj is ArgValueBind other && Equals(other);
@@ -7993,6 +8518,7 @@ namespace GameCult.Thing.Contract
             __hash.Add(this.Source);
             __hash.Add(this.Member);
             __hash.Add(this.Format);
+            __hash.Add(this.Transform);
             return __hash.ToHashCode();
         }
 
@@ -8785,6 +9311,17 @@ namespace GameCult.Thing.Contract
                 _tooltipNode = value;
             }
         }
+        [IgnoreMember]
+        private ValString? _arg = null;
+        [Key(6)]
+        public ValString? Arg
+        {
+            get => _arg;
+            private set
+            {
+                _arg = value;
+            }
+        }
 
         [SerializationConstructor]
         private ButtonNode(NodeCommon common, ImmutableArray<Node> content, CommandRef onActivate, ValBool enabled, ValBool? active)
@@ -8796,7 +9333,7 @@ namespace GameCult.Thing.Contract
             Active = active;
         }
 
-        public ButtonNode(NodeCommon common, ImmutableArray<Node> content, CommandRef onActivate, ValBool enabled, ValBool? active, Node? tooltipNode = null)
+        public ButtonNode(NodeCommon common, ImmutableArray<Node> content, CommandRef onActivate, ValBool enabled, ValBool? active, Node? tooltipNode = null, ValString? arg = null)
         {
             Common = __CultgenDomain.Present(common, "Common");
             Content = __CultgenDomain.NonNullItems(__CultgenDomain.PresentImmutableArray(content, "Content"), "Content");
@@ -8804,6 +9341,7 @@ namespace GameCult.Thing.Contract
             Enabled = __CultgenDomain.Present(enabled, "Enabled");
             Active = active;
             TooltipNode = tooltipNode;
+            Arg = arg;
         }
 
         public bool Equals(ButtonNode? other)
@@ -8815,7 +9353,8 @@ namespace GameCult.Thing.Contract
                 && object.Equals(this.OnActivate, other.OnActivate)
                 && object.Equals(this.Enabled, other.Enabled)
                 && object.Equals(this.Active, other.Active)
-                && object.Equals(this.TooltipNode, other.TooltipNode);
+                && object.Equals(this.TooltipNode, other.TooltipNode)
+                && object.Equals(this.Arg, other.Arg);
         }
 
         public override bool Equals(object? obj) => obj is ButtonNode other && Equals(other);
@@ -8829,6 +9368,7 @@ namespace GameCult.Thing.Contract
             __hash.Add(this.Enabled);
             __hash.Add(this.Active);
             __hash.Add(this.TooltipNode);
+            __hash.Add(this.Arg);
             return __hash.ToHashCode();
         }
 
@@ -9673,7 +10213,7 @@ namespace GameCult.Thing.Contract
     /// <summary>
     /// A value bound to a state record member.
     /// </summary>
-    [MessagePackObject]
+    [MessagePackObject(AllowPrivate = true)]
     public sealed partial class ValStringBind : ValString, IEquatable<ValStringBind>
     {
         [Key(0)]
@@ -9682,13 +10222,32 @@ namespace GameCult.Thing.Contract
         public MemberPath Member { get; }
         [Key(2)]
         public Format? Format { get; }
+        [IgnoreMember]
+        private ValueTransform? _transform = null;
+        [Key(3)]
+        public ValueTransform? Transform
+        {
+            get => _transform;
+            private set
+            {
+                _transform = value;
+            }
+        }
 
         [SerializationConstructor]
-        public ValStringBind(StateSource source, MemberPath member, Format? format)
+        private ValStringBind(StateSource source, MemberPath member, Format? format)
         {
             Source = __CultgenDomain.Present(source, "Source");
             Member = __CultgenDomain.Present(member, "Member");
             Format = format;
+        }
+
+        public ValStringBind(StateSource source, MemberPath member, Format? format, ValueTransform? transform = null)
+        {
+            Source = __CultgenDomain.Present(source, "Source");
+            Member = __CultgenDomain.Present(member, "Member");
+            Format = format;
+            Transform = transform;
         }
 
         public bool Equals(ValStringBind? other)
@@ -9697,7 +10256,8 @@ namespace GameCult.Thing.Contract
             if (ReferenceEquals(this, other)) return true;
             return object.Equals(this.Source, other.Source)
                 && object.Equals(this.Member, other.Member)
-                && object.Equals(this.Format, other.Format);
+                && object.Equals(this.Format, other.Format)
+                && object.Equals(this.Transform, other.Transform);
         }
 
         public override bool Equals(object? obj) => obj is ValStringBind other && Equals(other);
@@ -9708,6 +10268,7 @@ namespace GameCult.Thing.Contract
             __hash.Add(this.Source);
             __hash.Add(this.Member);
             __hash.Add(this.Format);
+            __hash.Add(this.Transform);
             return __hash.ToHashCode();
         }
 
@@ -9805,7 +10366,7 @@ namespace GameCult.Thing.Contract
     /// <summary>
     /// A value bound to a state record member.
     /// </summary>
-    [MessagePackObject]
+    [MessagePackObject(AllowPrivate = true)]
     public sealed partial class ValBoolBind : ValBool, IEquatable<ValBoolBind>
     {
         [Key(0)]
@@ -9814,13 +10375,32 @@ namespace GameCult.Thing.Contract
         public MemberPath Member { get; }
         [Key(2)]
         public Format? Format { get; }
+        [IgnoreMember]
+        private ValueTransform? _transform = null;
+        [Key(3)]
+        public ValueTransform? Transform
+        {
+            get => _transform;
+            private set
+            {
+                _transform = value;
+            }
+        }
 
         [SerializationConstructor]
-        public ValBoolBind(StateSource source, MemberPath member, Format? format)
+        private ValBoolBind(StateSource source, MemberPath member, Format? format)
         {
             Source = __CultgenDomain.Present(source, "Source");
             Member = __CultgenDomain.Present(member, "Member");
             Format = format;
+        }
+
+        public ValBoolBind(StateSource source, MemberPath member, Format? format, ValueTransform? transform = null)
+        {
+            Source = __CultgenDomain.Present(source, "Source");
+            Member = __CultgenDomain.Present(member, "Member");
+            Format = format;
+            Transform = transform;
         }
 
         public bool Equals(ValBoolBind? other)
@@ -9829,7 +10409,8 @@ namespace GameCult.Thing.Contract
             if (ReferenceEquals(this, other)) return true;
             return object.Equals(this.Source, other.Source)
                 && object.Equals(this.Member, other.Member)
-                && object.Equals(this.Format, other.Format);
+                && object.Equals(this.Format, other.Format)
+                && object.Equals(this.Transform, other.Transform);
         }
 
         public override bool Equals(object? obj) => obj is ValBoolBind other && Equals(other);
@@ -9840,6 +10421,7 @@ namespace GameCult.Thing.Contract
             __hash.Add(this.Source);
             __hash.Add(this.Member);
             __hash.Add(this.Format);
+            __hash.Add(this.Transform);
             return __hash.ToHashCode();
         }
 
@@ -9937,7 +10519,7 @@ namespace GameCult.Thing.Contract
     /// <summary>
     /// A value bound to a state record member.
     /// </summary>
-    [MessagePackObject]
+    [MessagePackObject(AllowPrivate = true)]
     public sealed partial class ValFiniteF64Bind : ValFiniteF64, IEquatable<ValFiniteF64Bind>
     {
         [Key(0)]
@@ -9946,13 +10528,32 @@ namespace GameCult.Thing.Contract
         public MemberPath Member { get; }
         [Key(2)]
         public Format? Format { get; }
+        [IgnoreMember]
+        private ValueTransform? _transform = null;
+        [Key(3)]
+        public ValueTransform? Transform
+        {
+            get => _transform;
+            private set
+            {
+                _transform = value;
+            }
+        }
 
         [SerializationConstructor]
-        public ValFiniteF64Bind(StateSource source, MemberPath member, Format? format)
+        private ValFiniteF64Bind(StateSource source, MemberPath member, Format? format)
         {
             Source = __CultgenDomain.Present(source, "Source");
             Member = __CultgenDomain.Present(member, "Member");
             Format = format;
+        }
+
+        public ValFiniteF64Bind(StateSource source, MemberPath member, Format? format, ValueTransform? transform = null)
+        {
+            Source = __CultgenDomain.Present(source, "Source");
+            Member = __CultgenDomain.Present(member, "Member");
+            Format = format;
+            Transform = transform;
         }
 
         public bool Equals(ValFiniteF64Bind? other)
@@ -9961,7 +10562,8 @@ namespace GameCult.Thing.Contract
             if (ReferenceEquals(this, other)) return true;
             return object.Equals(this.Source, other.Source)
                 && object.Equals(this.Member, other.Member)
-                && object.Equals(this.Format, other.Format);
+                && object.Equals(this.Format, other.Format)
+                && object.Equals(this.Transform, other.Transform);
         }
 
         public override bool Equals(object? obj) => obj is ValFiniteF64Bind other && Equals(other);
@@ -9972,6 +10574,7 @@ namespace GameCult.Thing.Contract
             __hash.Add(this.Source);
             __hash.Add(this.Member);
             __hash.Add(this.Format);
+            __hash.Add(this.Transform);
             return __hash.ToHashCode();
         }
 
@@ -10069,7 +10672,7 @@ namespace GameCult.Thing.Contract
     /// <summary>
     /// A value bound to a state record member.
     /// </summary>
-    [MessagePackObject]
+    [MessagePackObject(AllowPrivate = true)]
     public sealed partial class ValOpacityBind : ValOpacity, IEquatable<ValOpacityBind>
     {
         [Key(0)]
@@ -10078,13 +10681,32 @@ namespace GameCult.Thing.Contract
         public MemberPath Member { get; }
         [Key(2)]
         public Format? Format { get; }
+        [IgnoreMember]
+        private ValueTransform? _transform = null;
+        [Key(3)]
+        public ValueTransform? Transform
+        {
+            get => _transform;
+            private set
+            {
+                _transform = value;
+            }
+        }
 
         [SerializationConstructor]
-        public ValOpacityBind(StateSource source, MemberPath member, Format? format)
+        private ValOpacityBind(StateSource source, MemberPath member, Format? format)
         {
             Source = __CultgenDomain.Present(source, "Source");
             Member = __CultgenDomain.Present(member, "Member");
             Format = format;
+        }
+
+        public ValOpacityBind(StateSource source, MemberPath member, Format? format, ValueTransform? transform = null)
+        {
+            Source = __CultgenDomain.Present(source, "Source");
+            Member = __CultgenDomain.Present(member, "Member");
+            Format = format;
+            Transform = transform;
         }
 
         public bool Equals(ValOpacityBind? other)
@@ -10093,7 +10715,8 @@ namespace GameCult.Thing.Contract
             if (ReferenceEquals(this, other)) return true;
             return object.Equals(this.Source, other.Source)
                 && object.Equals(this.Member, other.Member)
-                && object.Equals(this.Format, other.Format);
+                && object.Equals(this.Format, other.Format)
+                && object.Equals(this.Transform, other.Transform);
         }
 
         public override bool Equals(object? obj) => obj is ValOpacityBind other && Equals(other);
@@ -10104,6 +10727,7 @@ namespace GameCult.Thing.Contract
             __hash.Add(this.Source);
             __hash.Add(this.Member);
             __hash.Add(this.Format);
+            __hash.Add(this.Transform);
             return __hash.ToHashCode();
         }
 

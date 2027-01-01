@@ -47,6 +47,50 @@ export interface Bind {
   readonly source: StateSource;
   readonly member: MemberPath;
   readonly format: Format | null;
+  readonly transform: ValueTransform | null;
+}
+
+/**
+ * Maps [in_min, in_max] linearly to [out_min, out_max], optionally clamped.
+ */
+export interface LinearMap {
+  readonly inMin: FiniteF64;
+  readonly inMax: FiniteF64;
+  readonly outMin: FiniteF64;
+  readonly outMax: FiniteF64;
+  readonly clamp: boolean;
+}
+
+/**
+ * Threshold stop: applies color when input >= min (duplicate min: last stop wins).
+ */
+export interface ColorStop {
+  readonly min: FiniteF64;
+  readonly color: Rgba;
+}
+
+/**
+ * Selects default_color below all stops, or the highest stop with input >= min.
+ */
+export interface ThresholdColor {
+  readonly defaultColor: Rgba;
+  readonly stops: readonly ColorStop[];
+}
+
+/**
+ * Single numeric comparison yielding a bool.
+ */
+export interface CompareBool {
+  readonly op: CompareOp;
+  readonly value: FiniteF64;
+}
+
+/**
+ * Single string equality comparison yielding a bool (invert flips result).
+ */
+export interface StringEq {
+  readonly value: string;
+  readonly invert: boolean;
 }
 
 export interface RecordsSource {
@@ -594,6 +638,7 @@ export interface ButtonNode {
   readonly enabled: ValBool;
   readonly active: ValBool | null;
   readonly tooltipNode: Node | null;
+  readonly arg: ValString | null;
 }
 
 export interface ToggleNode {
@@ -825,8 +870,25 @@ export type StateSource =
 
 export type CollectionSource =
   | { readonly kind: "Records"; readonly provider: string | null; readonly schema: string; readonly keyPrefix: string }
-  | { readonly kind: "Member"; readonly source: StateSource; readonly member: MemberPath; readonly format: Format | null }
+  | { readonly kind: "Member"; readonly source: StateSource; readonly member: MemberPath; readonly format: Format | null; readonly transform: ValueTransform | null }
   | { readonly kind: "Param"; readonly name: string };
+
+export type CompareOp =
+  | { readonly kind: "Gt" }
+  | { readonly kind: "Gte" }
+  | { readonly kind: "Lt" }
+  | { readonly kind: "Lte" }
+  | { readonly kind: "Eq" }
+  | { readonly kind: "Neq" };
+
+/**
+ * Closed, total, non-VM projection applied in bind::walk::terminal.
+ */
+export type ValueTransform =
+  | { readonly kind: "LinearMap"; readonly inMin: FiniteF64; readonly inMax: FiniteF64; readonly outMin: FiniteF64; readonly outMax: FiniteF64; readonly clamp: boolean }
+  | { readonly kind: "ThresholdColor"; readonly defaultColor: Rgba; readonly stops: readonly ColorStop[] }
+  | { readonly kind: "CompareBool"; readonly op: CompareOp; readonly value: FiniteF64 }
+  | { readonly kind: "StringEq"; readonly value: string; readonly invert: boolean };
 
 export type DimensionVal =
   | { readonly kind: "Px"; readonly value: ValFiniteF64 }
@@ -891,7 +953,7 @@ export type ColorRef =
 export type ColorVal =
   | { readonly kind: "Token"; readonly name: string }
   | { readonly kind: "Rgba"; readonly r: Channel; readonly g: Channel; readonly b: Channel; readonly a: Channel }
-  | { readonly kind: "Bind"; readonly source: StateSource; readonly member: MemberPath; readonly format: Format | null }
+  | { readonly kind: "Bind"; readonly source: StateSource; readonly member: MemberPath; readonly format: Format | null; readonly transform: ValueTransform | null }
   | { readonly kind: "Param"; readonly name: string };
 
 export type StrokeCap =
@@ -1052,7 +1114,7 @@ export type ArgValue =
   | { readonly kind: "Text"; readonly value: string }
   | { readonly kind: "Number"; readonly value: FiniteF64 }
   | { readonly kind: "Bool"; readonly value: boolean }
-  | { readonly kind: "Bind"; readonly source: StateSource; readonly member: MemberPath; readonly format: Format | null }
+  | { readonly kind: "Bind"; readonly source: StateSource; readonly member: MemberPath; readonly format: Format | null; readonly transform: ValueTransform | null }
   | { readonly kind: "Collection"; readonly source: CollectionSource }
   | { readonly kind: "Command"; readonly command: CommandRef }
   | { readonly kind: "Slot"; readonly nodes: readonly Node[] }
@@ -1076,7 +1138,7 @@ export type Node =
   | { readonly kind: "Box"; readonly common: NodeCommon; readonly style: BoxStyle; readonly paint: Paint; readonly role: Role; readonly children: readonly Node[]; readonly onPointer: CommandRef | null; readonly onWheel: CommandRef | null; readonly tooltipNode: Node | null }
   | { readonly kind: "Text"; readonly common: NodeCommon; readonly content: ValString; readonly styleToken: string; readonly wrap: boolean; readonly maxLines: Count | null; readonly selectable: boolean; readonly axes: readonly FontAxis[]; readonly features: readonly FontFeature[]; readonly palette: Count | null; readonly ellipsis: boolean | null }
   | { readonly kind: "Image"; readonly common: NodeCommon; readonly catalog: string; readonly asset: string; readonly fit: ImageFit; readonly alt: ValString; readonly tooltipNode: Node | null }
-  | { readonly kind: "Button"; readonly common: NodeCommon; readonly content: readonly Node[]; readonly onActivate: CommandRef; readonly enabled: ValBool; readonly active: ValBool | null; readonly tooltipNode: Node | null }
+  | { readonly kind: "Button"; readonly common: NodeCommon; readonly content: readonly Node[]; readonly onActivate: CommandRef; readonly enabled: ValBool; readonly active: ValBool | null; readonly tooltipNode: Node | null; readonly arg: ValString | null }
   | { readonly kind: "Toggle"; readonly common: NodeCommon; readonly checked: ValBool; readonly onChange: CommandRef }
   | { readonly kind: "Slider"; readonly common: NodeCommon; readonly min: FiniteF64; readonly max: FiniteF64; readonly step: NonNegF64; readonly value: ValFiniteF64; readonly commit: CommandRef; readonly onScrub: CommandRef | null }
   | { readonly kind: "TextInput"; readonly common: NodeCommon; readonly multiline: boolean; readonly inputKind: InputKind; readonly placeholder: ValString; readonly initial: ValString; readonly submit: CommandRef; readonly onChange: CommandRef | null }
@@ -1094,7 +1156,7 @@ export type Node =
  */
 export type ValString =
   | { readonly kind: "Const"; readonly value: string }
-  | { readonly kind: "Bind"; readonly source: StateSource; readonly member: MemberPath; readonly format: Format | null }
+  | { readonly kind: "Bind"; readonly source: StateSource; readonly member: MemberPath; readonly format: Format | null; readonly transform: ValueTransform | null }
   | { readonly kind: "Param"; readonly name: string };
 
 /**
@@ -1102,7 +1164,7 @@ export type ValString =
  */
 export type ValBool =
   | { readonly kind: "Const"; readonly value: boolean }
-  | { readonly kind: "Bind"; readonly source: StateSource; readonly member: MemberPath; readonly format: Format | null }
+  | { readonly kind: "Bind"; readonly source: StateSource; readonly member: MemberPath; readonly format: Format | null; readonly transform: ValueTransform | null }
   | { readonly kind: "Param"; readonly name: string };
 
 /**
@@ -1110,7 +1172,7 @@ export type ValBool =
  */
 export type ValFiniteF64 =
   | { readonly kind: "Const"; readonly value: FiniteF64 }
-  | { readonly kind: "Bind"; readonly source: StateSource; readonly member: MemberPath; readonly format: Format | null }
+  | { readonly kind: "Bind"; readonly source: StateSource; readonly member: MemberPath; readonly format: Format | null; readonly transform: ValueTransform | null }
   | { readonly kind: "Param"; readonly name: string };
 
 /**
@@ -1118,7 +1180,7 @@ export type ValFiniteF64 =
  */
 export type ValOpacity =
   | { readonly kind: "Const"; readonly value: Opacity }
-  | { readonly kind: "Bind"; readonly source: StateSource; readonly member: MemberPath; readonly format: Format | null }
+  | { readonly kind: "Bind"; readonly source: StateSource; readonly member: MemberPath; readonly format: Format | null; readonly transform: ValueTransform | null }
   | { readonly kind: "Param"; readonly name: string };
 
 /**
@@ -1161,6 +1223,7 @@ export interface CommandInvocation {
   readonly delegation: string | null;
   readonly source: string;
   readonly items: readonly string[];
+  readonly arg: string | null;
 }
 
 /**

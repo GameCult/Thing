@@ -743,6 +743,7 @@ mod tests {
             delegation: None,
             source: "btn".into(),
             items: vec![],
+            arg: None,
         };
         let (_, inv_payload) = wire::encode_invocation(&inv).unwrap();
         let inv_bytes = ws::encode(&Frame::CommandInvocation {
@@ -958,6 +959,7 @@ mod tests {
             delegation: None,
             source: "btn".into(),
             items: vec![],
+            arg: None,
         };
         let (_, inv_payload) = wire::encode_invocation(&inv).unwrap();
         let inv_bytes = ws::encode(&Frame::CommandInvocation {
@@ -1030,6 +1032,7 @@ mod tests {
             delegation: None,
             source: "btn".into(),
             items: vec![],
+            arg: None,
         };
         let (_, inv_payload) = wire::encode_invocation(&inv).unwrap();
         let inv_bytes = ws::encode(&Frame::CommandInvocation {

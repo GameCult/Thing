@@ -167,7 +167,7 @@ namespace GameCult.Thing.Contract
     /// A consumer's request that a provider run a declared command.
     /// </summary>
     [CultDocument(DocumentType, SchemaVersion)]
-    [MessagePackObject]
+    [MessagePackObject(AllowPrivate = true)]
     public sealed partial class CommandInvocation : IEquatable<CommandInvocation>
     {
         public const string DocumentType = "gamecult.thing3.command_invocation";
@@ -196,9 +196,20 @@ namespace GameCult.Thing.Contract
         public string Source { get; }
         [Key(10)]
         public ImmutableArray<string> Items { get; }
+        [IgnoreMember]
+        private string? _arg = null;
+        [Key(11)]
+        public string? Arg
+        {
+            get => _arg;
+            private set
+            {
+                _arg = value;
+            }
+        }
 
         [SerializationConstructor]
-        public CommandInvocation(string invocationId, string surfaceKey, long surfaceVersion, string command, RecordPayload payload, ImmutableArray<CapturedInput> captured, string client, string issuedAt, string? delegation, string source, ImmutableArray<string> items)
+        private CommandInvocation(string invocationId, string surfaceKey, long surfaceVersion, string command, RecordPayload payload, ImmutableArray<CapturedInput> captured, string client, string issuedAt, string? delegation, string source, ImmutableArray<string> items)
         {
             InvocationId = __CultgenDomain.Present(invocationId, "InvocationId");
             SurfaceKey = __CultgenDomain.Present(surfaceKey, "SurfaceKey");
@@ -211,6 +222,22 @@ namespace GameCult.Thing.Contract
             Delegation = delegation;
             Source = __CultgenDomain.Present(source, "Source");
             Items = __CultgenDomain.NonNullItems(__CultgenDomain.PresentImmutableArray(items, "Items"), "Items");
+        }
+
+        public CommandInvocation(string invocationId, string surfaceKey, long surfaceVersion, string command, RecordPayload payload, ImmutableArray<CapturedInput> captured, string client, string issuedAt, string? delegation, string source, ImmutableArray<string> items, string? arg = null)
+        {
+            InvocationId = __CultgenDomain.Present(invocationId, "InvocationId");
+            SurfaceKey = __CultgenDomain.Present(surfaceKey, "SurfaceKey");
+            SurfaceVersion = __CultgenDomain.ValidateVersion(surfaceVersion);
+            Command = __CultgenDomain.Present(command, "Command");
+            Payload = __CultgenDomain.Present(payload, "Payload");
+            Captured = __CultgenDomain.NonNullItems(__CultgenDomain.PresentImmutableArray(captured, "Captured"), "Captured");
+            Client = __CultgenDomain.Present(client, "Client");
+            IssuedAt = __CultgenDomain.Present(issuedAt, "IssuedAt");
+            Delegation = delegation;
+            Source = __CultgenDomain.Present(source, "Source");
+            Items = __CultgenDomain.NonNullItems(__CultgenDomain.PresentImmutableArray(items, "Items"), "Items");
+            Arg = arg;
         }
 
         public bool Equals(CommandInvocation? other)
@@ -227,7 +254,8 @@ namespace GameCult.Thing.Contract
                 && string.Equals(this.IssuedAt, other.IssuedAt, StringComparison.Ordinal)
                 && string.Equals(this.Delegation, other.Delegation, StringComparison.Ordinal)
                 && string.Equals(this.Source, other.Source, StringComparison.Ordinal)
-                && __CultgenDomain.ImmutableArrayEquals(this.Items, other.Items, StringComparer.Ordinal);
+                && __CultgenDomain.ImmutableArrayEquals(this.Items, other.Items, StringComparer.Ordinal)
+                && string.Equals(this.Arg, other.Arg, StringComparison.Ordinal);
         }
 
         public override bool Equals(object? obj) => obj is CommandInvocation other && Equals(other);
@@ -246,6 +274,7 @@ namespace GameCult.Thing.Contract
             __hash.Add(this.Delegation is null ? 0 : StringComparer.Ordinal.GetHashCode(this.Delegation));
             __hash.Add(this.Source, StringComparer.Ordinal);
             __hash.Add(__CultgenDomain.ImmutableArrayHashCode(this.Items, StringComparer.Ordinal));
+            __hash.Add(this.Arg is null ? 0 : StringComparer.Ordinal.GetHashCode(this.Arg));
             return __hash.ToHashCode();
         }
 

@@ -20,6 +20,7 @@
 //!     delegation: None,
 //!     source: "btn".into(),
 //!     items: vec![],
+//!     arg: None,
 //! };
 //! let result = CommandResult::failed(&inv, Seq::first(), "refused");
 //! assert_eq!(result.invocation_id(), "inv-1");

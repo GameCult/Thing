@@ -36,6 +36,7 @@ fn common_full(id: &str, cursor: CursorIcon, hit_mode: HitMode) -> NodeCommon {
                 steps: vec![MemberStep::Name(MemberName { name: "summary".into() })],
             },
             format: None,
+            transform: None,
         })),
         hit_mode,
         cursor,
@@ -201,6 +202,7 @@ fn sample_bind(field: &str) -> Bind {
             percent: false,
             unit: Some("%".into()),
         })),
+        transform: None,
     }
 }
 
@@ -465,6 +467,7 @@ fn canonical_surface() -> SurfaceDocument {
                 enabled: ValBool::Const(ValBoolConst { value: true }),
                 active: Some(ValBool::Bind(sample_bind("active"))),
                 tooltip_node: None,
+                arg: None,
             }),
             Node::Toggle(ToggleNode {
                 common: common_min("tog"),
@@ -515,6 +518,7 @@ fn canonical_surface() -> SurfaceDocument {
                             steps: vec![MemberStep::Name(MemberName { name: "name".into() })],
                         },
                         format: Some(Format::Duration),
+                        transform: None,
                     }),
                     style_token: "thing.body".into(),
                     wrap: false,
@@ -714,6 +718,7 @@ fn canonical_invocation() -> CommandInvocation {
         delegation: Some("delegate.ops".into()),
         source: "btn".into(),
         items: vec!["row-0".into(), "row-1".into()],
+        arg: None,
     }
 }
 

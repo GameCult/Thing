@@ -70,6 +70,7 @@ export function bind<S extends object, K extends keyof S & string>(
     source: ref.source,
     member: { steps: [{ kind: "Name", name: key }] },
     format: format ?? null,
+    transform: null,
   };
 }
 
@@ -79,6 +80,7 @@ export function itemBind(key: string, format?: Format | null): Bind {
     source: { kind: "Item" },
     member: { steps: [{ kind: "Name", name: key }] },
     format: format ?? null,
+    transform: null,
   };
 }
 

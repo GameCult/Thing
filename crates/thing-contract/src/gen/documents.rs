@@ -65,6 +65,8 @@ pub struct CommandInvocation {
     pub source: ::std::string::String,
     #[cultcache(key = 10, type_name = "System.Collections.Immutable.ImmutableArray<System.String>")]
     pub items: ::std::vec::Vec<::std::string::String>,
+    #[cultcache(key = 11, default)]
+    pub arg: ::std::option::Option<::std::string::String>,
 }
 
 /// A provider's answer to one invocation. Built only via factory constructors.
