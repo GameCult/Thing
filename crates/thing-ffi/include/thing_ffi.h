@@ -79,6 +79,7 @@ extern "C" {
 #define THING_BATCH_HBGPU_PAINT 3u
 #define THING_BATCH_IMAGE 4u
 #define THING_BATCH_EMBED 5u
+#define THING_BATCH_BITMAP_GLYPH 6u
 
 /* Bitflags packed into ThingGpuInstance.flags. */
 #define THING_GPU_INSTANCE_FLAG_SHADOW (1u << 0)
@@ -509,6 +510,14 @@ typedef struct ThingAtlasDelta {
     uint32_t texel_format;
 } ThingAtlasDelta;
 
+typedef struct ThingBitmapGlyphUpload {
+    uint32_t bitmap_id;
+    uint32_t width;
+    uint32_t height;
+    uint32_t byte_offset;
+    uint32_t byte_len;
+} ThingBitmapGlyphUpload;
+
 typedef struct ThingGpuFrameView {
     const ThingGpuBatch* batches_ptr;
     const ThingGpuInstance* instances_ptr;
@@ -517,6 +526,8 @@ typedef struct ThingGpuFrameView {
     const uint8_t* strings_ptr;
     const ThingGpuImage* images_ptr;
     const ThingGpuEmbed* embeds_ptr;
+    const ThingBitmapGlyphUpload* bitmap_uploads_ptr;
+    const uint8_t* bitmap_staging_ptr;
     uint64_t atlas_epoch;
     uint32_t atlas_layout;
     uint32_t atlas_tex2d_width;
@@ -527,6 +538,8 @@ typedef struct ThingGpuFrameView {
     uint32_t strings_len;
     uint32_t images_len;
     uint32_t embeds_len;
+    uint32_t bitmap_uploads_len;
+    uint32_t bitmap_staging_len;
     uint32_t _pad;
     ThingAtlasDelta atlas_delta;
 } ThingGpuFrameView;
@@ -649,6 +662,20 @@ int32_t thing_host_register_face(
     uint32_t face_index,
     uint32_t* out_face_id,
     uint32_t* out_font_id);
+
+/*
+ * Registers a bold/italic static font face variant for an existing base_font_id.
+ * out_face_id may be NULL if the caller only needs style-resolution registration.
+ */
+int32_t thing_host_register_font_variant(
+    ThingHost* host,
+    uint32_t base_font_id,
+    uint32_t bold,
+    uint32_t italic,
+    const uint8_t* bytes_ptr,
+    uint32_t bytes_len,
+    uint32_t face_index,
+    uint32_t* out_face_id);
 
 /*
  * Configures fallback font faces for layout/measurement and multi-face GPU glyph

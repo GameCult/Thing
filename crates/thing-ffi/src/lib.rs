@@ -82,6 +82,7 @@ pub const THING_BATCH_HBGPU_DRAW: u32 = 2;
 pub const THING_BATCH_HBGPU_PAINT: u32 = 3;
 pub const THING_BATCH_IMAGE: u32 = 4;
 pub const THING_BATCH_EMBED: u32 = 5;
+pub const THING_BATCH_BITMAP_GLYPH: u32 = 6;
 
 pub const THING_GPU_INSTANCE_FLAG_SHADOW: u32 = 1 << 0;
 pub const THING_GPU_INSTANCE_FLAG_RADIAL_GRADIENT: u32 = 1 << 1;
@@ -665,6 +666,16 @@ impl Default for ThingAtlasDelta {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ThingBitmapGlyphUpload {
+    pub bitmap_id: u32,
+    pub width: u32,
+    pub height: u32,
+    pub byte_offset: u32,
+    pub byte_len: u32,
+}
+
+#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ThingGpuFrameView {
     pub batches_ptr: *const ThingGpuBatch,
@@ -674,6 +685,8 @@ pub struct ThingGpuFrameView {
     pub strings_ptr: *const u8,
     pub images_ptr: *const ThingGpuImage,
     pub embeds_ptr: *const ThingGpuEmbed,
+    pub bitmap_uploads_ptr: *const ThingBitmapGlyphUpload,
+    pub bitmap_staging_ptr: *const u8,
     pub atlas_epoch: u64,
     pub atlas_layout: u32,
     pub atlas_tex2d_width: u32,
@@ -684,6 +697,8 @@ pub struct ThingGpuFrameView {
     pub strings_len: u32,
     pub images_len: u32,
     pub embeds_len: u32,
+    pub bitmap_uploads_len: u32,
+    pub bitmap_staging_len: u32,
     pub _pad: u32,
     pub atlas_delta: ThingAtlasDelta,
 }
@@ -698,6 +713,8 @@ impl Default for ThingGpuFrameView {
             strings_ptr: ptr::null(),
             images_ptr: ptr::null(),
             embeds_ptr: ptr::null(),
+            bitmap_uploads_ptr: ptr::null(),
+            bitmap_staging_ptr: ptr::null(),
             atlas_epoch: 0,
             atlas_layout: 0,
             atlas_tex2d_width: 0,
@@ -708,6 +725,8 @@ impl Default for ThingGpuFrameView {
             strings_len: 0,
             images_len: 0,
             embeds_len: 0,
+            bitmap_uploads_len: 0,
+            bitmap_staging_len: 0,
             _pad: 0,
             atlas_delta: ThingAtlasDelta::default(),
         }
@@ -912,6 +931,8 @@ pub struct ThingHost {
     gpu_strings: Vec<u8>,
     gpu_images: Vec<ThingGpuImage>,
     gpu_embeds: Vec<ThingGpuEmbed>,
+    gpu_bitmap_uploads: Vec<ThingBitmapGlyphUpload>,
+    gpu_bitmap_staging: Vec<u8>,
     gpu_chunks: Vec<ThingAtlasChunk>,
     gpu_frame_view: GpuFrameCache,
     last_error: String,
@@ -1136,6 +1157,7 @@ fn batch_kind_to_ffi(kind: GpuBatchKind) -> u32 {
         GpuBatchKind::HbGpuPaint => THING_BATCH_HBGPU_PAINT,
         GpuBatchKind::Image => THING_BATCH_IMAGE,
         GpuBatchKind::Embed => THING_BATCH_EMBED,
+        GpuBatchKind::BitmapGlyph => THING_BATCH_BITMAP_GLYPH,
     }
 }
 
@@ -1441,6 +1463,8 @@ impl ThingHost {
             gpu_strings: Vec::new(),
             gpu_images: Vec::new(),
             gpu_embeds: Vec::new(),
+            gpu_bitmap_uploads: Vec::new(),
+            gpu_bitmap_staging: Vec::new(),
             gpu_chunks: Vec::new(),
             gpu_frame_view: GpuFrameCache::default(),
             last_error: String::new(),
@@ -1594,6 +1618,8 @@ impl ThingHost {
         self.gpu_strings.clear();
         self.gpu_images.clear();
         self.gpu_embeds.clear();
+        self.gpu_bitmap_uploads.clear();
+        self.gpu_bitmap_staging.clear();
 
         self.gpu_batches.extend(frame.batches.iter().map(|b| ThingGpuBatch {
             atlas_epoch: b.atlas_epoch,
@@ -1651,6 +1677,16 @@ impl ThingHost {
             slot_kind: ThingSpan { off: emb.slot_kind.off, len: emb.slot_kind.len },
             slot_id: ThingSpan { off: emb.slot_id.off, len: emb.slot_id.len },
         }));
+        self.gpu_bitmap_uploads.extend(frame.bitmap_uploads.into_iter().map(|up| {
+            ThingBitmapGlyphUpload {
+                bitmap_id: up.bitmap_id,
+                width: up.width,
+                height: up.height,
+                byte_offset: up.byte_offset,
+                byte_len: up.byte_len,
+            }
+        }));
+        self.gpu_bitmap_staging.extend_from_slice(&frame.bitmap_staging);
 
         let (atlas_layout, atlas_tex2d_width) = match frame.atlas_layout {
             AtlasLayout::Linear => (THING_ATLAS_LAYOUT_LINEAR, 0),
@@ -1668,6 +1704,8 @@ impl ThingHost {
             strings_ptr: slice_ptr(&self.gpu_strings),
             images_ptr: slice_ptr(&self.gpu_images),
             embeds_ptr: slice_ptr(&self.gpu_embeds),
+            bitmap_uploads_ptr: slice_ptr(&self.gpu_bitmap_uploads),
+            bitmap_staging_ptr: slice_ptr(&self.gpu_bitmap_staging),
             atlas_epoch: frame.atlas_epoch,
             atlas_layout,
             atlas_tex2d_width,
@@ -1678,6 +1716,8 @@ impl ThingHost {
             strings_len: u32_len(self.gpu_strings.len())?,
             images_len: u32_len(self.gpu_images.len())?,
             embeds_len: u32_len(self.gpu_embeds.len())?,
+            bitmap_uploads_len: u32_len(self.gpu_bitmap_uploads.len())?,
+            bitmap_staging_len: u32_len(self.gpu_bitmap_staging.len())?,
             _pad: 0,
             atlas_delta,
         };
@@ -2008,6 +2048,57 @@ pub unsafe extern "C" fn thing_host_register_face(
     })
 }
 
+/// Registers a bold/italic static font face variant for `base_font_id`.
+///
+/// # Safety
+/// `host` must be valid; `bytes_ptr` (when `bytes_len > 0`) must point to `bytes_len` readable
+/// bytes. `out_face_id` may be null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn thing_host_register_font_variant(
+    host: *mut ThingHost,
+    base_font_id: u32,
+    bold: u32,
+    italic: u32,
+    bytes_ptr: *const u8,
+    bytes_len: u32,
+    face_index: u32,
+    out_face_id: *mut u32,
+) -> i32 {
+    if !out_face_id.is_null() {
+        // SAFETY: Non-null `out_face_id` checked above.
+        unsafe { *out_face_id = 0 };
+    }
+    ffi_call(host, |host| {
+        let bytes = unsafe { slice_from_raw(bytes_ptr, bytes_len, "bytes_ptr is null")? };
+        let measure = host
+            .core
+            .measure_as_mut::<HbGpuMeasure>()
+            .ok_or_else(|| FfiError::Internal("expected HbGpuMeasure".into()))?;
+        let face_id = measure
+            .register_font_variant(
+                FontId(base_font_id),
+                bold != 0,
+                italic != 0,
+                bytes,
+                face_index,
+            )
+            .map_err(|err| match err {
+                FontError::InvalidFont | FontError::InvalidFaceIndex => {
+                    FfiError::InvalidFont(err.to_string())
+                }
+                FontError::InvalidAxis
+                | FontError::InvalidSize
+                | FontError::InvalidFeature
+                | FontError::UnknownFace(_) => FfiError::InvalidArg(err.to_string()),
+            })?;
+        if !out_face_id.is_null() {
+            // SAFETY: Non-null `out_face_id` checked above.
+            unsafe { *out_face_id = face_id.0 };
+        }
+        Ok(())
+    })
+}
+
 /// # Safety
 /// `host` must be valid; `entries_ptr` (when `entries_len > 0`) and each entry's `axes_ptr` (when
 /// `axes_len > 0`) must point to valid arrays.
@@ -2106,20 +2197,13 @@ pub unsafe extern "C" fn thing_host_set_theme(
                 let raw_axes = unsafe {
                     slice_from_raw(s.axes_ptr, s.axes_len, "theme style axes_ptr is null")?
                 };
-                let mut axes: Vec<FontAxis> = raw_axes
+                let axes: Vec<FontAxis> = raw_axes
                     .iter()
                     .map(|a| FontAxis {
                         tag: u32_to_font_tag(a.tag),
                         value: a.value,
                     })
                     .collect();
-                if s.bold != 0 && !axes.iter().any(|a| a.tag.0 == *b"wght") {
-                    axes.push(FontAxis { tag: FontTag::WGHT, value: 700.0 });
-                }
-                if s.italic != 0 && !axes.iter().any(|a| a.tag.0 == *b"ital" || a.tag.0 == *b"slnt") {
-                    axes.push(FontAxis { tag: FontTag(*b"ital"), value: 1.0 });
-                    axes.push(FontAxis { tag: FontTag::SLNT, value: -10.0 });
-                }
                 let _ = QuantizedAxes::from_axes(&axes)
                     .map_err(|err| FfiError::InvalidArg(err.to_string()))?;
 
@@ -2172,8 +2256,8 @@ pub unsafe extern "C" fn thing_host_set_theme(
                         palette,
                         shadow,
                         underline: s.underline != 0,
-                        bold: false,
-                        italic: false,
+                        bold: s.bold != 0,
+                        italic: s.italic != 0,
                     },
                 );
             }
@@ -3204,6 +3288,8 @@ mod tests {
                 slot_kind: thing_core::render::IrSpan::new(0, 5),
                 slot_id: thing_core::render::IrSpan::new(8, 1),
             }],
+            bitmap_uploads: Vec::new(),
+            bitmap_staging: Vec::new(),
         };
 
         let staging = [0xAAu8; 16];

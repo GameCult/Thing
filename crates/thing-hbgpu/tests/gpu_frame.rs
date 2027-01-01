@@ -644,6 +644,8 @@ fn gradient_linear_radial_y_up_parity_dedup_and_bounds_safe_stops() {
         strings: "hi".to_string(),
         images: Vec::new(),
         embeds: Vec::new(),
+        bitmap_uploads: Vec::new(),
+        bitmap_staging: Vec::new(),
     };
     assert_eq!(empty_frame.str(thing_core::render::IrSpan::new(u32::MAX, 2)), None);
 }
@@ -2264,4 +2266,160 @@ fn two_surfaces_same_caller_cache_key_do_not_collide_in_atlas() {
     let comp_a2 = compiler.compile(&out_a.ir, &mut measure, &mut enc, &mut atlas, 3, 2).unwrap();
     assert!(comp_a2.atlas_delta.chunks.is_empty(), "surface A entry must still be cached intact");
     assert_eq!(comp_a2.frame.instances[0].atlas_offset, off_a1);
+}
+
+#[test]
+fn synth_bold_italic_bitmap_emoji_and_colr_default_palette_h8e() {
+    use thing_core::layout::{SYNTH_BOLD, SYNTH_ITALIC};
+    use thing_core::render::{DropShadow, TextRunRef};
+    use thing_hbgpu::{GPU_INSTANCE_FLAG_FAUX_BOLD, GPU_INSTANCE_FLAG_SHADOW};
+
+    let (mut measure, font_id, glyphs) = setup_ubuntu_measure();
+    let mut enc = HbGpuEncoder::new().unwrap();
+    let mut atlas = make_atlas(true);
+    let mut compiler = GpuFrameCompiler::new();
+
+    // 1. SYNTH_BOLD + SYNTH_ITALIC on outline glyph: +0.2125*s shear and FAUX_BOLD flag + stroke_width
+    let mut ir = RenderIr::default();
+    let g_span = ir.push_glyphs(&[glyphs[0]]);
+    let ax_span = ir.push_axes(&[]);
+    let sh_idx = ir.push_shadow(DropShadow {
+        offset: (2.0, 2.0),
+        blur_px: 0.0,
+        color: rgba_u8(0, 0, 0, 128),
+    });
+    ir.push_op(RenderOp::Text {
+        origin: (10.0, 40.0),
+        run: TextRunRef::Glyphs {
+            font: font_id,
+            size: 20.0,
+            glyphs: g_span,
+            axes: ax_span,
+            palette: None,
+            synth: SYNTH_BOLD | SYNTH_ITALIC,
+        },
+        color: rgba_u8(255, 255, 255, 255),
+        shadow: Some(sh_idx),
+    });
+    let comp = compiler.compile(&ir, &mut measure, &mut enc, &mut atlas, 1, 0).unwrap();
+    assert_eq!(comp.frame.instances.len(), 2);
+    let main_inst = comp.frame.instances[1];
+    assert_ne!(main_inst.flags & GPU_INSTANCE_FLAG_FAUX_BOLD, 0);
+    let s = 20.0 / 1000.0;
+    assert!((main_inst.stroke_width - 35.0).abs() < 1e-4);
+    assert!((main_inst.transform.c - 0.2125 * s).abs() < 1e-6, "SYNTH_ITALIC must use +0.2125 * s");
+    assert_eq!(comp.frame.instances[0].flags & GPU_INSTANCE_FLAG_SHADOW, GPU_INSTANCE_FLAG_SHADOW);
+
+    // 2. Synthetic CBDT BGRA bitmap emoji + shadow -> emits BitmapGlyph, un-premultiplies, and SKIPS shadow
+    let be16 = |v: u16| v.to_be_bytes();
+    let be32 = |v: u32| v.to_be_bytes();
+    let build_sfnt = |tables: &[(&[u8; 4], Vec<u8>)]| -> Vec<u8> {
+        let header_len = 12 + tables.len() * 16;
+        let mut out = Vec::with_capacity(header_len);
+        out.extend_from_slice(&be32(0x0001_0000));
+        out.extend_from_slice(&be16(tables.len() as u16));
+        out.extend_from_slice(&be16(0));
+        out.extend_from_slice(&be16(0));
+        out.extend_from_slice(&be16(0));
+        let mut off = header_len;
+        let mut padded = Vec::new();
+        for (tag, data) in tables {
+            let mut p = data.clone();
+            while !p.len().is_multiple_of(4) {
+                p.push(0);
+            }
+            out.extend_from_slice(*tag);
+            out.extend_from_slice(&be32(0));
+            out.extend_from_slice(&be32(off as u32));
+            out.extend_from_slice(&be32(data.len() as u32));
+            off += p.len();
+            padded.extend_from_slice(&p);
+        }
+        out.extend_from_slice(&padded);
+        out
+    };
+    let mut head = vec![0u8; 54];
+    head[0..4].copy_from_slice(&be32(0x0001_0000));
+    head[18..20].copy_from_slice(&be16(1000));
+    let mut maxp = Vec::new();
+    maxp.extend_from_slice(&be32(0x0000_5000));
+    maxp.extend_from_slice(&be16(2));
+    let mut cbdt = Vec::new();
+    cbdt.extend_from_slice(&be32(0x0003_0000));
+    let image_off = cbdt.len() as u32;
+    cbdt.extend_from_slice(&[1, 1, 0, 1, 1, 0, 1, 1]);
+    cbdt.extend_from_slice(&[64, 0, 0, 128]); // premul BGRA -> straight [0, 0, 128, 128]
+    let end_off = cbdt.len() as u32;
+    let mut cblc = Vec::new();
+    cblc.extend_from_slice(&be32(0x0003_0000));
+    cblc.extend_from_slice(&be32(1));
+    cblc.extend_from_slice(&be32(56));
+    cblc.extend_from_slice(&be32(24));
+    cblc.extend_from_slice(&be32(1));
+    cblc.extend_from_slice(&be32(0));
+    cblc.extend_from_slice(&[0u8; 24]);
+    cblc.extend_from_slice(&be16(1));
+    cblc.extend_from_slice(&be16(1));
+    cblc.push(32);
+    cblc.push(32);
+    cblc.push(32);
+    cblc.push(1);
+    cblc.extend_from_slice(&be16(1));
+    cblc.extend_from_slice(&be16(1));
+    cblc.extend_from_slice(&be32(8));
+    cblc.extend_from_slice(&be16(1));
+    cblc.extend_from_slice(&be16(6));
+    cblc.extend_from_slice(&be32(image_off));
+    cblc.extend_from_slice(&be32(0));
+    cblc.extend_from_slice(&be32(end_off - image_off));
+    let bmp_font_bytes = build_sfnt(&[
+        (b"CBDT", cbdt),
+        (b"CBLC", cblc),
+        (b"head", head),
+        (b"maxp", maxp),
+    ]);
+    let (_, bmp_fid) = measure.register_face_font(&bmp_font_bytes, 0).unwrap();
+
+    let mut bmp_ir = RenderIr::default();
+    let bg_span = bmp_ir.push_glyphs(&[Glyph { id: 1, x: 0.0, y: 0.0 }]);
+    let bax_span = bmp_ir.push_axes(&[]);
+    let bsh_idx = bmp_ir.push_shadow(DropShadow {
+        offset: (3.0, 3.0),
+        blur_px: 2.0,
+        color: rgba_u8(0, 0, 0, 200),
+    });
+    bmp_ir.push_op(RenderOp::Text {
+        origin: (10.0, 32.0),
+        run: TextRunRef::Glyphs {
+            font: bmp_fid,
+            size: 32.0,
+            glyphs: bg_span,
+            axes: bax_span,
+            palette: None,
+            synth: 0,
+        },
+        color: rgba_u8(255, 255, 255, 255),
+        shadow: Some(bsh_idx),
+    });
+    let bmp_comp = compiler
+        .compile(&bmp_ir, &mut measure, &mut enc, &mut atlas, 2, 1)
+        .unwrap();
+    assert_eq!(bmp_comp.frame.batches.len(), 1);
+    assert_eq!(bmp_comp.frame.batches[0].kind, GpuBatchKind::BitmapGlyph);
+    assert_eq!(bmp_comp.frame.instances.len(), 1, "bitmap emoji must skip drop shadow");
+    assert_eq!(bmp_comp.frame.bitmap_uploads.len(), 1);
+    assert_eq!(bmp_comp.frame.bitmap_staging, vec![0, 0, 128, 128]);
+
+    // 3. HbGpuAtlas rollback on abort_frame() removes bitmap_cache + pending_bitmap_uploads
+    let (bmp_face, _) = measure.font_face(bmp_fid).unwrap();
+    atlas.begin_frame(3, 2).unwrap();
+    let mut dummy = vec![0u8; 4];
+    assert!(atlas.get_or_extract_bitmap_glyph(measure.store(), bmp_face, 1, 64.0).unwrap().is_some());
+    atlas.abort_frame();
+    atlas.take_pending_bitmaps(&mut vec![], &mut dummy);
+    assert!(dummy.is_empty(), "abort_frame must roll back pending_bitmap_staging");
+    atlas.begin_frame(4, 3).unwrap();
+    assert!(atlas.get_or_extract_bitmap_glyph(measure.store(), bmp_face, 1, 64.0).unwrap().is_some());
+    atlas.take_pending_bitmaps(&mut vec![], &mut dummy);
+    assert_eq!(dummy, vec![0, 0, 128, 128], "rolled-back bitmap key must re-stage on retry");
 }

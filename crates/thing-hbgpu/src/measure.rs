@@ -14,6 +14,10 @@ impl FontBackend for HbFontStore {
         HbFontStore::face_upem(self, face)
     }
 
+    fn has_axis(&self, face: FaceId, tag: FontTag) -> Result<bool, FontError> {
+        HbFontStore::has_axis(self, face, tag)
+    }
+
     fn font_metrics(&mut self, face: FaceId, axes: &[FontAxis]) -> Result<FontMetrics, FontError> {
         HbFontStore::font_metrics(self, face, axes)
     }
@@ -72,6 +76,25 @@ impl HbGpuMeasure {
         let face = self.0.backend_mut().register_face(bytes, face_index)?;
         let id = self.0.intern_default_font_id(face);
         Ok((face, id))
+    }
+
+    /// Register a static bold/italic variant face for an existing registered `base_font_id`.
+    pub fn register_font_variant(
+        &mut self,
+        base_font_id: FontId,
+        bold: bool,
+        italic: bool,
+        bytes: &[u8],
+        face_index: u32,
+    ) -> Result<FaceId, FontError> {
+        let (base_face, _) = self
+            .0
+            .font_face(base_font_id)
+            .ok_or(FontError::UnknownFace(FaceId(base_font_id.0)))?;
+        let variant_face = self.0.backend_mut().register_face(bytes, face_index)?;
+        self.0
+            .register_face_variant(base_face, bold, italic, variant_face)?;
+        Ok(variant_face)
     }
 
     /// Register raw font bytes at the given `(wght, wdth, slnt)` variation coordinates and assign a

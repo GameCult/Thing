@@ -185,6 +185,7 @@ fn abi_layout_and_c99_header_parity() {
     assert_eq!(THING_BATCH_HBGPU_PAINT, 3);
     assert_eq!(THING_BATCH_IMAGE, 4);
     assert_eq!(THING_BATCH_EMBED, 5);
+    assert_eq!(THING_BATCH_BITMAP_GLYPH, 6);
 
     assert_eq!(THING_GPU_INSTANCE_FLAG_SHADOW, 1);
     assert_eq!(THING_GPU_INSTANCE_FLAG_RADIAL_GRADIENT, 2);
@@ -502,7 +503,15 @@ fn abi_layout_and_c99_header_parity() {
     assert_eq!(offset_of!(ThingAtlasDelta, full_reset), 40);
     assert_eq!(offset_of!(ThingAtlasDelta, texel_format), 44);
 
-    assert_eq!(size_of::<ThingGpuFrameView>(), 152);
+    assert_eq!(size_of::<ThingBitmapGlyphUpload>(), 20);
+    assert_eq!(align_of::<ThingBitmapGlyphUpload>(), 4);
+    assert_eq!(offset_of!(ThingBitmapGlyphUpload, bitmap_id), 0);
+    assert_eq!(offset_of!(ThingBitmapGlyphUpload, width), 4);
+    assert_eq!(offset_of!(ThingBitmapGlyphUpload, height), 8);
+    assert_eq!(offset_of!(ThingBitmapGlyphUpload, byte_offset), 12);
+    assert_eq!(offset_of!(ThingBitmapGlyphUpload, byte_len), 16);
+
+    assert_eq!(size_of::<ThingGpuFrameView>(), 176);
     assert_eq!(align_of::<ThingGpuFrameView>(), 8);
     assert_eq!(offset_of!(ThingGpuFrameView, batches_ptr), 0);
     assert_eq!(offset_of!(ThingGpuFrameView, instances_ptr), 8);
@@ -511,18 +520,22 @@ fn abi_layout_and_c99_header_parity() {
     assert_eq!(offset_of!(ThingGpuFrameView, strings_ptr), 32);
     assert_eq!(offset_of!(ThingGpuFrameView, images_ptr), 40);
     assert_eq!(offset_of!(ThingGpuFrameView, embeds_ptr), 48);
-    assert_eq!(offset_of!(ThingGpuFrameView, atlas_epoch), 56);
-    assert_eq!(offset_of!(ThingGpuFrameView, atlas_layout), 64);
-    assert_eq!(offset_of!(ThingGpuFrameView, atlas_tex2d_width), 68);
-    assert_eq!(offset_of!(ThingGpuFrameView, batches_len), 72);
-    assert_eq!(offset_of!(ThingGpuFrameView, instances_len), 76);
-    assert_eq!(offset_of!(ThingGpuFrameView, clips_len), 80);
-    assert_eq!(offset_of!(ThingGpuFrameView, stops_len), 84);
-    assert_eq!(offset_of!(ThingGpuFrameView, strings_len), 88);
-    assert_eq!(offset_of!(ThingGpuFrameView, images_len), 92);
-    assert_eq!(offset_of!(ThingGpuFrameView, embeds_len), 96);
-    assert_eq!(offset_of!(ThingGpuFrameView, _pad), 100);
-    assert_eq!(offset_of!(ThingGpuFrameView, atlas_delta), 104);
+    assert_eq!(offset_of!(ThingGpuFrameView, bitmap_uploads_ptr), 56);
+    assert_eq!(offset_of!(ThingGpuFrameView, bitmap_staging_ptr), 64);
+    assert_eq!(offset_of!(ThingGpuFrameView, atlas_epoch), 72);
+    assert_eq!(offset_of!(ThingGpuFrameView, atlas_layout), 80);
+    assert_eq!(offset_of!(ThingGpuFrameView, atlas_tex2d_width), 84);
+    assert_eq!(offset_of!(ThingGpuFrameView, batches_len), 88);
+    assert_eq!(offset_of!(ThingGpuFrameView, instances_len), 92);
+    assert_eq!(offset_of!(ThingGpuFrameView, clips_len), 96);
+    assert_eq!(offset_of!(ThingGpuFrameView, stops_len), 100);
+    assert_eq!(offset_of!(ThingGpuFrameView, strings_len), 104);
+    assert_eq!(offset_of!(ThingGpuFrameView, images_len), 108);
+    assert_eq!(offset_of!(ThingGpuFrameView, embeds_len), 112);
+    assert_eq!(offset_of!(ThingGpuFrameView, bitmap_uploads_len), 116);
+    assert_eq!(offset_of!(ThingGpuFrameView, bitmap_staging_len), 120);
+    assert_eq!(offset_of!(ThingGpuFrameView, _pad), 124);
+    assert_eq!(offset_of!(ThingGpuFrameView, atlas_delta), 128);
 
     assert_eq!(size_of::<ThingHostHints>(), 32);
     assert_eq!(align_of::<ThingHostHints>(), 4);
@@ -609,6 +622,8 @@ fn abi_layout_and_c99_header_parity() {
 
 CHECK_ABI(abi_version, THING_FFI_ABI_VERSION == 6u);
 CHECK_ABI(ui_shader_consts, THING_SHADER_LANG_WGSL == 3u && THING_UI_SHADER_ALL == 0u && THING_UI_SHADER_FS_IMAGE == 7u);
+CHECK_ABI(batch_consts, THING_BATCH_SOLID_RECT == 0u && THING_BATCH_GRADIENT_RECT == 1u && THING_BATCH_HBGPU_DRAW == 2u &&
+      THING_BATCH_HBGPU_PAINT == 3u && THING_BATCH_IMAGE == 4u && THING_BATCH_EMBED == 5u && THING_BATCH_BITMAP_GLYPH == 6u);
 CHECK_ABI(flags_consts, THING_GPU_INSTANCE_FLAG_FAUX_BOLD == 4u && THING_TRANSFORM_HAS_TRANSLATE == 1u &&
       THING_TRANSFORM_HAS_Z_ORDER == 2u && THING_TRANSFORM_HAS_VISIBLE == 4u);
 CHECK_ABI(cursor_consts, THING_CURSOR_DEFAULT == 0u && THING_CURSOR_POINTER == 1u && THING_CURSOR_TEXT == 2u &&
@@ -700,13 +715,19 @@ CHECK_ABI(atlas_chunk, sizeof(ThingAtlasChunk) == 16 && offsetof(ThingAtlasChunk
 CHECK_ABI(atlas_delta, sizeof(ThingAtlasDelta) == 48 && offsetof(ThingAtlasDelta, chunks_ptr) == 0 && offsetof(ThingAtlasDelta, staging_bytes_ptr) == 8 &&
       offsetof(ThingAtlasDelta, epoch) == 16 && offsetof(ThingAtlasDelta, frame_id) == 24 && offsetof(ThingAtlasDelta, chunks_len) == 32 &&
       offsetof(ThingAtlasDelta, staging_bytes_len) == 36 && offsetof(ThingAtlasDelta, full_reset) == 40 && offsetof(ThingAtlasDelta, texel_format) == 44);
-CHECK_ABI(gpu_frame_view, sizeof(ThingGpuFrameView) == 152 && offsetof(ThingGpuFrameView, batches_ptr) == 0 && offsetof(ThingGpuFrameView, instances_ptr) == 8 &&
+CHECK_ABI(bitmap_upload, sizeof(ThingBitmapGlyphUpload) == 20 && offsetof(ThingBitmapGlyphUpload, bitmap_id) == 0 &&
+      offsetof(ThingBitmapGlyphUpload, width) == 4 && offsetof(ThingBitmapGlyphUpload, height) == 8 &&
+      offsetof(ThingBitmapGlyphUpload, byte_offset) == 12 && offsetof(ThingBitmapGlyphUpload, byte_len) == 16);
+CHECK_ABI(gpu_frame_view, sizeof(ThingGpuFrameView) == 176 && offsetof(ThingGpuFrameView, batches_ptr) == 0 && offsetof(ThingGpuFrameView, instances_ptr) == 8 &&
       offsetof(ThingGpuFrameView, clips_ptr) == 16 && offsetof(ThingGpuFrameView, stops_ptr) == 24 && offsetof(ThingGpuFrameView, strings_ptr) == 32 &&
-      offsetof(ThingGpuFrameView, images_ptr) == 40 && offsetof(ThingGpuFrameView, embeds_ptr) == 48 && offsetof(ThingGpuFrameView, atlas_epoch) == 56 &&
-      offsetof(ThingGpuFrameView, atlas_layout) == 64 && offsetof(ThingGpuFrameView, atlas_tex2d_width) == 68 && offsetof(ThingGpuFrameView, batches_len) == 72 &&
-      offsetof(ThingGpuFrameView, instances_len) == 76 && offsetof(ThingGpuFrameView, clips_len) == 80 && offsetof(ThingGpuFrameView, stops_len) == 84 &&
-      offsetof(ThingGpuFrameView, strings_len) == 88 && offsetof(ThingGpuFrameView, images_len) == 92 && offsetof(ThingGpuFrameView, embeds_len) == 96 &&
-      offsetof(ThingGpuFrameView, _pad) == 100 && offsetof(ThingGpuFrameView, atlas_delta) == 104);
+      offsetof(ThingGpuFrameView, images_ptr) == 40 && offsetof(ThingGpuFrameView, embeds_ptr) == 48 &&
+      offsetof(ThingGpuFrameView, bitmap_uploads_ptr) == 56 && offsetof(ThingGpuFrameView, bitmap_staging_ptr) == 64 &&
+      offsetof(ThingGpuFrameView, atlas_epoch) == 72 &&
+      offsetof(ThingGpuFrameView, atlas_layout) == 80 && offsetof(ThingGpuFrameView, atlas_tex2d_width) == 84 && offsetof(ThingGpuFrameView, batches_len) == 88 &&
+      offsetof(ThingGpuFrameView, instances_len) == 92 && offsetof(ThingGpuFrameView, clips_len) == 96 && offsetof(ThingGpuFrameView, stops_len) == 100 &&
+      offsetof(ThingGpuFrameView, strings_len) == 104 && offsetof(ThingGpuFrameView, images_len) == 108 && offsetof(ThingGpuFrameView, embeds_len) == 112 &&
+      offsetof(ThingGpuFrameView, bitmap_uploads_len) == 116 && offsetof(ThingGpuFrameView, bitmap_staging_len) == 120 &&
+      offsetof(ThingGpuFrameView, _pad) == 124 && offsetof(ThingGpuFrameView, atlas_delta) == 128);
 CHECK_ABI(host_hints, sizeof(ThingHostHints) == 32 && offsetof(ThingHostHints, wants_pointer) == 0 &&
       offsetof(ThingHostHints, wants_wheel) == 4 && offsetof(ThingHostHints, wants_pointer_handler) == 8 &&
       offsetof(ThingHostHints, over_surface) == 12 && offsetof(ThingHostHints, wants_keyboard) == 16 &&
@@ -4366,6 +4387,145 @@ fn host_transforms_scroll_to_would_start_press_and_paste_falsification() {
         assert_eq!(hints.over_surface, 0);
         assert_eq!(thing_host_host_hints_at(host, 70.0, 135.0, &mut hints), THING_OK);
         assert_eq!(hints.over_surface, 1);
+
+        thing_host_destroy(host);
+    }
+}
+
+#[test]
+fn ffi_register_font_variant_and_static_synthesis_parity() {
+    unsafe {
+        let cfg = host_cfg("h8e-variant", 0, default_atlas_cfg());
+        let mut host = ptr::null_mut();
+        assert_eq!(thing_host_create(&cfg, &mut host), THING_OK);
+
+        // Build minimal static font (no wght/ital/slnt axes) with glyph 'A' so we test static fallback synthesis AND variant override
+        let base_font = font_bytes("UbuntuSansMono.ttf");
+        let bold_font = font_bytes("Montserrat[wght].ttf");
+        let mut base_face = 0u32;
+        let mut base_fid = 0u32;
+        assert_eq!(
+            thing_host_register_face(host, base_font.as_ptr(), base_font.len() as u32, 0, &mut base_face, &mut base_fid),
+            THING_OK
+        );
+
+        // Bad base_font_id -> THING_ERR_INVALID_ARG; bad bytes -> THING_ERR_INVALID_FONT; nullable out_face_id works!
+        assert_eq!(
+            thing_host_register_font_variant(host, 999, 1, 0, bold_font.as_ptr(), bold_font.len() as u32, 0, ptr::null_mut()),
+            THING_ERR_INVALID_ARG
+        );
+        assert_eq!(
+            thing_host_register_font_variant(host, base_fid, 1, 0, b"bad".as_ptr(), 3, 0, ptr::null_mut()),
+            THING_ERR_INVALID_FONT
+        );
+
+        // Theme with bold + italic on UbuntuSansMono (has wght axis, lacks ital/slnt -> resolves wght=700 + SYNTH_ITALIC)
+        let style_name = b"bi";
+        let theme_style = ThingThemeStyle {
+            name_ptr: style_name.as_ptr(),
+            name_len: style_name.len() as u32,
+            color: ThingRgba { r: 240, g: 240, b: 240, a: 255 },
+            has_font: 1,
+            font_id: base_fid,
+            size: 20.0,
+            bold: 1,
+            italic: 1,
+            ..ThingThemeStyle::default()
+        };
+        assert_eq!(thing_host_set_theme(host, ptr::null(), 0, &theme_style, 1, 6.0), THING_OK);
+
+        let mut root_style = style();
+        root_style.size = Size2 { width: px(300.0), height: px(120.0) };
+        let doc = SurfaceDocument {
+            provider_id: PROVIDER.into(),
+            label: seg("h8e_variant"),
+            version: ver(1),
+            title: "H8e Variant".into(),
+            root: Node::Box(BoxNode {
+                common: common("root"),
+                style: root_style,
+                paint: plain_paint(),
+                role: Role::Region,
+                children: vec![Node::Text(TextNode {
+                    common: common("lbl"),
+                    content: lit_text("Hi"),
+                    style_token: "bi".into(),
+                    wrap: false,
+                    max_lines: None,
+                    selectable: false,
+                    axes: vec![],
+                    features: vec![],
+                    palette: None,
+                    ellipsis: None,
+                    spans: None,
+                })],
+                on_pointer: None,
+                on_wheel: None,
+                tooltip_node: None,
+            }),
+            commands: vec![],
+            shortcuts: vec![],
+            styles: None,
+        };
+        let doc_key = doc.record_key();
+        let doc_bytes = payload(&doc);
+        let schema = SurfaceDocument::SCHEMA_NAME.as_bytes();
+        let stored_at = PINNED_CLOCK.as_bytes();
+        assert_eq!(
+            thing_host_admit_contract(
+                host,
+                PROVIDER.as_ptr(),
+                PROVIDER.len() as u32,
+                schema.as_ptr(),
+                schema.len() as u32,
+                doc_key.as_ptr(),
+                doc_key.len() as u32,
+                doc_bytes.as_ptr(),
+                doc_bytes.len() as u32,
+                stored_at.as_ptr(),
+                stored_at.len() as u32,
+            ),
+            THING_OK
+        );
+        assert_eq!(
+            thing_host_show_surface(host, PROVIDER.as_ptr(), PROVIDER.len() as u32, doc_key.as_ptr(), doc_key.len() as u32),
+            THING_OK
+        );
+
+        let mut fv = ptr::null();
+        assert_eq!(thing_host_step(host, 100, 300.0, 120.0, 1.0, &mut fv), THING_OK);
+        let mut gpu = ptr::null();
+        assert_eq!(thing_host_compile_gpu(host, 1, 0, &mut gpu, ptr::null_mut()), THING_OK);
+        let insts = slice::from_raw_parts((*gpu).instances_ptr, (*gpu).instances_len as usize);
+        let glyph_inst = insts
+            .iter()
+            .find(|i| i.atlas_offset != 0 || i.transform.d < 0.0)
+            .expect("expected glyph instance");
+        assert!(glyph_inst.transform.c > 0.0, "missing italic axis must emit positive +0.2125*s shear");
+        assert_eq!(glyph_inst.flags & THING_GPU_INSTANCE_FLAG_FAUX_BOLD, 0, "variable wght font must not set FAUX_BOLD");
+
+        // Now register explicit (bold=true, italic=true) variant face -> must clear italic shear too!
+        let mut var_face = 0u32;
+        assert_eq!(
+            thing_host_register_font_variant(host, base_fid, 1, 1, bold_font.as_ptr(), bold_font.len() as u32, 0, &mut var_face),
+            THING_OK
+        );
+        assert_ne!(var_face, base_face);
+        // Nullable out_face_id call also succeeds
+        assert_eq!(
+            thing_host_register_font_variant(host, base_fid, 1, 0, bold_font.as_ptr(), bold_font.len() as u32, 0, ptr::null_mut()),
+            THING_OK
+        );
+        // Re-set theme to trigger re-layout with registered variant
+        assert_eq!(thing_host_set_theme(host, ptr::null(), 0, &theme_style, 1, 6.0), THING_OK);
+        assert_eq!(thing_host_step(host, 116, 300.0, 120.0, 1.0, &mut fv), THING_OK);
+        assert_eq!(thing_host_compile_gpu(host, 2, 1, &mut gpu, ptr::null_mut()), THING_OK);
+        let insts2 = slice::from_raw_parts((*gpu).instances_ptr, (*gpu).instances_len as usize);
+        let glyph_inst2 = insts2
+            .iter()
+            .find(|i| i.transform.d < 0.0)
+            .expect("expected glyph instance after variant registration");
+        assert_eq!(glyph_inst2.transform.c, 0.0, "registered (bold, italic) variant must clear synthetic italic shear");
 
         thing_host_destroy(host);
     }

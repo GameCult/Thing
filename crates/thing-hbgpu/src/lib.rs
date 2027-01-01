@@ -7,8 +7,8 @@ pub mod gpu_frame;
 pub mod measure;
 
 pub use gpu_frame::{
-    CompileError, CompiledFrame, GpuBatch, GpuBatchKind, GpuClipRect, GpuEmbed, GpuFrame,
-    GpuFrameCompiler, GpuImage, GpuInstance, GPU_INSTANCE_FLAG_FAUX_BOLD,
+    CompileError, CompiledFrame, GpuBatch, GpuBatchKind, GpuBitmapUpload, GpuClipRect, GpuEmbed,
+    GpuFrame, GpuFrameCompiler, GpuImage, GpuInstance, GPU_INSTANCE_FLAG_FAUX_BOLD,
     GPU_INSTANCE_FLAG_RADIAL_GRADIENT, GPU_INSTANCE_FLAG_SHADOW, packed,
 };
 
@@ -839,6 +839,26 @@ impl HbFontStore {
             .ok_or(FontError::UnknownFace(face))
     }
 
+    pub fn face_bytes(&self, face: FaceId) -> Option<(&[u8], u32)> {
+        self.faces
+            .get(face.0 as usize)
+            .map(|entry| (entry.bytes.as_ref(), entry.face_index))
+    }
+
+    pub fn has_axis(&self, face: FaceId, tag: FontTag) -> Result<bool, FontError> {
+        let entry = self
+            .faces
+            .get(face.0 as usize)
+            .ok_or(FontError::UnknownFace(face))?;
+        Ok(thing_text::emoji::has_axis(&entry.bytes, entry.face_index, tag))
+    }
+
+    pub fn has_color_glyph(&self, face: FaceId, glyph_id: u32) -> bool {
+        self.faces.get(face.0 as usize).is_some_and(|entry| {
+            thing_text::emoji::has_color_glyph(&entry.bytes, entry.face_index, glyph_id)
+        })
+    }
+
     pub fn nominal_glyph(
         &mut self,
         face: FaceId,
@@ -1042,6 +1062,21 @@ impl HbFontStore {
 // HbGpuAtlas
 // ============================================================================
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BitmapBlob {
+    pub bitmap_id: u32,
+    pub width: u32,
+    pub height: u32,
+    pub bearing_x: f32,
+    pub bearing_y: f32,
+    pub inner_bearing_x: f32,
+    pub inner_bearing_y: f32,
+    pub ppem_x: f32,
+    pub ppem_y: f32,
+    pub upem: u16,
+    pub origin_bottom_left: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PersistentState {
     Active,
@@ -1065,9 +1100,13 @@ struct FrameRollback {
     prev_dyn_head: u32,
     prev_dyn_tail: u32,
     prev_dyn_in_flight_len: usize,
+    prev_next_bitmap_id: u32,
+    prev_pending_bitmap_uploads_len: usize,
+    prev_pending_bitmap_staging_len: usize,
     added_glyph_keys: Vec<(FaceId, u32, QuantizedAxes)>,
     added_paint_keys: Vec<(FaceId, u32, QuantizedAxes, u32)>,
     added_static_path_keys: Vec<u64>,
+    added_bitmap_keys: Vec<(FaceId, u32, u16)>,
 }
 
 pub struct HbGpuAtlas {
@@ -1081,10 +1120,12 @@ pub struct HbGpuAtlas {
     pending_full_reset: bool,
     persistent_state: PersistentState,
     persistent_cursor: u32,
+    next_bitmap_id: u32,
 
     glyph_cache: HashMap<(FaceId, u32, QuantizedAxes), Option<BlobRef>>,
     paint_cache: HashMap<(FaceId, u32, QuantizedAxes, u32), Option<BlobRef>>,
     static_path_cache: HashMap<u64, Option<BlobRef>>,
+    bitmap_cache: HashMap<(FaceId, u32, u16), Option<BitmapBlob>>,
 
     dyn_cap: u32,
     dyn_head: u32,
@@ -1095,6 +1136,10 @@ pub struct HbGpuAtlas {
     pending_staging_bytes: Vec<u8>,
     drained_chunks: Vec<AtlasChunk>,
     drained_staging_bytes: Vec<u8>,
+    pending_bitmap_uploads: Vec<GpuBitmapUpload>,
+    pending_bitmap_staging: Vec<u8>,
+    drained_bitmap_uploads: Vec<GpuBitmapUpload>,
+    drained_bitmap_staging: Vec<u8>,
     scratch_rgba16i: Vec<i16>,
 }
 
@@ -1146,9 +1191,11 @@ impl HbGpuAtlas {
             pending_full_reset: false,
             persistent_state: PersistentState::Active,
             persistent_cursor: 0,
+            next_bitmap_id: 1,
             glyph_cache: HashMap::new(),
             paint_cache: HashMap::new(),
             static_path_cache: HashMap::new(),
+            bitmap_cache: HashMap::new(),
             dyn_cap,
             dyn_head: 0,
             dyn_tail: 0,
@@ -1157,6 +1204,10 @@ impl HbGpuAtlas {
             pending_staging_bytes: Vec::new(),
             drained_chunks: Vec::new(),
             drained_staging_bytes: Vec::new(),
+            pending_bitmap_uploads: Vec::new(),
+            pending_bitmap_staging: Vec::new(),
+            drained_bitmap_uploads: Vec::new(),
+            drained_bitmap_staging: Vec::new(),
             scratch_rgba16i: Vec::new(),
         })
     }
@@ -1233,8 +1284,11 @@ impl HbGpuAtlas {
                 self.glyph_cache.clear();
                 self.paint_cache.clear();
                 self.static_path_cache.clear();
+                self.bitmap_cache.clear();
                 self.pending_chunks.clear();
                 self.pending_staging_bytes.clear();
+                self.pending_bitmap_uploads.clear();
+                self.pending_bitmap_staging.clear();
                 self.pending_full_reset = true;
                 self.persistent_state = PersistentState::Active;
                 self.current_frame_active = true;
@@ -1257,9 +1311,13 @@ impl HbGpuAtlas {
             prev_dyn_head: self.dyn_head,
             prev_dyn_tail: self.dyn_tail,
             prev_dyn_in_flight_len: self.dyn_in_flight.len(),
+            prev_next_bitmap_id: self.next_bitmap_id,
+            prev_pending_bitmap_uploads_len: self.pending_bitmap_uploads.len(),
+            prev_pending_bitmap_staging_len: self.pending_bitmap_staging.len(),
             added_glyph_keys: Vec::new(),
             added_paint_keys: Vec::new(),
             added_static_path_keys: Vec::new(),
+            added_bitmap_keys: Vec::new(),
         });
 
         Ok(outcome)
@@ -1273,6 +1331,7 @@ impl HbGpuAtlas {
     pub fn abort_frame(&mut self) -> Option<u64> {
         if let Some(snap) = self.frame_rollback.take() {
             self.persistent_cursor = snap.prev_persistent_cursor;
+            self.next_bitmap_id = snap.prev_next_bitmap_id;
             for key in snap.added_glyph_keys {
                 self.glyph_cache.remove(&key);
             }
@@ -1282,9 +1341,16 @@ impl HbGpuAtlas {
             for key in snap.added_static_path_keys {
                 self.static_path_cache.remove(&key);
             }
+            for key in snap.added_bitmap_keys {
+                self.bitmap_cache.remove(&key);
+            }
             self.pending_chunks.truncate(snap.prev_pending_chunks_len);
             self.pending_staging_bytes
                 .truncate(snap.prev_pending_staging_len);
+            self.pending_bitmap_uploads
+                .truncate(snap.prev_pending_bitmap_uploads_len);
+            self.pending_bitmap_staging
+                .truncate(snap.prev_pending_bitmap_staging_len);
             self.dyn_head = snap.prev_dyn_head;
             self.dyn_tail = snap.prev_dyn_tail;
             self.dyn_in_flight.truncate(snap.prev_dyn_in_flight_len);
@@ -1447,6 +1513,74 @@ impl HbGpuAtlas {
         self.paint_cache.insert(key.clone(), Some(blob));
         if let Some(rb) = self.frame_rollback.as_mut() {
             rb.added_paint_keys.push(key);
+        }
+        Ok(Some(blob))
+    }
+
+    pub fn get_or_extract_bitmap_glyph(
+        &mut self,
+        store: &HbFontStore,
+        face: FaceId,
+        glyph_id: u32,
+        ppem: f32,
+    ) -> Result<Option<BitmapBlob>, AtlasError> {
+        let _frame_id = self.ensure_frame_active()?;
+        let ppem_q = if ppem.is_finite() {
+            ppem.clamp(1.0, 4096.0).round() as u16
+        } else {
+            16
+        };
+        let key = (face, glyph_id, ppem_q);
+        if let Some(&cached) = self.bitmap_cache.get(&key) {
+            return Ok(cached);
+        }
+        let (bytes, face_index) = store
+            .face_bytes(face)
+            .ok_or(AtlasError::Font(FontError::UnknownFace(face)))?;
+        let Some(bmp) = thing_text::emoji::extract_bitmap_glyph(
+            bytes,
+            face_index,
+            glyph_id,
+            f32::from(ppem_q),
+        ) else {
+            self.bitmap_cache.insert(key, None);
+            if let Some(rb) = self.frame_rollback.as_mut() {
+                rb.added_bitmap_keys.push(key);
+            }
+            return Ok(None);
+        };
+
+        let byte_offset = u32::try_from(self.pending_bitmap_staging.len())
+            .map_err(|_| AtlasError::InvalidConfig("bitmap staging buffer overflow u32"))?;
+        let byte_len = u32::try_from(bmp.rgba.len())
+            .map_err(|_| AtlasError::InvalidConfig("bitmap byte length overflow u32"))?;
+        let bitmap_id = self.next_bitmap_id;
+        self.next_bitmap_id = self.next_bitmap_id.wrapping_add(1).max(1);
+        self.pending_bitmap_staging.extend_from_slice(&bmp.rgba);
+        self.pending_bitmap_uploads.push(GpuBitmapUpload {
+            bitmap_id,
+            width: bmp.width,
+            height: bmp.height,
+            byte_offset,
+            byte_len,
+        });
+
+        let blob = BitmapBlob {
+            bitmap_id,
+            width: bmp.width,
+            height: bmp.height,
+            bearing_x: bmp.bearing_x,
+            bearing_y: bmp.bearing_y,
+            inner_bearing_x: bmp.inner_bearing_x,
+            inner_bearing_y: bmp.inner_bearing_y,
+            ppem_x: bmp.ppem_x,
+            ppem_y: bmp.ppem_y,
+            upem: bmp.upem,
+            origin_bottom_left: bmp.origin_bottom_left,
+        };
+        self.bitmap_cache.insert(key, Some(blob));
+        if let Some(rb) = self.frame_rollback.as_mut() {
+            rb.added_bitmap_keys.push(key);
         }
         Ok(Some(blob))
     }
@@ -1635,10 +1769,20 @@ impl HbGpuAtlas {
         }
         self.drained_chunks.clear();
         self.drained_staging_bytes.clear();
+        self.drained_bitmap_uploads.clear();
+        self.drained_bitmap_staging.clear();
         std::mem::swap(&mut self.drained_chunks, &mut self.pending_chunks);
         std::mem::swap(
             &mut self.drained_staging_bytes,
             &mut self.pending_staging_bytes,
+        );
+        std::mem::swap(
+            &mut self.drained_bitmap_uploads,
+            &mut self.pending_bitmap_uploads,
+        );
+        std::mem::swap(
+            &mut self.drained_bitmap_staging,
+            &mut self.pending_bitmap_staging,
         );
 
         let full_reset = std::mem::take(&mut self.pending_full_reset);
@@ -1663,6 +1807,25 @@ impl HbGpuAtlas {
             chunks: &self.drained_chunks,
             staging_bytes: &self.drained_staging_bytes,
         }
+    }
+
+    pub fn take_pending_bitmaps(
+        &mut self,
+        dst_uploads: &mut Vec<GpuBitmapUpload>,
+        dst_staging: &mut Vec<u8>,
+    ) {
+        dst_uploads.clear();
+        dst_staging.clear();
+        std::mem::swap(dst_uploads, &mut self.pending_bitmap_uploads);
+        std::mem::swap(dst_staging, &mut self.pending_bitmap_staging);
+    }
+
+    pub fn drained_bitmap_uploads(&self) -> &[GpuBitmapUpload] {
+        &self.drained_bitmap_uploads
+    }
+
+    pub fn drained_bitmap_staging(&self) -> &[u8] {
+        &self.drained_bitmap_staging
     }
 
     pub fn texel_to_2d(&self, texel_offset: u32) -> Result<(u32, u32), AtlasError> {

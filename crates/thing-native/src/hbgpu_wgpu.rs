@@ -181,6 +181,7 @@ enum RenderBatchKind {
     HbGpuDraw,
     HbGpuPaint,
     Image { tex_id: u32 },
+    BitmapGlyph { bitmap_id: u32 },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -283,6 +284,7 @@ pub struct HbGpuWgpuRenderer {
     render_batches: Vec<RenderBatch>,
     pub image_cache: ImageCache,
     uploaded_images: HashMap<u32, wgpu::BindGroup>,
+    uploaded_bitmaps: HashMap<u32, wgpu::BindGroup>,
 }
 
 impl HbGpuWgpuRenderer {
@@ -501,6 +503,7 @@ impl HbGpuWgpuRenderer {
             render_batches: Vec::new(),
             image_cache: ImageCache::default(),
             uploaded_images: HashMap::new(),
+            uploaded_bitmaps: HashMap::new(),
         }
     }
 
@@ -707,6 +710,9 @@ impl HbGpuWgpuRenderer {
             Ok(CompiledFrame { frame, atlas_delta }) => {
                 self.last_compiled_frame_id = frame_id;
                 self.pending_submit_frame_id = Some(frame_id);
+                if atlas_delta.full_reset {
+                    self.uploaded_bitmaps.clear();
+                }
                 Self::upload_atlas_delta(queue, &self.atlas_buf, &atlas_delta);
                 compiled_frame = Some(frame);
             }
@@ -754,6 +760,9 @@ impl HbGpuWgpuRenderer {
                         Ok(CompiledFrame { frame, atlas_delta }) => {
                             self.last_compiled_frame_id = retry_frame_id;
                             self.pending_submit_frame_id = Some(retry_frame_id);
+                            if atlas_delta.full_reset {
+                                self.uploaded_bitmaps.clear();
+                            }
                             Self::upload_atlas_delta(queue, &self.atlas_buf, &atlas_delta);
                             compiled_frame = Some(frame);
                         }
@@ -818,6 +827,7 @@ impl HbGpuWgpuRenderer {
                         mapped_at_creation: false,
                     });
                     self.atlas = new_atlas;
+                    self.uploaded_bitmaps.clear();
                     // Rebuild main_bg immediately so it can never stay bound to the replaced
                     // atlas_buf if a subsequent growth step fails and returns early.
                     self.main_bg = Self::build_main_bg(
@@ -854,6 +864,9 @@ impl HbGpuWgpuRenderer {
                         Ok(CompiledFrame { frame, atlas_delta }) => {
                             self.last_compiled_frame_id = grow_frame_id;
                             self.pending_submit_frame_id = Some(grow_frame_id);
+                            if atlas_delta.full_reset {
+                                self.uploaded_bitmaps.clear();
+                            }
                             Self::upload_atlas_delta(queue, &self.atlas_buf, &atlas_delta);
                             compiled_frame = Some(frame);
                             break;
@@ -978,6 +991,27 @@ impl HbGpuWgpuRenderer {
             _pad: [0; 3],
         }));
 
+        for up in &frame.bitmap_uploads {
+            let start = up.byte_offset as usize;
+            let end = start.saturating_add(up.byte_len as usize);
+            if up.width > 0
+                && up.height > 0
+                && let Some(rgba) = frame.bitmap_staging.get(start..end)
+                && rgba.len() == (up.width as usize) * (up.height as usize) * 4
+            {
+                let bg = Self::upload_rgba_texture(
+                    device,
+                    queue,
+                    &self.image_bgl,
+                    &self.img_sampler,
+                    up.width,
+                    up.height,
+                    rgba,
+                );
+                self.uploaded_bitmaps.insert(up.bitmap_id, bg);
+            }
+        }
+
         for batch in &frame.batches {
             let scissor = match batch.scissor {
                 Some(r) => {
@@ -1075,6 +1109,17 @@ impl HbGpuWgpuRenderer {
                             }
                         }
                         self.push_placeholder(scissor, clip_id, inst, colors);
+                    }
+                }
+                GpuBatchKind::BitmapGlyph => {
+                    for &inst in slice {
+                        self.push_render_instance(
+                            scissor,
+                            RenderBatchKind::BitmapGlyph {
+                                bitmap_id: inst.data_offset,
+                            },
+                            pack_instance(inst, clip_id),
+                        );
                     }
                 }
             }
@@ -1178,6 +1223,15 @@ impl HbGpuWgpuRenderer {
                     let bg = self
                         .uploaded_images
                         .get(tex_id)
+                        .unwrap_or(&self.fallback_image_bg);
+                    pass.set_pipeline(&self.image_pipeline);
+                    pass.set_bind_group(1, bg, &[]);
+                    pass.draw(0..4, batch.range.clone());
+                }
+                RenderBatchKind::BitmapGlyph { bitmap_id } => {
+                    let bg = self
+                        .uploaded_bitmaps
+                        .get(bitmap_id)
                         .unwrap_or(&self.fallback_image_bg);
                     pass.set_pipeline(&self.image_pipeline);
                     pass.set_bind_group(1, bg, &[]);
@@ -1941,5 +1995,76 @@ mod tests {
             submission_index: None,
             timeout: Some(Duration::from_secs(2)),
         });
+    }
+
+    #[test]
+    fn bitmap_glyph_uploads_are_isolated_from_image_cache_eviction() {
+        let Some((device, queue)) = create_headless_device() else {
+            return;
+        };
+        let mut renderer = HbGpuWgpuRenderer::new(&device, &queue, wgpu::TextureFormat::Rgba8UnormSrgb);
+        let theme = Theme::std();
+        let colors = LoweringColors::from_theme(&theme);
+
+        // Pack a frame with a BitmapGlyph upload
+        let frame = GpuFrame {
+            atlas_layout: AtlasLayout::Linear,
+            atlas_epoch: 1,
+            batches: vec![thing_hbgpu::GpuBatch {
+                kind: GpuBatchKind::BitmapGlyph,
+                start: 0,
+                count: 1,
+                atlas_epoch: 1,
+                scissor: None,
+                clip_id: None,
+            }],
+            instances: vec![GpuInstance {
+                bounds: [0.0, 0.0, 16.0, 16.0],
+                radii: [0.0; 4],
+                transform: thing_core::render::Affine2D::IDENTITY,
+                color: [1.0; 4],
+                opacity: 1.0,
+                stroke_width: 0.0,
+                shadow_blur_px: 0.0,
+                atlas_offset: 0,
+                flags: 0,
+                data_offset: 42,
+                data_len: 0,
+                gradient: [0.0; 4],
+            }],
+            clips: Vec::new(),
+            stops: Vec::new(),
+            strings: String::new(),
+            images: Vec::new(),
+            embeds: Vec::new(),
+            bitmap_uploads: vec![thing_hbgpu::GpuBitmapUpload {
+                bitmap_id: 42,
+                width: 1,
+                height: 1,
+                byte_offset: 0,
+                byte_len: 4,
+            }],
+            bitmap_staging: vec![255, 128, 0, 255],
+        };
+        renderer.pack_frame(&device, &queue, &frame, &colors, 64, 64, 1.0, None);
+        assert!(renderer.uploaded_bitmaps.contains_key(&42));
+        assert_eq!(renderer.render_batches.len(), 1);
+        assert!(matches!(renderer.render_batches[0].kind, RenderBatchKind::BitmapGlyph { bitmap_id: 42 }));
+
+        // Even if image_cache evicts ID 42, uploaded_bitmaps must remain intact.
+        renderer.uploaded_images.insert(
+            42,
+            HbGpuWgpuRenderer::upload_rgba_texture(
+                &device,
+                &queue,
+                &renderer.image_bgl,
+                &renderer.img_sampler,
+                1,
+                1,
+                &[0, 0, 0, 255],
+            ),
+        );
+        let _ = renderer.image_cache.take_evicted();
+        assert!(renderer.uploaded_bitmaps.contains_key(&42));
     }
 }

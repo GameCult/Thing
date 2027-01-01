@@ -1,6 +1,6 @@
 use std::fmt;
 
-use thing_core::layout::{FontId, Rect};
+use thing_core::layout::{FontId, Rect, SYNTH_BOLD, SYNTH_ITALIC};
 use thing_core::render::{
     expand_stroke, validate, Affine2D, CornerRadii, DropShadow, FillPaint, GradientKind,
     GradientStop, IrIndex, IrSpan, PathOp, RenderIr, RenderIrError, RenderOp, StrokeCap,
@@ -123,6 +123,16 @@ pub enum GpuBatchKind {
     HbGpuPaint,
     Image,
     Embed,
+    BitmapGlyph,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GpuBitmapUpload {
+    pub bitmap_id: u32,
+    pub width: u32,
+    pub height: u32,
+    pub byte_offset: u32,
+    pub byte_len: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -220,6 +230,8 @@ pub struct GpuFrame {
     pub strings: String,
     pub images: Vec<GpuImage>,
     pub embeds: Vec<GpuEmbed>,
+    pub bitmap_uploads: Vec<GpuBitmapUpload>,
+    pub bitmap_staging: Vec<u8>,
 }
 
 impl GpuFrame {
@@ -315,6 +327,24 @@ struct ClipState {
     clip_id: Option<u32>,
 }
 
+#[derive(Clone, Copy, Debug)]
+enum TextGlyphItem {
+    Draw {
+        blob: BlobRef,
+        local_from_em: Affine2D,
+        faux_bold_em: f32,
+        flags: u32,
+    },
+    Paint {
+        blob: BlobRef,
+        local_from_em: Affine2D,
+    },
+    Bitmap {
+        bitmap_id: u32,
+        bounds: [f32; 4],
+    },
+}
+
 /// Lowers validated Y-down [`RenderIr`] frames into painter's-order [`GpuFrame`] batches and
 /// [`AtlasDelta`] uploads.
 ///
@@ -324,7 +354,7 @@ struct ClipState {
 #[derive(Default)]
 pub struct GpuFrameCompiler {
     path_cmds: Vec<PathCmd>,
-    text_blobs: Vec<(BlobRef, Affine2D)>,
+    text_items: Vec<TextGlyphItem>,
     clip_stack: Vec<ClipState>,
     transform_stack: Vec<Affine2D>,
     opacity_stack: Vec<f32>,
@@ -356,7 +386,8 @@ impl GpuFrameCompiler {
         let atlas_layout = atlas.config().layout;
 
         match self.compile_ops(ir, measure, enc, atlas, atlas_layout, atlas_epoch) {
-            Ok(frame) => {
+            Ok(mut frame) => {
+                atlas.take_pending_bitmaps(&mut frame.bitmap_uploads, &mut frame.bitmap_staging);
                 let atlas_delta = atlas.drain_delta();
                 Ok(CompiledFrame { frame, atlas_delta })
             }
@@ -395,6 +426,8 @@ impl GpuFrameCompiler {
             strings: String::new(),
             images: Vec::new(),
             embeds: Vec::new(),
+            bitmap_uploads: Vec::new(),
+            bitmap_staging: Vec::new(),
         };
 
         self.clip_stack.clear();
@@ -840,7 +873,7 @@ impl GpuFrameCompiler {
                         glyphs,
                         axes,
                         palette,
-                        synth: _,
+                        synth,
                     } = run;
                     let glyph_slice = ir.glyphs(glyphs).expect("validated glyphs");
                     if glyph_slice.is_empty() {
@@ -854,94 +887,266 @@ impl GpuFrameCompiler {
                     };
                     let merged = merge_axes(&reg_axes, ir.axes(axes).expect("validated axes"))?;
                     let store = measure.store_mut();
+                    let do_bold = (synth & SYNTH_BOLD) != 0;
+                    let do_italic = (synth & SYNTH_ITALIC) != 0;
 
-                    self.text_blobs.clear();
+                    self.text_items.clear();
                     for g in glyph_slice {
-                        let blob_opt = match palette {
-                            None => atlas.get_or_encode_glyph(store, enc, face, g.id, &merged)?,
-                            Some(p) => atlas.get_or_encode_paint_glyph(
+                        let palette_eff =
+                            palette.or_else(|| store.has_color_glyph(face, g.id).then_some(0));
+                        if let Some(p) = palette_eff
+                            && let Some(blob) = atlas.get_or_encode_paint_glyph(
                                 store, enc, face, g.id, &merged, p,
-                            )?,
-                        };
-                        if let Some(blob) = blob_opt {
+                            )?
+                        {
                             let s = size / f32::from(blob.extents.upem);
                             let local_from_em = Affine2D {
                                 a: s,
                                 b: 0.0,
-                                c: 0.0,
+                                c: if do_italic { 0.2125 * s } else { 0.0 },
                                 d: -s,
                                 tx: origin.0 + g.x,
                                 ty: origin.1 + g.y,
                             };
-                            self.text_blobs.push((blob, local_from_em));
+                            self.text_items
+                                .push(TextGlyphItem::Paint { blob, local_from_em });
+                            continue;
+                        }
+                        if let Some(bmp) =
+                            atlas.get_or_extract_bitmap_glyph(store, face, g.id, size)?
+                        {
+                            let upem_f = f32::from(bmp.upem.max(1));
+                            let ppem_x = if bmp.ppem_x > 0.0 {
+                                bmp.ppem_x
+                            } else {
+                                size.max(1.0)
+                            };
+                            let ppem_y = if bmp.ppem_y > 0.0 { bmp.ppem_y } else { ppem_x };
+                            let sx = size / ppem_x;
+                            let sy = size / ppem_y;
+                            let bw = (bmp.width as f32) * sx;
+                            let bh = (bmp.height as f32) * sy;
+                            let x0 = origin.0
+                                + g.x
+                                + (bmp.bearing_x / upem_f) * size
+                                + bmp.inner_bearing_x * sx;
+                            let y0 = if bmp.origin_bottom_left {
+                                origin.1
+                                    + g.y
+                                    - (bmp.bearing_y / upem_f) * size
+                                    - bmp.inner_bearing_y * sy
+                                    - bh
+                            } else {
+                                origin.1
+                                    + g.y
+                                    - (bmp.bearing_y / upem_f) * size
+                                    - bmp.inner_bearing_y * sy
+                            };
+                            self.text_items.push(TextGlyphItem::Bitmap {
+                                bitmap_id: bmp.bitmap_id,
+                                bounds: [x0, y0, x0 + bw, y0 + bh],
+                            });
+                            continue;
+                        }
+                        if let Some(blob) =
+                            atlas.get_or_encode_glyph(store, enc, face, g.id, &merged)?
+                        {
+                            let s = size / f32::from(blob.extents.upem);
+                            let local_from_em = Affine2D {
+                                a: s,
+                                b: 0.0,
+                                c: if do_italic { 0.2125 * s } else { 0.0 },
+                                d: -s,
+                                tx: origin.0 + g.x,
+                                ty: origin.1 + g.y,
+                            };
+                            let (faux_bold_em, flags) = if do_bold {
+                                (
+                                    0.035 * f32::from(blob.extents.upem),
+                                    GPU_INSTANCE_FLAG_FAUX_BOLD,
+                                )
+                            } else {
+                                (0.0, 0)
+                            };
+                            self.text_items.push(TextGlyphItem::Draw {
+                                blob,
+                                local_from_em,
+                                faux_bold_em,
+                                flags,
+                            });
                         }
                     }
-                    if self.text_blobs.is_empty() {
+                    if self.text_items.is_empty() {
                         continue;
                     }
 
-                    let kind = if palette.is_some() {
-                        GpuBatchKind::HbGpuPaint
-                    } else {
-                        GpuBatchKind::HbGpuDraw
-                    };
-
                     if let Some(s_idx) = shadow {
                         let s = *ir.shadow(s_idx).expect("validated shadow");
-                        let shadow_color = rgba_bytes_to_f32(s.color.r.get(), s.color.g.get(), s.color.b.get(), s.color.a.get());
+                        let shadow_color = rgba_bytes_to_f32(
+                            s.color.r.get(),
+                            s.color.g.get(),
+                            s.color.b.get(),
+                            s.color.a.get(),
+                        );
                         let offset_xform = Affine2D::translate(s.offset.0, s.offset.1);
-                        for &(blob, local_from_em) in &self.text_blobs {
-                            let inst = GpuInstance {
-                                bounds: extents_bounds(blob),
-                                radii: [0.0; 4],
-                                transform: local_from_em
-                                    .then(offset_xform)
-                                    .then(current_transform),
-                                color: shadow_color,
-                                opacity: current_opacity,
-                                stroke_width: 0.0,
-                                shadow_blur_px: s.blur_px,
-                                atlas_offset: blob.atlas_offset,
-                                flags: GPU_INSTANCE_FLAG_SHADOW,
-                                data_offset: 0,
-                                data_len: 0,
-                                gradient: [0.0; 4],
-                            };
-                            push_instance(
-                                &mut frame,
-                                kind,
-                                blob.epoch,
-                                current_clip.scissor,
-                                current_clip.clip_id,
-                                inst,
-                            );
+                        for &item in &self.text_items {
+                            match item {
+                                TextGlyphItem::Draw {
+                                    blob,
+                                    local_from_em,
+                                    faux_bold_em,
+                                    flags,
+                                } => {
+                                    let inst = GpuInstance {
+                                        bounds: extents_bounds(blob),
+                                        radii: [0.0; 4],
+                                        transform: local_from_em
+                                            .then(offset_xform)
+                                            .then(current_transform),
+                                        color: shadow_color,
+                                        opacity: current_opacity,
+                                        stroke_width: faux_bold_em,
+                                        shadow_blur_px: s.blur_px,
+                                        atlas_offset: blob.atlas_offset,
+                                        flags: GPU_INSTANCE_FLAG_SHADOW | flags,
+                                        data_offset: 0,
+                                        data_len: 0,
+                                        gradient: [0.0; 4],
+                                    };
+                                    push_instance(
+                                        &mut frame,
+                                        GpuBatchKind::HbGpuDraw,
+                                        blob.epoch,
+                                        current_clip.scissor,
+                                        current_clip.clip_id,
+                                        inst,
+                                    );
+                                }
+                                TextGlyphItem::Paint {
+                                    blob,
+                                    local_from_em,
+                                } => {
+                                    let inst = GpuInstance {
+                                        bounds: extents_bounds(blob),
+                                        radii: [0.0; 4],
+                                        transform: local_from_em
+                                            .then(offset_xform)
+                                            .then(current_transform),
+                                        color: shadow_color,
+                                        opacity: current_opacity,
+                                        stroke_width: 0.0,
+                                        shadow_blur_px: s.blur_px,
+                                        atlas_offset: blob.atlas_offset,
+                                        flags: GPU_INSTANCE_FLAG_SHADOW,
+                                        data_offset: 0,
+                                        data_len: 0,
+                                        gradient: [0.0; 4],
+                                    };
+                                    push_instance(
+                                        &mut frame,
+                                        GpuBatchKind::HbGpuPaint,
+                                        blob.epoch,
+                                        current_clip.scissor,
+                                        current_clip.clip_id,
+                                        inst,
+                                    );
+                                }
+                                TextGlyphItem::Bitmap { .. } => {
+                                    // Skip drop shadow on bitmap emoji glyphs (no untinted duplicate).
+                                }
+                            }
                         }
                     }
 
-                    let text_color = rgba_bytes_to_f32(color.r.get(), color.g.get(), color.b.get(), color.a.get());
-                    for &(blob, local_from_em) in &self.text_blobs {
-                        let inst = GpuInstance {
-                            bounds: extents_bounds(blob),
-                            radii: [0.0; 4],
-                            transform: local_from_em.then(current_transform),
-                            color: text_color,
-                            opacity: current_opacity,
-                            stroke_width: 0.0,
-                            shadow_blur_px: 0.0,
-                            atlas_offset: blob.atlas_offset,
-                            flags: 0,
-                            data_offset: 0,
-                            data_len: 0,
-                            gradient: [0.0; 4],
-                        };
-                        push_instance(
-                            &mut frame,
-                            kind,
-                            blob.epoch,
-                            current_clip.scissor,
-                            current_clip.clip_id,
-                            inst,
-                        );
+                    let text_color = rgba_bytes_to_f32(
+                        color.r.get(),
+                        color.g.get(),
+                        color.b.get(),
+                        color.a.get(),
+                    );
+                    for &item in &self.text_items {
+                        match item {
+                            TextGlyphItem::Draw {
+                                blob,
+                                local_from_em,
+                                faux_bold_em,
+                                flags,
+                            } => {
+                                let inst = GpuInstance {
+                                    bounds: extents_bounds(blob),
+                                    radii: [0.0; 4],
+                                    transform: local_from_em.then(current_transform),
+                                    color: text_color,
+                                    opacity: current_opacity,
+                                    stroke_width: faux_bold_em,
+                                    shadow_blur_px: 0.0,
+                                    atlas_offset: blob.atlas_offset,
+                                    flags,
+                                    data_offset: 0,
+                                    data_len: 0,
+                                    gradient: [0.0; 4],
+                                };
+                                push_instance(
+                                    &mut frame,
+                                    GpuBatchKind::HbGpuDraw,
+                                    blob.epoch,
+                                    current_clip.scissor,
+                                    current_clip.clip_id,
+                                    inst,
+                                );
+                            }
+                            TextGlyphItem::Paint {
+                                blob,
+                                local_from_em,
+                            } => {
+                                let inst = GpuInstance {
+                                    bounds: extents_bounds(blob),
+                                    radii: [0.0; 4],
+                                    transform: local_from_em.then(current_transform),
+                                    color: text_color,
+                                    opacity: current_opacity,
+                                    stroke_width: 0.0,
+                                    shadow_blur_px: 0.0,
+                                    atlas_offset: blob.atlas_offset,
+                                    flags: 0,
+                                    data_offset: 0,
+                                    data_len: 0,
+                                    gradient: [0.0; 4],
+                                };
+                                push_instance(
+                                    &mut frame,
+                                    GpuBatchKind::HbGpuPaint,
+                                    blob.epoch,
+                                    current_clip.scissor,
+                                    current_clip.clip_id,
+                                    inst,
+                                );
+                            }
+                            TextGlyphItem::Bitmap { bitmap_id, bounds } => {
+                                let inst = GpuInstance {
+                                    bounds,
+                                    radii: [0.0; 4],
+                                    transform: current_transform,
+                                    color: [1.0; 4],
+                                    opacity: current_opacity,
+                                    stroke_width: 0.0,
+                                    shadow_blur_px: 0.0,
+                                    atlas_offset: 0,
+                                    flags: 0,
+                                    data_offset: bitmap_id,
+                                    data_len: 0,
+                                    gradient: [0.0; 4],
+                                };
+                                push_instance(
+                                    &mut frame,
+                                    GpuBatchKind::BitmapGlyph,
+                                    atlas_epoch,
+                                    current_clip.scissor,
+                                    current_clip.clip_id,
+                                    inst,
+                                );
+                            }
+                        }
                     }
                 }
                 RenderOp::Image { rect, uri, alt } => {
