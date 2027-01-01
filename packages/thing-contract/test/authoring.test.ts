@@ -1656,3 +1656,223 @@ test("H3d cross-language parity: TS surface with ValueTransform, Button.arg, Sty
     "98a964656d6f2e64617368aa6833645f70617269747901aa483364205061726974799200989da26e30920091c3920091cb3ff0000000000000c0c0920090920090c0c0c0c0c0c0dc001a92009092019092009092920091920091cb4020000000000000920091920091cb402000000000000094920091920091cb4028000000000000920091920091cb4028000000000000920091920091cb4028000000000000920091920091cb402800000000000094920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb000000000000000092920091920194920093a964656d6f2e64617368af64656d6f2e6d6574726963732e7631ac6d6574726963733a6d61696e9191920091a6437075506374c0920095cb0000000000000000cb4059000000000000cb405e000000000000cb4076800000000000c3920390929203909203909292039092039092009094c0c0c0c0920090920490920090920090920190cb0000000000000000cb3ff00000000000009203909090920090920390920390010194c0c094920091cb0000000000000000920091cb0000000000000000920091cb0000000000000000920091cb0000000000000000c09200909692019a9da26e31920091c3920091cb3ff0000000000000c0c0920090920090c0c0c0c0c0c0920194920093a964656d6f2e64617368af64656d6f2e6d6574726963732e7631ac6d6574726963733a6d61696e9191920091a44e616d65c0c0a4626f6479c2c0c29090c0c392019a9da26e32920091c3920091cb3ff0000000000000c0c0920090920090c0c0c0c0c0c0920194920093a964656d6f2e64617368af64656d6f2e6d6574726963732e7631ac6d6574726963733a6d61696e9191920091a643707550637492009301c2a125c0a4626f6479c3c0c29090c0c092019a9da26e33920194920093a964656d6f2e64617368af64656d6f2e6d6574726963732e7631ac6d6574726963733a6d61696e9191920091aa416c657274436f756e74c0920292920090cb0000000000000000920091cb3ff0000000000000c0c0920090920090c0c0c0c0c0c0920194920093a964656d6f2e64617368af64656d6f2e6d6574726963732e7631ac6d6574726963733a6d61696e9191920091aa416c657274436f756e7492009300c2c0c0a4626f6479c3c0c29090c0c0920adc00129da26e34920091c3920091cb3ff0000000000000c0c0920090920090c0c0c0c0c0c094920093a964656d6f2e64617368af64656d6f2e6d6574726963732e7631ac6d6574726963733a6d61696e9191920091a753616d706c6573c0c0920290c0c0c0c0920191920091cb4059000000000000920091920091cb4044000000000000c0c0920091920294920093a964656d6f2e64617368af64656d6f2e6d6574726963732e7631ac6d6574726963733a6d61696e9191920091a6437075506374c09201929438ccbdccf8ccff9292cb405400000000000094ccfbccbf24ccff92cb4057c0000000000094ccfb71cc85ccff920192920095cb0000000000000000cb0000000000000000cb0000000000000000cb3ff0000000000000c09292cb000000000000000092019438ccbdccf8cc8c92cb3ff000000000000092019438ccbdccf80a920091cb400000000000000094920091cb0000000000000000920091cb0000000000000000920091cb401400000000000092019438ccbdccf8cc919201947dccd3ccfc1cc3919594920093a964656d6f2e64617368af64656d6f2e6d6574726963732e7631ac6d6574726963733a6d61696e9191920091a753616d706c6573c0c0920090920091920194ccfbccbf24ccffc0920091cb3ff80000000000009203979da26e35920091c3920091cb3ff0000000000000c0c0920090920090c0c0c0c0920194920093a964656d6f2e64617368af64656d6f2e6d6574726963732e7631ac6d6574726963733a6d61696e9191920091a44d6f6465c0920392a46c697665c2a470696c6c9192019a9da26e36920091c3920091cb3ff0000000000000c0c0920090920090c0c0c0c0c0c0920091a44c697665a4626f6479c3c0c29090c0c0920091a87365745f6d6f6465920091c3c0c0920091a46c6976659203979da26e37920194920093a964656d6f2e64617368af64656d6f2e6d6574726963732e7631ac6d6574726963733a6d61696e9191920091a6437075506374c0920292920390cb4058c00000000000920091cb3ff0000000000000c0c0920090920090c0c0c0c0920194920093a964656d6f2e64617368af64656d6f2e6d6574726963732e7631ac6d6574726963733a6d61696e9191920091a44d6f6465c0920392a46c697665c3a470696c6c9192019a9da26e38920091c3920091cb3ff0000000000000c0c0920090920090c0c0c0c0c0c0920091a54d75746564a4626f6479c3c0c29090c0c0920091a87365745f6d6f6465920091c3c0c0920091a56d75746564c0c0c09194a87365745f6d6f6465b867616d6563756c742e7468696e67332e656d7074792e763190c0909193a470696c6c999200919201940f172accffc094cb4018000000000000cb4018000000000000cb4018000000000000cb4018000000000000c0c0c0c0c092019097999200919201941f3b5cccffc0c0c0c0c0c0c0c0c0c0c0c0c099c09292009192019438ccbdccf8ccffcb3ff0000000000000c0c0c0c0c0c0c0";
   assert.equal(actualHex, expectedCSharpHex);
 });
+
+function rawHttpUpgradeResponse(port: number, rawRequest: string): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    const s = net.connect(port, "127.0.0.1");
+    s.on("connect", () => {
+      s.write(rawRequest);
+    });
+    s.once("data", (d) => {
+      s.destroy();
+      resolve(d.toString("utf8"));
+    });
+    s.on("error", reject);
+  });
+}
+
+test("serveWidget H5b: RFC 6455 upgrade headers, runtime FieldType validation, and write backpressure cap", async () => {
+  interface StrictState {
+    readonly Ratio: number;
+    readonly Count: number;
+    readonly Enabled: boolean;
+    readonly Label: string;
+    readonly Blob: Uint8Array;
+    readonly Meta: { readonly ok: boolean };
+    readonly Items: readonly number[];
+  }
+
+  const strictRef = ui.state<StrictState>("demo.strict.v1", "strict:1", {
+    provider: "demo.h5b",
+    fields: {
+      Ratio: "f64",
+      Count: "i64",
+      Enabled: "bool",
+      Label: "string",
+      Blob: "bytes",
+      Meta: "object",
+      Items: { list: "f64" },
+    },
+  });
+
+  const surface = ui.surface({
+    providerId: "demo.h5b",
+    label: "h5b",
+    version: 1,
+    title: "H5b",
+    root: ui.col([ui.text(bind(strictRef, "Label"))]),
+  });
+
+  const validInitial: StrictState = {
+    Ratio: 0.5,
+    Count: 7,
+    Enabled: true,
+    Label: "ok",
+    Blob: Uint8Array.of(1, 2, 3),
+    Meta: { ok: true },
+    Items: [1.0, 2.5],
+  };
+
+  // Runtime FieldType rejection on initial state
+  await assert.rejects(
+    () =>
+      serveWidget({
+        providerId: "demo.h5b",
+        bind: { host: "127.0.0.1", port: 0 },
+        surface,
+        states: [{ ref: strictRef, initial: { ...validInitial, Ratio: "bad" as never } }],
+      }),
+    (err: unknown) => err instanceof TypeError && /demo\.strict\.v1\.Ratio/.test(err.message),
+  );
+  await assert.rejects(
+    () =>
+      serveWidget({
+        providerId: "demo.h5b",
+        bind: { host: "127.0.0.1", port: 0 },
+        surface,
+        states: [{ ref: strictRef, initial: { ...validInitial, Ratio: Number.NaN } }],
+      }),
+    (err: unknown) => err instanceof TypeError && /demo\.strict\.v1\.Ratio/.test(err.message),
+  );
+  await assert.rejects(
+    () =>
+      serveWidget({
+        providerId: "demo.h5b",
+        bind: { host: "127.0.0.1", port: 0 },
+        surface,
+        states: [{ ref: strictRef, initial: { ...validInitial, Count: 1.5 } }],
+      }),
+    (err: unknown) => err instanceof TypeError && /demo\.strict\.v1\.Count/.test(err.message),
+  );
+  await assert.rejects(
+    () =>
+      serveWidget({
+        providerId: "demo.h5b",
+        bind: { host: "127.0.0.1", port: 0 },
+        surface,
+        states: [{ ref: strictRef, initial: { ...validInitial, Items: [1.0, "oops" as never] } }],
+      }),
+    (err: unknown) => err instanceof TypeError && /demo\.strict\.v1\.Items\[1\]/.test(err.message),
+  );
+
+  const server = await serveWidget({
+    providerId: "demo.h5b",
+    bind: { host: "127.0.0.1", port: 0 },
+    surface,
+    states: [{ ref: strictRef, initial: validInitial }],
+  });
+
+  try {
+    // 1. Runtime FieldType rejection on emit() (including bigint accepted for i64, non-object/non-bytes/non-bool rejected)
+    assert.equal(server.emit(strictRef, { ...validInitial, Count: 42n as unknown as number }), true);
+    assert.throws(
+      () => server.emit(strictRef, { ...validInitial, Enabled: "yes" as never }),
+      (err: unknown) => err instanceof TypeError && /demo\.strict\.v1\.Enabled/.test(err.message),
+    );
+    assert.throws(
+      () => server.emit(strictRef, { ...validInitial, Blob: [1, 2] as never }),
+      (err: unknown) => err instanceof TypeError && /demo\.strict\.v1\.Blob/.test(err.message),
+    );
+    assert.throws(
+      () => server.emit(strictRef, { ...validInitial, Meta: ["not-obj"] as never }),
+      (err: unknown) => err instanceof TypeError && /demo\.strict\.v1\.Meta/.test(err.message),
+    );
+
+    // 2. RFC 6455 upgrade headers: missing/wrong Sec-WebSocket-Version -> 426 + Sec-WebSocket-Version: 13
+    const key = crypto.randomBytes(16).toString("base64");
+    const missingVer = await rawHttpUpgradeResponse(
+      server.port,
+      `GET / HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\n\r\n`,
+    );
+    assert.match(missingVer, /^HTTP\/1\.1 426 Upgrade Required/);
+    assert.match(missingVer, /Sec-WebSocket-Version: 13/i);
+
+    const wrongVer = await rawHttpUpgradeResponse(
+      server.port,
+      `GET / HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 8\r\n\r\n`,
+    );
+    assert.match(wrongVer, /^HTTP\/1\.1 426 Upgrade Required/);
+    assert.match(wrongVer, /Sec-WebSocket-Version: 13/i);
+
+    // Missing Connection: Upgrade -> 400 Bad Request; keep-alive, Upgrade -> 101
+    const missingConn = await rawHttpUpgradeResponse(
+      server.port,
+      `GET / HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\nUpgrade: websocket\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n\r\n`,
+    );
+    assert.match(missingConn, /^HTTP\/1\.1 400 Bad Request/);
+
+    const multiConn = await rawHttpUpgradeResponse(
+      server.port,
+      `GET / HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\nUpgrade: websocket\r\nConnection: keep-alive, Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n\r\n`,
+    );
+    assert.match(multiConn, /^HTTP\/1\.1 101 Switching Protocols/);
+
+    // Duplicate Origin & userinfo Origin -> 403 Forbidden
+    const dupOrigin = await rawHttpUpgradeResponse(
+      server.port,
+      `GET / HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\nOrigin: http://localhost:3000\r\nOrigin: http://localhost:3000\r\n\r\n`,
+    );
+    assert.match(dupOrigin, /^HTTP\/1\.1 403 Forbidden/);
+
+    const userInfoOrigin = await rawHttpUpgradeResponse(
+      server.port,
+      `GET / HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\nOrigin: http://user@localhost:3000\r\n\r\n`,
+    );
+    assert.match(userInfoOrigin, /^HTTP\/1\.1 403 Forbidden/);
+
+    // 3. Backpressure guard: <= 4 MiB frame succeeds; > MAX_WRITE_BUFFER_BYTES (4 MiB)
+    //    cleans up and destroys the client socket without leaking the client slot.
+    const bpServer = await serveWidget({
+      providerId: "demo.h5b",
+      bind: { host: "127.0.0.1", port: 0 },
+      maxClients: 1,
+      surface,
+      states: [{ ref: strictRef, initial: validInitial }],
+    });
+    try {
+      const ws = new WebSocket(bpServer.url);
+      const nextBp = createFrameQueue(ws);
+      await new Promise<void>((resolve, reject) => {
+        ws.addEventListener("open", () => resolve(), { once: true });
+        ws.addEventListener("error", reject, { once: true });
+      });
+      for (let i = 0; i < 3; i++) await nextBp();
+
+      // 3 MiB frame (< 4 MiB) is delivered cleanly
+      bpServer.emit(strictRef, { ...validInitial, Blob: new Uint8Array(3 * 1024 * 1024) });
+      const okFrame = await nextBp();
+      assert.equal(okFrame.kind, "AdmitState");
+
+      // While client is connected (maxClients: 1), another client gets 503
+      const capped = await rawHttpUpgradeResponse(
+        bpServer.port,
+        `GET / HTTP/1.1\r\nHost: 127.0.0.1:${bpServer.port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n\r\n`,
+      );
+      assert.match(capped, /^HTTP\/1\.1 503 Service Unavailable/);
+
+      // > 4 MiB frame trips MAX_WRITE_BUFFER_BYTES -> destroys socket & frees client slot
+      const closed = new Promise<void>((resolve) => {
+        ws.addEventListener("close", () => resolve(), { once: true });
+        ws.addEventListener("error", () => resolve(), { once: true });
+      });
+      bpServer.emit(strictRef, { ...validInitial, Blob: new Uint8Array(4 * 1024 * 1024 + 1024) });
+      await Promise.race([
+        closed,
+        new Promise<never>((_, rej) =>
+          setTimeout(() => rej(new Error("Timed out waiting for backpressure close")), 3000),
+        ),
+      ]);
+
+      // Slot is freed immediately after cleanup
+      const recovered = await rawHttpUpgradeResponse(
+        bpServer.port,
+        `GET / HTTP/1.1\r\nHost: 127.0.0.1:${bpServer.port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n\r\n`,
+      );
+      assert.match(recovered, /^HTTP\/1\.1 101 Switching Protocols/);
+    } finally {
+      await bpServer.close();
+    }
+  } finally {
+    await server.close();
+  }
+});

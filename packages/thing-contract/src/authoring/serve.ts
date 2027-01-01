@@ -33,6 +33,7 @@ import { encodeStateValues, encodeWsFrame, decodeWsFrame, MAX_WS_FRAME_BYTES } f
 import { fieldTypeToCatalogMember, type FieldType, type TypedStateRef } from "./state";
 
 const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+const MAX_WRITE_BUFFER_BYTES = 4 * 1024 * 1024;
 
 export interface ServeWidgetBind {
   readonly host: string;
@@ -89,10 +90,57 @@ function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
   return true;
 }
 
+function validateFieldValue(fieldPath: string, value: unknown, fieldType: FieldType): void {
+  if (typeof fieldType === "string") {
+    switch (fieldType) {
+      case "f64":
+        if (typeof value !== "number" || !Number.isFinite(value)) {
+          throw new TypeError(`Field '${fieldPath}' expected a finite f64 number.`);
+        }
+        return;
+      case "i64":
+        if (!((typeof value === "number" && Number.isSafeInteger(value)) || typeof value === "bigint")) {
+          throw new TypeError(`Field '${fieldPath}' expected a safe integer or bigint for i64.`);
+        }
+        return;
+      case "bool":
+        if (typeof value !== "boolean") {
+          throw new TypeError(`Field '${fieldPath}' expected a boolean.`);
+        }
+        return;
+      case "string":
+        if (typeof value !== "string") {
+          throw new TypeError(`Field '${fieldPath}' expected a string.`);
+        }
+        return;
+      case "bytes":
+        if (!(value instanceof Uint8Array)) {
+          throw new TypeError(`Field '${fieldPath}' expected a Uint8Array for bytes.`);
+        }
+        return;
+      case "object":
+        if (value === null || typeof value !== "object" || Array.isArray(value)) {
+          throw new TypeError(`Field '${fieldPath}' expected a non-null plain object.`);
+        }
+        return;
+    }
+  }
+  if (fieldType && typeof fieldType === "object" && "list" in fieldType) {
+    if (!Array.isArray(value)) {
+      throw new TypeError(`Field '${fieldPath}' expected an array.`);
+    }
+    for (let i = 0; i < value.length; i++) {
+      validateFieldValue(`${fieldPath}[${i}]`, value[i], fieldType.list);
+    }
+    return;
+  }
+  throw new TypeError(`Field '${fieldPath}' has invalid FieldType descriptor.`);
+}
+
 function validateAndEncodeRecord(
   schema: string,
   value: object,
-  slotEntries: readonly (readonly [number, string])[],
+  slotEntries: readonly (readonly [number, string, FieldType?])[],
   slotCount: number,
 ): Uint8Array {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
@@ -106,9 +154,12 @@ function validateAndEncodeRecord(
       throw new Error(`Unknown field '${key}' for state schema '${schema}'.`);
     }
   }
-  for (const [, name] of slotEntries) {
+  for (const [, name, fieldType] of slotEntries) {
     if (!Object.prototype.hasOwnProperty.call(record, name)) {
       throw new Error(`Missing required field '${name}' for state schema '${schema}'.`);
+    }
+    if (fieldType !== undefined) {
+      validateFieldValue(`${schema}.${name}`, record[name], fieldType);
     }
   }
 
@@ -148,7 +199,9 @@ function buildStateSchema<S extends object>(
     if (entries.length === 0) {
       throw new Error(`State schema '${ref.schema}' has empty 'fields' map.`);
     }
-    const slotEntries: readonly (readonly [number, string])[] = entries.map(([name], slot) => [slot, name] as const);
+    const slotEntries: readonly (readonly [number, string, FieldType])[] = entries.map(
+      ([name, ft], slot) => [slot, name, ft] as const,
+    );
     const members: readonly CultCacheSchemaCatalogMember[] = entries.map(([name, ft], slot) =>
       fieldTypeToCatalogMember(slot, name, ft),
     );
@@ -217,9 +270,19 @@ function buildServerWsFrame(opcode: number, payload: Uint8Array): Buffer {
   return Buffer.concat([header, Buffer.from(payload.buffer, payload.byteOffset, payload.byteLength)]);
 }
 
-function sendBinaryWs(socket: Duplex, bytes: Uint8Array): void {
-  if (socket.destroyed || !socket.writable) return;
-  socket.write(buildServerWsFrame(0x02, bytes));
+function sendBinaryWs(socket: Duplex, bytes: Uint8Array, clients?: Set<Duplex>): boolean {
+  if (socket.destroyed || !socket.writable) {
+    clients?.delete(socket);
+    return false;
+  }
+  const frame = buildServerWsFrame(0x02, bytes);
+  if (socket.writableLength + frame.length > MAX_WRITE_BUFFER_BYTES) {
+    clients?.delete(socket);
+    socket.destroy();
+    return false;
+  }
+  socket.write(frame);
+  return true;
 }
 
 function isLoopbackHost(host: string): boolean {
@@ -233,10 +296,7 @@ function isLoopbackHost(host: string): boolean {
 
 function isAllowedOrigin(origin: string | undefined, allowedOrigins?: readonly string[]): boolean {
   if (origin === undefined) return true;
-  if (allowedOrigins !== undefined) {
-    return allowedOrigins.includes(origin);
-  }
-  if (origin.length === 0 || origin === "null") return false;
+  if (origin.length === 0 || origin === "null" || origin.includes("@")) return false;
   let parsed: URL;
   try {
     parsed = new URL(origin);
@@ -244,6 +304,10 @@ function isAllowedOrigin(origin: string | undefined, allowedOrigins?: readonly s
     return false;
   }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+  if (parsed.username !== "" || parsed.password !== "") return false;
+  if (allowedOrigins !== undefined) {
+    return allowedOrigins.includes(origin);
+  }
   return isLoopbackHost(parsed.hostname);
 }
 
@@ -372,7 +436,7 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
       storedAt: new Date().toISOString(),
       payload: resultBytes,
     });
-    sendBinaryWs(socket, frame);
+    sendBinaryWs(socket, frame, clients);
   };
 
   const attachClient = (socket: Duplex, head: Buffer): void => {
@@ -397,54 +461,81 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
       const now = new Date().toISOString();
 
       if (encodedManifest) {
-        sendBinaryWs(
-          socket,
-          encodeWsFrame({
-            kind: "SchemaCatalog",
-            schemaName: WIDGET_MANIFEST_SCHEMA_NAME,
-            members: widgetManifestCodec.members,
-          }),
-        );
+        if (
+          !sendBinaryWs(
+            socket,
+            encodeWsFrame({
+              kind: "SchemaCatalog",
+              schemaName: WIDGET_MANIFEST_SCHEMA_NAME,
+              members: widgetManifestCodec.members,
+            }),
+            clients,
+          )
+        ) {
+          cleanupClient();
+          return;
+        }
       }
       for (const [schemaName, members] of stateSchemas) {
-        sendBinaryWs(socket, encodeWsFrame({ kind: "SchemaCatalog", schemaName, members }));
+        if (!sendBinaryWs(socket, encodeWsFrame({ kind: "SchemaCatalog", schemaName, members }), clients)) {
+          cleanupClient();
+          return;
+        }
       }
       for (const c of encodedContracts) {
-        sendBinaryWs(
-          socket,
-          encodeWsFrame({
-            kind: "AdmitContract",
-            providerId: options.providerId,
-            schemaName: c.schemaName,
-            recordKey: c.recordKey,
-            storedAt: now,
-            payload: c.payload,
-          }),
-        );
+        if (
+          !sendBinaryWs(
+            socket,
+            encodeWsFrame({
+              kind: "AdmitContract",
+              providerId: options.providerId,
+              schemaName: c.schemaName,
+              recordKey: c.recordKey,
+              storedAt: now,
+              payload: c.payload,
+            }),
+            clients,
+          )
+        ) {
+          cleanupClient();
+          return;
+        }
       }
       if (encodedManifest) {
-        sendBinaryWs(
-          socket,
-          encodeWsFrame({
-            kind: "AdmitState",
-            providerId: options.providerId,
-            schemaName: WIDGET_MANIFEST_SCHEMA_NAME,
-            recordKey: "thing:widgets",
-            payload: encodedManifest,
-          }),
-        );
+        if (
+          !sendBinaryWs(
+            socket,
+            encodeWsFrame({
+              kind: "AdmitState",
+              providerId: options.providerId,
+              schemaName: WIDGET_MANIFEST_SCHEMA_NAME,
+              recordKey: "thing:widgets",
+              payload: encodedManifest,
+            }),
+            clients,
+          )
+        ) {
+          cleanupClient();
+          return;
+        }
       }
       for (const reg of states.values()) {
-        sendBinaryWs(
-          socket,
-          encodeWsFrame({
-            kind: "AdmitState",
-            providerId: options.providerId,
-            schemaName: reg.schema,
-            recordKey: reg.key,
-            payload: reg.payload,
-          }),
-        );
+        if (
+          !sendBinaryWs(
+            socket,
+            encodeWsFrame({
+              kind: "AdmitState",
+              providerId: options.providerId,
+              schemaName: reg.schema,
+              recordKey: reg.key,
+              payload: reg.payload,
+            }),
+            clients,
+          )
+        ) {
+          cleanupClient();
+          return;
+        }
       }
     } catch (err) {
       cleanupClient();
@@ -668,7 +759,12 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
     if (pendingLen > 0) handleChunk(Buffer.alloc(0));
   };
 
-  const server = http.createServer((_req, res) => {
+  const server = http.createServer((req, res) => {
+    if (req.headers.upgrade?.toLowerCase() === "websocket") {
+      res.writeHead(400, { "Content-Type": "text/plain", Connection: "close" });
+      res.end("Missing Connection: Upgrade header");
+      return;
+    }
     res.writeHead(426, { "Content-Type": "text/plain" });
     res.end("WebSocket upgrade required");
   });
@@ -690,12 +786,32 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
     }
     const upgradeHeader = req.headers.upgrade?.toLowerCase();
     const wsKey = req.headers["sec-websocket-key"];
-    if (upgradeHeader !== "websocket" || typeof wsKey !== "string" || pathname !== wsPath) {
-      socket.write("HTTP/1.1 400 Bad Request\r\n\r\n");
+    const connTokens = (typeof req.headers.connection === "string" ? req.headers.connection : "")
+      .split(",")
+      .map((t) => t.trim().toLowerCase());
+    if (
+      upgradeHeader !== "websocket" ||
+      !connTokens.includes("upgrade") ||
+      typeof wsKey !== "string" ||
+      wsKey.trim().length === 0 ||
+      pathname !== wsPath
+    ) {
+      socket.write("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
       socket.destroy();
       return;
     }
-    if (!isAllowedOrigin(req.headers.origin, options.allowedOrigins)) {
+    if (req.headers["sec-websocket-version"] !== "13") {
+      socket.write(
+        "HTTP/1.1 426 Upgrade Required\r\nSec-WebSocket-Version: 13\r\nConnection: close\r\n\r\n",
+      );
+      socket.destroy();
+      return;
+    }
+    let originCount = 0;
+    for (let i = 0; i < req.rawHeaders.length; i += 2) {
+      if (req.rawHeaders[i].toLowerCase() === "origin") originCount++;
+    }
+    if (originCount > 1 || !isAllowedOrigin(req.headers.origin, options.allowedOrigins)) {
       socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
       socket.destroy();
       return;
@@ -743,7 +859,7 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
           schemaName: reg.schema,
           members: reg.members,
         });
-        for (const client of clients) sendBinaryWs(client, catBytes);
+        for (const client of clients) sendBinaryWs(client, catBytes, clients);
       }
     } else {
       nextBytes = existing.encode(value);
@@ -760,7 +876,7 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
       recordKey: ref.key,
       payload: nextBytes,
     });
-    for (const client of clients) sendBinaryWs(client, frameBytes);
+    for (const client of clients) sendBinaryWs(client, frameBytes, clients);
     return true;
   };
 
@@ -772,7 +888,7 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
       schemaName: schema,
       recordKey,
     });
-    for (const client of clients) sendBinaryWs(client, frameBytes);
+    for (const client of clients) sendBinaryWs(client, frameBytes, clients);
   };
 
   let pollTimer: NodeJS.Timeout | null = null;
