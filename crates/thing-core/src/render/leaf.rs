@@ -387,8 +387,15 @@ impl<'a> Painter<'a, '_> {
                             (raw_x0, raw_x1)
                         };
                         let w = x1 - x0;
-                        if w > 0.0 && r.h > 0.0 && x0.is_finite() && w.is_finite() {
-                            rects_to_emit.push(Rect { x: x0, y: at.y + r.y, w, h: r.h });
+                        let y = at.y + r.y;
+                        if w > 0.0
+                            && r.h > 0.0
+                            && x0.is_finite()
+                            && w.is_finite()
+                            && y.is_finite()
+                            && r.h.is_finite()
+                        {
+                            rects_to_emit.push(Rect { x: x0, y, w, h: r.h });
                         }
                     }
                 }

@@ -173,13 +173,22 @@ pub(crate) fn word_bounds_at(text: &str, byte: usize) -> (usize, usize) {
     if clusters.is_empty() {
         return (0, 0);
     }
+    let last = clusters.len() - 1;
     let target_idx = if b >= text.len() {
-        clusters.len() - 1
+        if clusters[last].2 == SelectRunClass::Newline {
+            if last > 0 && clusters[last - 1].2 != SelectRunClass::Newline {
+                last - 1
+            } else {
+                return (text.len(), text.len());
+            }
+        } else {
+            last
+        }
     } else {
         let idx = clusters
             .iter()
             .position(|&(s, e, _)| b >= s && b < e)
-            .unwrap_or(clusters.len() - 1);
+            .unwrap_or(last);
         if clusters[idx].2 == SelectRunClass::Newline {
             if idx > 0 && clusters[idx - 1].2 != SelectRunClass::Newline {
                 idx - 1
@@ -1571,6 +1580,10 @@ mod tests {
         assert_eq!(word_bounds_at(s, nl), (cafe_start, nl));
         // Clicking at text.len() selects the preceding run
         assert_eq!(word_bounds_at(s, s.len()), (s.len() - 4, s.len()));
+        assert_eq!(word_bounds_at("abc\n", 4), (0, 3));
+        assert_eq!(word_bounds_at("abc\r\n", 5), (0, 3));
+        assert_eq!(word_bounds_at("\n\n", 1), (1, 1));
+        assert_eq!(word_bounds_at("\n\n", 2), (2, 2));
         assert_eq!(word_bounds_at("", 0), (0, 0));
 
         // Line bounds: single-line vs multiline

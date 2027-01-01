@@ -548,12 +548,11 @@ impl Input {
         self.text_selection.as_ref()
     }
 
-    fn next_click_count(&mut self, target_id: &str, at: (f32, f32), now: Timestamp) -> u8 {
+    fn peek_click_count(&self, target_id: &str, at: (f32, f32), now: Timestamp) -> u8 {
         if !at.0.is_finite() || !at.1.is_finite() {
-            self.click_streak = None;
             return 1;
         }
-        let count = match &self.click_streak {
+        match &self.click_streak {
             Some(prev)
                 if prev.last_target_id == target_id
                     && now.0 >= prev.last_down_at.0
@@ -575,14 +574,26 @@ impl Input {
                 }
             }
             _ => 1,
-        };
-        self.click_streak = Some(ClickStreak {
-            last_target_id: target_id.to_string(),
-            last_down_at: now,
-            last_down_pos: at,
-            click_count: count,
-        });
-        count
+        }
+    }
+
+    fn record_click_streak(
+        &mut self,
+        target_id: String,
+        at: (f32, f32),
+        now: Timestamp,
+        click_count: u8,
+    ) {
+        if at.0.is_finite() && at.1.is_finite() {
+            self.click_streak = Some(ClickStreak {
+                last_target_id: target_id,
+                last_down_at: now,
+                last_down_pos: at,
+                click_count,
+            });
+        } else {
+            self.click_streak = None;
+        }
     }
 
     pub(crate) fn clear_focus(&mut self, surface: &str, drafts: &mut Drafts) {
@@ -1133,6 +1144,7 @@ impl Input {
                 return self.cancel_emitting(seen, owners, now);
             }
             InputEvent::Wheel { at, delta, unit, modifiers } => {
+                self.click_streak = None;
                 let scroll_before = owners.scroll.clone();
                 let said = wheel(*at, *delta, *unit, *modifiers, self.session.as_ref(), seen, owners, now, &surface);
                 if *owners.scroll != scroll_before {
@@ -1220,6 +1232,9 @@ impl Input {
             && active_button != button
         {
             return Vec::new();
+        }
+        if button != PointerButton::Primary {
+            self.click_streak = None;
         }
         // Same-button recovery: end any prior active press (emitting Cancel if Press::Pointer).
         let mut said = self.cancel_emitting(seen, owners, now);
@@ -1460,11 +1475,15 @@ impl Input {
                 } else {
                     None
                 };
+                let count = if extend_prev.is_some() {
+                    1
+                } else {
+                    self.peek_click_count(&node, at, now)
+                };
                 let granularity = if extend_prev.is_some() {
-                    self.click_streak = None;
                     SelectGranularity::Char
                 } else {
-                    granularity_for_count(self.next_click_count(&node, at, now))
+                    granularity_for_count(count)
                 };
                 self.pointer.press = static_text_hit_byte(seen, &node, at, owners.measure).map(
                     |(full_text, byte)| {
@@ -1489,6 +1508,11 @@ impl Input {
                             anchor,
                             caret,
                         });
+                        if extend_prev.is_some() {
+                            self.click_streak = None;
+                        } else {
+                            self.record_click_streak(node.clone(), at, now, count);
+                        }
                         Press::StaticTextSelect {
                             node,
                             granularity,
@@ -1499,6 +1523,7 @@ impl Input {
                 );
                 if self.pointer.press.is_none() {
                     self.text_selection = None;
+                    self.click_streak = None;
                 }
                 said
             }
@@ -1537,13 +1562,17 @@ impl Input {
                     }
                     (Control::TextInput, Some(Node::TextInput(ti))) => {
                         let extend = was_focused && modifiers.shift;
+                        let count = if extend {
+                            1
+                        } else {
+                            self.peek_click_count(&hit.node, at, now)
+                        };
                         let granularity = if extend {
-                            self.click_streak = None;
                             SelectGranularity::Char
                         } else {
-                            granularity_for_count(self.next_click_count(&hit.node, at, now))
+                            granularity_for_count(count)
                         };
-                        edit::place_at(
+                        let press = edit::place_at(
                             seen.tree,
                             seen.rendered,
                             owners.drafts,
@@ -1554,12 +1583,23 @@ impl Input {
                             granularity,
                             owners.measure,
                         )
-                        .map(|(anchor_start, anchor_end)| Press::Select {
-                            node: hit.node,
-                            granularity,
-                            anchor_start,
-                            anchor_end,
-                        })
+                        .map(|(anchor_start, anchor_end)| {
+                            if extend {
+                                self.click_streak = None;
+                            } else {
+                                self.record_click_streak(hit.node.clone(), at, now, count);
+                            }
+                            Press::Select {
+                                node: hit.node,
+                                granularity,
+                                anchor_start,
+                                anchor_end,
+                            }
+                        });
+                        if press.is_none() {
+                            self.click_streak = None;
+                        }
+                        press
                     }
                     _ => Some(Press::Target(hit)),
                 };

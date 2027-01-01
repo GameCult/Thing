@@ -76,6 +76,11 @@ impl ResolvedTree {
     pub fn document(&self) -> &SurfaceDocument {
         &self.document
     }
+
+    #[cfg(test)]
+    pub(crate) fn from_document_unchecked(document: SurfaceDocument) -> Self {
+        Self { document }
+    }
 }
 
 /// What one expansion found. `tree` is `None` when a fault refuses the whole document.

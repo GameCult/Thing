@@ -294,6 +294,7 @@ impl Core {
                 self.host_transforms.insert((*id).to_string(), *ov);
             }
         }
+        self.reconcile_dirty = true;
         Ok(())
     }
 
@@ -319,6 +320,7 @@ impl Core {
                 self.host_transforms_surface = None;
             }
         }
+        self.reconcile_dirty = true;
     }
 
     /// Programmatically set the clamped scroll offset (in logical px) for `node_id` on `surface_key`.

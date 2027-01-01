@@ -2579,7 +2579,19 @@ fn selectable_text_node_select_copy_shortcuts_cursor_modal_escape_and_cleanup() 
     m_rig.click_at((m_rect.x + 8.0, m_rect.y + 4.0));
     assert!(m_rig.input.text_selection().is_some());
 
-    // Ctrl+C works inside modal
+    // Ctrl+C works inside modal; Ctrl+Shift+C and Alt+C do NOT copy
+    let (_, c_shift) = m_rig.send(InputEvent::Key {
+        key: Key::Char('c'),
+        modifiers: Modifiers { ctrl: true, shift: true, ..mods() },
+        repeat: false,
+    });
+    assert_eq!(c_shift, None);
+    let (_, c_alt) = m_rig.send(InputEvent::Key {
+        key: Key::Char('c'),
+        modifiers: Modifiers { alt: true, ..mods() },
+        repeat: false,
+    });
+    assert_eq!(c_alt, None);
     let (_, m_clip) = m_rig.send(InputEvent::Key {
         key: Key::Char('c'),
         modifiers: Modifiers { ctrl: true, ..mods() },
@@ -2595,4 +2607,226 @@ fn selectable_text_node_select_copy_shortcuts_cursor_modal_escape_and_cleanup() 
     // 2nd Escape dismisses modal
     m_rig.send(InputEvent::Key { key: Key::Escape, modifiers: mods(), repeat: false });
     assert_eq!(commands_of(&m_rig.commands.take_outbound()), ["dismiss"]);
+
+    // Zero-width single-click on TextNode.selectable inside modal does NOT swallow Escape!
+    let mut m_rig2 = TextRig::new(Port::new(), &modal_doc, 1.0);
+    let m_rect2 = m_rig2.placed("modal-txt").rect;
+    m_rig2.now = Timestamp(1_000);
+    m_rig2.click_at((m_rect2.x + 8.0, m_rect2.y + 4.0));
+    assert!(
+        m_rig2
+            .input
+            .text_selection()
+            .is_some_and(|s| s.anchor == s.caret),
+        "single click creates zero-width selection"
+    );
+    m_rig2.send(InputEvent::Key { key: Key::Escape, modifiers: mods(), repeat: false });
+    assert!(m_rig2.input.text_selection().is_none());
+    assert_eq!(
+        commands_of(&m_rig2.commands.take_outbound()),
+        ["dismiss"],
+        "1st Escape on zero-width selection must dismiss modal"
+    );
+}
+
+#[test]
+fn non_primary_click_and_wheel_reset_click_streak() {
+    let doc = surface(
+        column(
+            "root",
+            None,
+            Overflow::Visible,
+            vec![
+                ti_with("ti", "alpha beta", false),
+                selectable_text("sel", "gamma delta"),
+            ],
+        ),
+        vec![decl("submit", &[])],
+    );
+    let mut rig = TextRig::new(Port::new(), &doc, 1.0);
+    let ti_c = rig.placed("ti").content.unwrap();
+    let sel_r = rig.placed("sel").rect;
+    let p_ti = (ti_c.x + 16.0, ti_c.y + 4.0);
+    let p_sel = (sel_r.x + 16.0, sel_r.y + 4.0);
+
+    // Left -> Right -> Left within 500ms/4px resets streak on TextInput
+    rig.now = Timestamp(1_000);
+    rig.click_at(p_ti);
+    assert_eq!(rig.edit("ti"), (2, 2));
+    rig.now = Timestamp(1_100);
+    rig.send(InputEvent::PointerDown { at: p_ti, button: PointerButton::Secondary, modifiers: mods() });
+    rig.send(InputEvent::PointerUp { at: p_ti, button: PointerButton::Secondary, modifiers: mods() });
+    rig.now = Timestamp(1_200);
+    rig.click_at(p_ti);
+    assert_eq!(rig.edit("ti"), (2, 2), "Right click must break click streak");
+
+    // Left -> Middle -> Left within 500ms/4px resets streak on TextInput
+    rig.now = Timestamp(1_300);
+    rig.send(InputEvent::PointerDown { at: p_ti, button: PointerButton::Middle, modifiers: mods() });
+    rig.send(InputEvent::PointerUp { at: p_ti, button: PointerButton::Middle, modifiers: mods() });
+    rig.now = Timestamp(1_400);
+    rig.click_at(p_ti);
+    assert_eq!(rig.edit("ti"), (2, 2), "Middle click must break click streak");
+
+    // Left -> Wheel -> Left within 500ms/4px resets streak on selectable TextNode
+    rig.now = Timestamp(2_000);
+    rig.click_at(p_sel);
+    let s1 = rig.input.text_selection().unwrap().clone();
+    assert_eq!((s1.anchor, s1.caret), (2, 2));
+    rig.now = Timestamp(2_100);
+    rig.send(wheel(p_sel, (0.0, 10.0), WheelUnit::Units));
+    rig.now = Timestamp(2_200);
+    rig.click_at(p_sel);
+    let s2 = rig.input.text_selection().unwrap().clone();
+    assert_eq!((s2.anchor, s2.caret), (2, 2), "Wheel must break click streak");
+}
+
+#[test]
+fn set_node_transforms_revealing_modal_clears_background_text_selection_so_escape_dismisses_modal() {
+    use crate::{Config, Core, FrameInput, NodeTransformOverride, Ports};
+    let doc = surface(
+        column(
+            "root",
+            None,
+            Overflow::Visible,
+            vec![
+                selectable_text("bg", "background text"),
+                overlay("modal", true, vec![fixed("modal-box", 80.0, 40.0)]),
+            ],
+        ),
+        vec![decl("dismiss", &[])],
+    );
+    let mut state = Port::new();
+    state.put(&doc.provider_id, &doc);
+    let mut core = Core::new(Config::new("renderer.test"), Box::new(MonoMeasure));
+    core.show(doc.provider_id.clone(), doc.record_key());
+    let mut ids = Counter::default();
+
+    // Hide modal initially via set_node_transforms
+    core.set_node_transforms(
+        &doc.record_key(),
+        &[("modal", NodeTransformOverride { visible: Some(false), ..Default::default() })],
+    )
+    .unwrap();
+    core.frame(
+        FrameInput { now: Timestamp(100), viewport: VIEWPORT, scale: 1.0, events: vec![] },
+        Ports { state: &mut state, ids: &mut ids },
+    );
+
+    // Double-click background selectable text to create a non-empty text_selection
+    let p_bg = (8.0, 8.0);
+    core.frame(
+        FrameInput {
+            now: Timestamp(200),
+            viewport: VIEWPORT,
+            scale: 1.0,
+            events: vec![down(p_bg), up(p_bg)],
+        },
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    let out_dbl = core.frame(
+        FrameInput {
+            now: Timestamp(300),
+            viewport: VIEWPORT,
+            scale: 1.0,
+            events: vec![down(p_bg), up(p_bg)],
+        },
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    let sel_color = Theme::std().colors["thing.selection"];
+    assert!(
+        out_dbl.ir.ops.iter().any(|op| matches!(
+            op,
+            crate::render::RenderOp::FillRect { fill: crate::render::FillPaint::Solid(c), .. } if *c == sel_color
+        )),
+        "background text_selection must be active before modal opens"
+    );
+
+    // Reveal modal via set_node_transforms (background selection becomes unreachable below modal_floor)
+    core.set_node_transforms(
+        &doc.record_key(),
+        &[("modal", NodeTransformOverride { visible: Some(true), ..Default::default() })],
+    )
+    .unwrap();
+    core.frame(
+        FrameInput { now: Timestamp(400), viewport: VIEWPORT, scale: 1.0, events: vec![] },
+        Ports { state: &mut state, ids: &mut ids },
+    );
+
+    // Escape must dismiss the modal on 1st press (not swallowed by unreachable background selection)
+    let out_esc = core.frame(
+        FrameInput {
+            now: Timestamp(500),
+            viewport: VIEWPORT,
+            scale: 1.0,
+            events: vec![InputEvent::Key { key: Key::Escape, modifiers: mods(), repeat: false }],
+        },
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    assert_eq!(commands_of(&out_esc.outbound), ["dismiss"]);
+}
+
+#[test]
+fn selectable_text_with_drag_starts_item_drag_not_text_select() {
+    let mut drag_text = selectable_text("drag-sel", "draggable selectable");
+    if let Node::Text(ref mut t) = drag_text {
+        t.common.drag = Some(DragConfig {
+            payload: lit_text("drag-payload"),
+            threshold_px: NonNegF64::try_new(4.0).unwrap(),
+            ghost_opacity: None,
+            hide_off_surface: false,
+            on_drag_start: None,
+            on_drop: command("drop"),
+            on_cancel: None,
+        });
+    }
+    let doc = surface(
+        column("root", None, Overflow::Visible, vec![drag_text]),
+        vec![CommandDecl {
+            id: "drop".into(),
+            payload_schema: DragEventPayload::SCHEMA_NAME.into(),
+            captures: vec![],
+            confirm: None,
+        }],
+    );
+    let surface_key = doc.record_key();
+    let mut state = Port::new();
+    state.put(&doc.provider_id, &doc);
+    let resolved = crate::resolve::ResolvedTree::from_document_unchecked(doc);
+    let mut ledger = Ledger::new();
+    let mut binder = Binder::new(Limits::default());
+    binder.bind(resolved, &mut state, &mut ledger);
+    let tree = binder.tree(&surface_key).unwrap().clone();
+    let mut rig = TextRig {
+        laid: LaidTree { nodes: vec![], diagnostics: vec![] },
+        rendered: Rendered {
+            ir: crate::render::RenderIr::default(),
+            placed: vec![],
+            diagnostics: vec![],
+            hidden_by_host: Default::default(),
+        },
+        tree,
+        scale: 1.0,
+        surface: surface_key,
+        state,
+        ledger,
+        input: Input::new(),
+        commands: Commands::new("renderer.test", 15_000, 500),
+        drafts: Drafts::new(),
+        scroll: ScrollOffsets::default(),
+        ids: Counter::default(),
+        now: Timestamp(1_000),
+    };
+    rig.draw();
+    let r = rig.placed("drag-sel").rect;
+    let p0 = (r.x + 4.0, r.y + 4.0);
+    let p1 = (r.x + 20.0, r.y + 4.0);
+
+    rig.send(down(p0));
+    assert!(rig.input.text_selection().is_none(), "drag TextNode must enter PendingDrag, not TextSelect");
+    rig.send(InputEvent::PointerMove { at: p1, buttons: 1, modifiers: mods() });
+    assert_eq!(rig.input.dragging_node(), Some("drag-sel"));
+    assert!(rig.input.text_selection().is_none());
+    rig.send(up(p1));
+    assert_eq!(commands_of(&rig.commands.take_outbound()), ["drop"]);
 }

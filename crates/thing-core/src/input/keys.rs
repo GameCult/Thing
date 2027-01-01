@@ -157,6 +157,22 @@ fn try_control_key(
     }
 }
 
+fn is_selectable_text_reachable(
+    id: &String,
+    seen: &Seen<'_>,
+    index: &std::collections::HashMap<&String, &Node>,
+    floor: usize,
+) -> bool {
+    !seen.rendered.hidden_by_host.contains(id)
+        && seen
+            .laid
+            .nodes
+            .iter()
+            .position(|n| &n.id == id)
+            .is_some_and(|pos| pos >= floor && !hit::in_ignored_subtree(seen.laid, index, pos))
+        && matches!(index.get(id).copied(), Some(Node::Text(t)) if t.selectable)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn key(
     focus: &mut Focus,
@@ -269,13 +285,19 @@ pub(super) fn key(
         return chooser::key(session, key, repeat, seen, owners, now);
     }
 
-    // 2c. Escape while static TextNode selection is active -> clear selection before modal dismissal.
+    // 3b. Escape while an active, reachable static TextNode selection exists -> clear selection
+    // before modal dismissal. Zero-width or unreachable selections clear silently without consuming Escape.
     if !has_cmd_mod && key == Key::Escape && text_selection.is_some() {
+        let active_and_reachable = text_selection.as_ref().is_some_and(|sel| {
+            sel.anchor != sel.caret && is_selectable_text_reachable(&sel.node_id, seen, &index, floor)
+        });
         if !repeat {
             *text_selection = None;
             *click_streak = None;
         }
-        return Vec::new();
+        if active_and_reachable {
+            return Vec::new();
+        }
     }
 
     // 4. Escape with modal open (floor > 0) -> dismiss modal.
@@ -337,33 +359,29 @@ pub(super) fn key(
     }
 
     // 6b. Active selection on a reachable selectable TextNode (when Focus is not on a TextInput).
-    if let Some(sel) = text_selection.as_mut() {
+    if let Some(sel) = text_selection.as_mut()
+        && is_selectable_text_reachable(&sel.node_id, seen, &index, floor)
+        && let Some(Node::Text(text_node)) = index.get(&sel.node_id).copied()
+    {
         let cmd = (modifiers.ctrl || modifiers.meta) && !modifiers.alt;
-        let reachable = !seen.rendered.hidden_by_host.contains(&sel.node_id)
-            && seen.laid.nodes[floor..].iter().any(|n| n.id == sel.node_id);
-        if reachable
-            && let Some(Node::Text(text_node)) = index.get(&sel.node_id).copied()
-            && text_node.selectable
-        {
-            if cmd && !modifiers.shift && matches!(key, Key::Char('c' | 'C') | Key::Insert) {
-                let (prepared, _) = crate::render::build_text_request(seen.tree, text_node);
-                let a = edit::clamp_boundary_usize(&prepared.full_text, sel.anchor);
-                let b = edit::clamp_boundary_usize(&prepared.full_text, sel.caret);
-                let (lo, hi) = (a.min(b), a.max(b));
-                if lo < hi
-                    && let Some(slice) = prepared.full_text.get(lo..hi)
-                    && !slice.is_empty()
-                {
-                    *owners.clipboard = Some(slice.to_string());
-                }
-                return Vec::new();
+        if cmd && !modifiers.shift && matches!(key, Key::Char('c' | 'C') | Key::Insert) {
+            let (prepared, _) = crate::render::build_text_request(seen.tree, text_node);
+            let a = edit::clamp_boundary_usize(&prepared.full_text, sel.anchor);
+            let b = edit::clamp_boundary_usize(&prepared.full_text, sel.caret);
+            let (lo, hi) = (a.min(b), a.max(b));
+            if lo < hi
+                && let Some(slice) = prepared.full_text.get(lo..hi)
+                && !slice.is_empty()
+            {
+                *owners.clipboard = Some(slice.to_string());
             }
-            if cmd && !modifiers.shift && matches!(key, Key::Char('a' | 'A')) {
-                let (prepared, _) = crate::render::build_text_request(seen.tree, text_node);
-                sel.anchor = 0;
-                sel.caret = prepared.full_text.len();
-                return Vec::new();
-            }
+            return Vec::new();
+        }
+        if cmd && !modifiers.shift && matches!(key, Key::Char('a' | 'A')) {
+            let (prepared, _) = crate::render::build_text_request(seen.tree, text_node);
+            sel.anchor = 0;
+            sel.caret = prepared.full_text.len();
+            return Vec::new();
         }
     }
 
