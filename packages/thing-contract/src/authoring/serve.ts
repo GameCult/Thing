@@ -989,11 +989,15 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
     const connTokens = (typeof req.headers.connection === "string" ? req.headers.connection : "")
       .split(",")
       .map((t) => t.trim().toLowerCase());
+    if (pathname !== wsPath) {
+      socket.write("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
+      socket.destroy();
+      return;
+    }
     if (
       upgradeHeader !== "websocket" ||
       !connTokens.includes("upgrade") ||
-      !isValidWebSocketKey(wsKey) ||
-      pathname !== wsPath
+      !isValidWebSocketKey(wsKey)
     ) {
       socket.write("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
       socket.destroy();

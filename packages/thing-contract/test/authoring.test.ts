@@ -582,7 +582,7 @@ test("serveWidget resilience: loopback guard, exact path, malformed frames, RFC 
   });
 
   try {
-    // Reject /ws-evil and protocol-relative //ws
+    // Reject /ws-evil (404 Not Found) and protocol-relative //ws (400 Bad Request)
     await new Promise<void>((resolve, reject) => {
       const evilWs = new WebSocket(`ws://127.0.0.1:${server.port}/ws-evil`);
       evilWs.addEventListener("error", () => resolve(), { once: true });
@@ -591,6 +591,11 @@ test("serveWidget resilience: loopback guard, exact path, malformed frames, RFC 
         reject(new Error("/ws-evil should not have upgraded"));
       }, { once: true });
     });
+    const wrongPathResp = await rawHttpUpgradeResponse(
+      server.port,
+      `GET /ws-evil HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${crypto.randomBytes(16).toString("base64")}\r\nSec-WebSocket-Version: 13\r\n\r\n`,
+    );
+    assert.match(wrongPathResp, /^HTTP\/1\.1 404 Not Found/);
     const rawRelStatus = await new Promise<string>((resolve, reject) => {
       const s = net.connect(server.port, "127.0.0.1");
       const key = crypto.randomBytes(16).toString("base64");

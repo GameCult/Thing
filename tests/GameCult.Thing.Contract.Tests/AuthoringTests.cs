@@ -1551,7 +1551,17 @@ public sealed class AuthoringTests
         // Burst 260 updates (exceeds OutboundQueueCapacity = 256):
         // - EmitAsync must complete immediately (no 5s HoL stall per frame!)
         // - stalledWs must detach & abort once its bounded queue fills
-        // - healthyClient must receive all updates cleanly
+        // - healthyClient drains concurrently so ThreadPool jitter under CPU load cannot trip its 256-frame cap
+        var drainHealthyTask = Task.Run(async () =>
+        {
+            AdmitStateWsFrame? last = null;
+            for (var i = 0; i < 260; i++)
+            {
+                last = (AdmitStateWsFrame)ThingWsFrame.Decode(await ReceiveBinaryAsync(healthyClient, cts.Token));
+            }
+            return last;
+        }, cts.Token);
+
         var sw = System.Diagnostics.Stopwatch.StartNew();
         for (var i = 2; i <= 261; i++)
         {
@@ -1565,12 +1575,7 @@ public sealed class AuthoringTests
         await stalledServeTask;
         Assert.That(stalledWs.WasAborted, Is.True, "stalled full-queue session must be detached and aborted");
 
-        // Drain the 260 healthy frames and confirm the latest value arrived cleanly
-        AdmitStateWsFrame? lastFrame = null;
-        for (var i = 0; i < 260; i++)
-        {
-            lastFrame = (AdmitStateWsFrame)ThingWsFrame.Decode(await ReceiveBinaryAsync(healthyClient, cts.Token));
-        }
+        var lastFrame = await drainHealthyTask;
         var lastDecoded = (HostTelemetry)CultDocumentMessagePackSerialization.DeserializeUntyped(
             typeof(HostTelemetry), lastFrame!.Payload.ToArray(), CultDocumentRegistry.ForTypes(new[] { typeof(HostTelemetry) }));
         Assert.That(lastDecoded.StatusLabel, Is.EqualTo("tick-261"));

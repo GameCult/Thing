@@ -1473,11 +1473,33 @@ impl AnsuzHost {
     }
 
     pub fn drain_ws_events(&mut self) -> WsEventEffect {
+        const MAX_DRAIN_WS_EVENTS: usize = 256;
         let mut events = Vec::new();
-        for p in &self.providers {
-            if let Some(ws) = &p.ws {
-                while let Some(ev) = ws.try_recv_event() {
-                    events.push(ev);
+        let mut budget_hit = false;
+        loop {
+            let mut progressed = false;
+            for p in &self.providers {
+                if events.len() >= MAX_DRAIN_WS_EVENTS {
+                    budget_hit = true;
+                    break;
+                }
+                if let Some(ws) = &p.ws {
+                    if let Some(ev) = ws.try_recv_event() {
+                        events.push(ev);
+                        progressed = true;
+                    }
+                }
+            }
+            if budget_hit || !progressed {
+                break;
+            }
+        }
+        if budget_hit {
+            for p in &self.providers {
+                if let Some(ws) = &p.ws {
+                    if ws.inbound_len() > 0 {
+                        ws.trigger_wake();
+                    }
                 }
             }
         }
@@ -2655,11 +2677,6 @@ impl AnsuzHost {
                                 inv.surface_key
                             )
                         })?;
-                        conn.issued_invocations.insert(
-                            inv.invocation_id.clone(),
-                            CardTarget::Card(slot_id),
-                            provider.to_owned(),
-                        );
                         let (_, payload) = wire::encode_invocation(inv)
                             .map_err(|e| format!("outbound invocation encode failed: {e}"))?;
                         let ws_bytes = ws::encode(&ws::Frame::CommandInvocation {
@@ -2667,14 +2684,23 @@ impl AnsuzHost {
                             payload,
                         })
                         .map_err(|e| format!("outbound ws encode failed: {e}"))?;
+                        let mut sent_ok = true;
                         if connected {
                             if let Some(tx) = &conn.outbound_tx {
                                 if let Err(err) = tx.try_send(ws_bytes.clone()) {
                                     log::warn!(
                                         "dropping outbound 0x10 frame on conn {conn_id} (queue full/closed): {err}"
                                     );
+                                    sent_ok = false;
                                 }
                             }
+                        }
+                        if sent_ok {
+                            conn.issued_invocations.insert(
+                                inv.invocation_id.clone(),
+                                CardTarget::Card(slot_id),
+                                provider.to_owned(),
+                            );
                         }
                         outbound_frames.push((*conn_id, ws_bytes));
                     }
@@ -2749,11 +2775,6 @@ impl AnsuzHost {
                             inv.surface_key
                         )
                     })?;
-                    conn.issued_invocations.insert(
-                        inv.invocation_id.clone(),
-                        CardTarget::Modal(modal.card.slot_id),
-                        provider.to_owned(),
-                    );
                     let (_, payload) = wire::encode_invocation(inv)
                         .map_err(|e| format!("outbound invocation encode failed: {e}"))?;
                     let ws_bytes = ws::encode(&ws::Frame::CommandInvocation {
@@ -2761,14 +2782,23 @@ impl AnsuzHost {
                         payload,
                     })
                     .map_err(|e| format!("outbound ws encode failed: {e}"))?;
+                    let mut sent_ok = true;
                     if conn.is_connected() {
                         if let Some(tx) = &conn.outbound_tx {
                             if let Err(err) = tx.try_send(ws_bytes.clone()) {
                                 log::warn!(
                                     "dropping outbound 0x10 frame on modal conn {conn_id} (queue full/closed): {err}"
                                 );
+                                sent_ok = false;
                             }
                         }
+                    }
+                    if sent_ok {
+                        conn.issued_invocations.insert(
+                            inv.invocation_id.clone(),
+                            CardTarget::Modal(modal.card.slot_id),
+                            provider.to_owned(),
+                        );
                     }
                     outbound_frames.push((conn_id, ws_bytes));
                 }
@@ -5264,5 +5294,36 @@ mod tests {
         assert!(host.hovered_target.is_none());
         assert!(host.provider(1).unwrap().cards[0].pending_events().is_empty());
         assert!(!has_hover_fill(&host, 1, 0));
+    }
+
+    #[test]
+    fn outbound_full_skips_issued_invocations_insert() {
+        let mut host = two_provider_host();
+        let (tx, _rx) = mpsc::sync_channel(1);
+        // Pre-fill channel to capacity=1 so next try_send returns Err(Full).
+        tx.try_send(vec![0x10]).unwrap();
+        host.provider_mut(1).unwrap().set_outbound_sender(Some(tx));
+        host.on_ws_event(1, NativeEventKind::WsConnected);
+
+        let doc = button_surface("prov.a", "alpha", "Alpha", None, None);
+        let sk = admit_surface(&mut host, 1, &doc);
+        admit_manifest(
+            &mut host,
+            1,
+            &WidgetManifest::new("prov.a", "A")
+                .add_widget("a", "Alpha", &sk, WidgetSpan::s2x1(), 0)
+                .unwrap(),
+        );
+        host.frame(100, 1280.0, 760.0, 1.0).unwrap();
+        let rect = host.last_layout[0].rect;
+        let mods = Modifiers::default();
+        assert!(host.on_pointer_down((rect.x + 10.0, rect.y + 10.0), (1280.0, 760.0), PointerButton::Primary, mods));
+        assert!(host.on_pointer_up((rect.x + 10.0, rect.y + 10.0), (1280.0, 760.0), PointerButton::Primary, mods, false));
+        let out = host.frame(110, 1280.0, 760.0, 1.0).unwrap();
+        assert!(!out.outbound_frames.is_empty(), "button click must attempt outbound 0x10");
+        assert!(
+            host.provider(1).unwrap().issued_invocations.is_empty(),
+            "dropped Full outbound frame must not leave dangling entry in issued_invocations"
+        );
     }
 }

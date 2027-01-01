@@ -99,7 +99,7 @@ impl InboundQueue {
             .unwrap_or_else(|e| e.into_inner());
     }
 
-    fn push<W: EventWake>(&self, event: NativeEvent, wake: &W) -> bool {
+    fn push(&self, event: NativeEvent, wake: &dyn Fn() -> bool) -> bool {
         let should_wake = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if let NativeEventKind::WsFrame(ref bytes) = event.kind {
@@ -111,7 +111,7 @@ impl InboundQueue {
             notify
         };
         if should_wake {
-            wake.wake()
+            wake()
         } else {
             true
         }
@@ -162,6 +162,7 @@ pub struct WsHandle {
     wake_cv: Arc<(Mutex<()>, Condvar)>,
     outbound_tx: SyncSender<Vec<u8>>,
     inbound: Arc<InboundQueue>,
+    wake_fn: Arc<dyn Fn() -> bool + Send + Sync>,
     join: Option<JoinHandle<()>>,
 }
 
@@ -175,11 +176,17 @@ impl WsHandle {
         let wake_cv = Arc::new((Mutex::new(()), Condvar::new()));
         let (outbound_tx, outbound_rx) = mpsc::sync_channel::<Vec<u8>>(MAX_OUTBOUND_FRAMES);
         let inbound = Arc::new(InboundQueue::new());
+        let wake_guard = Arc::new(Mutex::new(wake));
+        let wake_fn: Arc<dyn Fn() -> bool + Send + Sync> = {
+            let wg = Arc::clone(&wake_guard);
+            Arc::new(move || wg.lock().unwrap_or_else(|e| e.into_inner()).wake())
+        };
 
         let s_flag = shutdown.clone();
         let r_flag = reconnect.clone();
         let cv = wake_cv.clone();
         let inbound_bg = inbound.clone();
+        let wake_bg = Arc::clone(&wake_fn);
         let join = thread::Builder::new()
             .name(format!("thing-native-ws-{conn_id}"))
             .spawn(move || {
@@ -191,7 +198,7 @@ impl WsHandle {
                     &cv,
                     outbound_rx,
                     &inbound_bg,
-                    wake,
+                    &*wake_bg,
                 )
             })
             .map_err(|e| format!("failed to spawn WS thread: {e}"))?;
@@ -203,6 +210,7 @@ impl WsHandle {
             wake_cv,
             outbound_tx,
             inbound,
+            wake_fn,
             join: Some(join),
         })
     }
@@ -221,6 +229,21 @@ impl WsHandle {
 
     pub fn inbound_len(&self) -> usize {
         self.inbound.len()
+    }
+
+    pub fn trigger_wake(&self) {
+        let should_wake = {
+            let mut state = self.inbound.state.lock().unwrap_or_else(|e| e.into_inner());
+            if !state.queue.is_empty() {
+                state.notified = true;
+                true
+            } else {
+                false
+            }
+        };
+        if should_wake {
+            let _ = (self.wake_fn)();
+        }
     }
 
     pub fn request_reconnect(&self) {
@@ -354,7 +377,7 @@ fn connect_ws_interruptible(
     }
 }
 
-fn run_ws_loop<W: EventWake>(
+fn run_ws_loop(
     conn_id: u64,
     url: &str,
     shutdown: &AtomicBool,
@@ -362,7 +385,7 @@ fn run_ws_loop<W: EventWake>(
     wake_cv: &(Mutex<()>, Condvar),
     outbound_rx: Receiver<Vec<u8>>,
     inbound: &InboundQueue,
-    wake: W,
+    wake: &dyn Fn() -> bool,
 ) {
     let mut backoff = INITIAL_BACKOFF;
     let config = ws_config();
@@ -380,7 +403,7 @@ fn run_ws_loop<W: EventWake>(
                         conn_id,
                         kind: NativeEventKind::WsConnected,
                     },
-                    &wake,
+                    wake,
                 ) {
                     break;
                 }
@@ -451,7 +474,7 @@ fn run_ws_loop<W: EventWake>(
                                     conn_id,
                                     kind: NativeEventKind::WsFrame(data.to_vec()),
                                 },
-                                &wake,
+                                wake,
                             ) {
                                 return;
                             }
@@ -481,7 +504,7 @@ fn run_ws_loop<W: EventWake>(
                         conn_id,
                         kind: NativeEventKind::WsDisconnected(disconnect_reason),
                     },
-                    &wake,
+                    wake,
                 ) {
                     break;
                 }
@@ -492,7 +515,7 @@ fn run_ws_loop<W: EventWake>(
                         conn_id,
                         kind: NativeEventKind::WsDisconnected(format!("connect failed: {err}")),
                     },
-                    &wake,
+                    wake,
                 ) {
                     break;
                 }
@@ -783,14 +806,29 @@ mod tests {
             assert_eq!(bytes, &vec![0x03, (i >> 8) as u8, (i & 0xff) as u8]);
         }
 
-        // Verify sync_channel capacity is bounded at MAX_OUTBOUND_FRAMES (256)
-        let (cap_tx, _cap_rx) = mpsc::sync_channel::<Vec<u8>>(MAX_OUTBOUND_FRAMES);
+        // Verify real WsHandle outbound_sender() is bounded at MAX_OUTBOUND_FRAMES (256)
+        // by stalling handshake on a listener that accepts TCP without sending HTTP 101.
+        let stall_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let stall_addr = stall_listener.local_addr().unwrap();
+        let (held_tx, held_rx) = mpsc::channel();
+        let stall_thread = thread::spawn(move || {
+            if let Ok((s, _)) = stall_listener.accept() {
+                let _ = held_tx.send(s);
+            }
+        });
+        let (stall_wake_tx, _stall_wake_rx) = mpsc::sync_channel(16);
+        let mut stall_handle =
+            WsHandle::spawn(10, format!("ws://{stall_addr}/ws"), stall_wake_tx).unwrap();
+        let _held = held_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let stall_out_tx = stall_handle.outbound_sender();
         for _ in 0..MAX_OUTBOUND_FRAMES {
-            cap_tx.try_send(vec![0x10]).unwrap();
+            stall_out_tx.try_send(vec![0x10]).unwrap();
         }
-        assert!(matches!(cap_tx.try_send(vec![0x10]), Err(TrySendError::Full(_))));
-        let _ = out_tx;
+        assert!(matches!(stall_out_tx.try_send(vec![0x10]), Err(TrySendError::Full(_))));
+        stall_handle.shutdown();
+        let _ = stall_thread.join();
 
+        let _ = out_tx;
         let _ = done_tx.send(());
         server.join().unwrap();
         handle.shutdown();
