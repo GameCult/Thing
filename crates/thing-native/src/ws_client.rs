@@ -24,6 +24,7 @@ pub const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(2);
 pub const READ_TIMEOUT: Duration = Duration::from_millis(15);
 pub const WRITE_TIMEOUT: Duration = Duration::from_millis(200);
 pub const PING_INTERVAL: Duration = Duration::from_secs(30);
+pub const PONG_TIMEOUT: Duration = Duration::from_secs(60);
 pub const MAX_OUTBOUND_FRAMES: usize = 256;
 pub const MAX_INBOUND_FRAMES: usize = 256;
 pub const MAX_INBOUND_BYTES: usize = 16 * 1024 * 1024;
@@ -166,8 +167,55 @@ pub struct WsHandle {
     join: Option<JoinHandle<()>>,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct KeepaliveConfig {
+    ping_interval: Duration,
+    pong_timeout: Duration,
+}
+
+impl Default for KeepaliveConfig {
+    fn default() -> Self {
+        Self {
+            ping_interval: PING_INTERVAL,
+            pong_timeout: PONG_TIMEOUT,
+        }
+    }
+}
+
+fn pong_timed_out(awaiting_pong_since: Option<Instant>, pong_timeout: Duration, now: Instant) -> bool {
+    awaiting_pong_since.is_some_and(|since| now.saturating_duration_since(since) >= pong_timeout)
+}
+
 impl WsHandle {
     pub fn spawn<W: EventWake>(conn_id: u64, url: String, wake: W) -> Result<Self, String> {
+        Self::spawn_inner(conn_id, url, wake, KeepaliveConfig::default())
+    }
+
+    #[cfg(test)]
+    fn spawn_with_keepalive<W: EventWake>(
+        conn_id: u64,
+        url: String,
+        wake: W,
+        ping_interval: Duration,
+        pong_timeout: Duration,
+    ) -> Result<Self, String> {
+        Self::spawn_inner(
+            conn_id,
+            url,
+            wake,
+            KeepaliveConfig {
+                ping_interval,
+                pong_timeout,
+            },
+        )
+    }
+
+    fn spawn_inner<W: EventWake>(
+        conn_id: u64,
+        url: String,
+        wake: W,
+        keepalive: KeepaliveConfig,
+    ) -> Result<Self, String> {
         if !url.starts_with("ws://") || url.len() <= "ws://".len() {
             return Err(format!("invalid ws:// endpoint {url:?}"));
         }
@@ -199,6 +247,7 @@ impl WsHandle {
                     outbound_rx,
                     &inbound_bg,
                     &*wake_bg,
+                    keepalive,
                 )
             })
             .map_err(|e| format!("failed to spawn WS thread: {e}"))?;
@@ -386,6 +435,7 @@ fn run_ws_loop(
     outbound_rx: Receiver<Vec<u8>>,
     inbound: &InboundQueue,
     wake: &dyn Fn() -> bool,
+    keepalive: KeepaliveConfig,
 ) {
     let mut backoff = INITIAL_BACKOFF;
     let config = ws_config();
@@ -408,7 +458,10 @@ fn run_ws_loop(
                     break;
                 }
 
-                let mut last_ping = Instant::now();
+                let now = Instant::now();
+                let mut last_activity = now;
+                let mut last_ping = now;
+                let mut awaiting_pong_since: Option<Instant> = None;
                 let mut disconnect_reason = String::from("disconnected");
 
                 loop {
@@ -449,12 +502,18 @@ fn run_ws_loop(
                         break;
                     }
 
-                    if last_ping.elapsed() >= PING_INTERVAL {
+                    if last_activity.elapsed() >= keepalive.ping_interval
+                        && last_ping.elapsed() >= keepalive.ping_interval
+                    {
                         if let Err(err) = ws.send(Message::Ping(Vec::new().into())) {
                             disconnect_reason = format!("ping error: {err}");
                             break;
                         }
-                        last_ping = Instant::now();
+                        let ping_now = Instant::now();
+                        last_ping = ping_now;
+                        if awaiting_pong_since.is_none() {
+                            awaiting_pong_since = Some(ping_now);
+                        }
                     }
 
                     if !inbound.has_frame_room() {
@@ -464,6 +523,8 @@ fn run_ws_loop(
 
                     match ws.read() {
                         Ok(Message::Binary(data)) => {
+                            last_activity = Instant::now();
+                            awaiting_pong_since = None;
                             if let Err(err) = validate_ws_frame_size(data.len()) {
                                 disconnect_reason = err;
                                 let _ = ws.close(None);
@@ -479,7 +540,11 @@ fn run_ws_loop(
                                 return;
                             }
                         }
-                        Ok(Message::Ping(_)) | Ok(Message::Pong(_)) | Ok(Message::Frame(_)) => {}
+                        Ok(Message::Ping(_)) | Ok(Message::Pong(_)) => {
+                            last_activity = Instant::now();
+                            awaiting_pong_since = None;
+                        }
+                        Ok(Message::Frame(_)) => {}
                         Ok(Message::Text(_)) => {
                             log::debug!("ignoring unexpected text WS frame");
                         }
@@ -496,6 +561,16 @@ fn run_ws_loop(
                             disconnect_reason = format!("read error: {err}");
                             break;
                         }
+                    }
+
+                    if pong_timed_out(awaiting_pong_since, keepalive.pong_timeout, Instant::now()) {
+                        let _ = ws
+                            .get_ref()
+                            .set_write_timeout(Some(Duration::from_millis(100)));
+                        let _ = ws.close(None);
+                        let _ = ws.flush();
+                        disconnect_reason = "pong timeout".into();
+                        break;
                     }
                 }
 
@@ -825,6 +900,83 @@ mod tests {
         stall_handle.shutdown();
         let _ = stall_thread.join();
 
+        let _ = done_tx.send(());
+        server.join().unwrap();
+        handle.shutdown();
+    }
+
+    #[test]
+    fn pong_timeout_triggers_disconnect_and_reconnect() {
+        let base = Instant::now();
+        assert!(!pong_timed_out(None, PONG_TIMEOUT, base));
+        assert!(!pong_timed_out(
+            Some(base),
+            Duration::from_millis(120),
+            base + Duration::from_millis(119)
+        ));
+        assert!(pong_timed_out(
+            Some(base),
+            Duration::from_millis(120),
+            base + Duration::from_millis(120)
+        ));
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (done_tx, done_rx) = mpsc::channel();
+
+        let server = thread::spawn(move || {
+            // Connection 1: complete WS handshake, then ignore raw TCP bytes (never reply Pong to Ping).
+            let (stream1, _) = listener.accept().unwrap();
+            let ws1 = tungstenite::accept(stream1).unwrap();
+            // Do not call ws1.read() because tungstenite's accept/read loop auto-replies Pong to Ping!
+            // Instead hold the underlying TCP stream open silently until disconnect/test end.
+            let raw_tcp1 = ws1.into_inner();
+            let _ = raw_tcp1.set_read_timeout(Some(Duration::from_millis(50)));
+
+            // Connection 2: client reconnects after pong timeout -> accept and send a binary frame.
+            let (stream2, _) = listener.accept().unwrap();
+            let mut ws2 = tungstenite::accept(stream2).unwrap();
+            ws2.send(Message::Binary(vec![0x05, 0, 0, 0, 1, b'r'].into()))
+                .unwrap();
+            let _ = done_rx.recv_timeout(Duration::from_secs(3));
+            let _ = ws2.close(None);
+            drop(raw_tcp1);
+        });
+
+        let (wake_tx, wake_rx) = mpsc::sync_channel(16);
+        let mut handle = WsHandle::spawn_with_keepalive(
+            42,
+            format!("ws://{addr}/ws"),
+            wake_tx,
+            Duration::from_millis(40),
+            Duration::from_millis(120),
+        )
+        .unwrap();
+
+        let ev1 = recv_handle_event(&handle, &wake_rx, Duration::from_secs(3)).unwrap();
+        assert_eq!(ev1.kind, NativeEventKind::WsConnected);
+
+        let mut saw_pong_disconnect = false;
+        let mut saw_reconnect_frame = false;
+        for _ in 0..8 {
+            if let Some(ev) = recv_handle_event(&handle, &wake_rx, Duration::from_secs(3)) {
+                match ev.kind {
+                    NativeEventKind::WsDisconnected(ref reason) if reason.contains("pong timeout") => {
+                        saw_pong_disconnect = true;
+                    }
+                    NativeEventKind::WsFrame(ref bytes)
+                        if bytes == &vec![0x05, 0, 0, 0, 1, b'r'] =>
+                    {
+                        saw_reconnect_frame = true;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        assert!(saw_pong_disconnect, "expected pong timeout disconnect");
+        assert!(saw_reconnect_frame, "expected reconnect after pong timeout");
         let _ = done_tx.send(());
         server.join().unwrap();
         handle.shutdown();

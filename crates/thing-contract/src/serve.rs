@@ -19,9 +19,9 @@ use std::io::ErrorKind;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, SyncSender, TrySendError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Result, bail};
 use cultcache_rs::DatabaseEntry;
@@ -42,6 +42,8 @@ use crate::{
 
 const DEFAULT_MAX_CLIENTS: usize = 64;
 const DEFAULT_WS_PATH: &str = "/ws";
+const DEFAULT_PING_INTERVAL: Duration = Duration::from_secs(30);
+const DEFAULT_PONG_TIMEOUT: Duration = Duration::from_secs(60);
 const CLIENT_QUEUE_CAP: usize = 256;
 const MAX_CLIENT_QUEUE_BYTES: usize = 16 * 1024 * 1024;
 const ACCEPT_POLL_MS: u64 = 10;
@@ -60,6 +62,8 @@ pub struct ServeConfig {
     pub allowed_origins: Vec<String>,
     pub max_clients: usize,
     pub ws_path: String,
+    pub ping_interval: Duration,
+    pub pong_timeout: Duration,
     initial_schemas: BTreeMap<String, Vec<CatalogMember>>,
     initial_states: BTreeMap<(String, String), Vec<u8>>,
 }
@@ -80,6 +84,8 @@ impl ServeConfig {
             allowed_origins: Vec::new(),
             max_clients: DEFAULT_MAX_CLIENTS,
             ws_path: DEFAULT_WS_PATH.to_string(),
+            ping_interval: DEFAULT_PING_INTERVAL,
+            pong_timeout: DEFAULT_PONG_TIMEOUT,
             initial_schemas: BTreeMap::new(),
             initial_states: BTreeMap::new(),
         }
@@ -115,6 +121,22 @@ impl ServeConfig {
         self
     }
 
+    pub fn with_keepalive(
+        mut self,
+        ping_interval: Duration,
+        pong_timeout: Duration,
+    ) -> Result<Self> {
+        if ping_interval.is_zero() {
+            bail!("ping_interval must be non-zero");
+        }
+        if pong_timeout.is_zero() {
+            bail!("pong_timeout must be non-zero");
+        }
+        self.ping_interval = ping_interval;
+        self.pong_timeout = pong_timeout;
+        Ok(self)
+    }
+
     pub fn with_state<T: DatabaseEntry>(mut self, key: impl Into<String>, value: &T) -> Result<Self> {
         if T::SCHEMA_NAME == WIDGET_MANIFEST_SCHEMA {
             bail!("cannot publish WidgetManifest via with_state; pass it in ServeConfig::new");
@@ -137,7 +159,7 @@ struct ServerState {
     manifest: WidgetManifest,
     surfaces: Vec<SurfaceDocument>,
     compositions: Vec<CompositionDocument>,
-    published_surfaces: Arc<HashSet<String>>,
+    published_surfaces: Arc<RwLock<HashSet<String>>>,
     asset_catalogs: Vec<AssetCatalog>,
     schemas: BTreeMap<String, Vec<CatalogMember>>,
     last_sent: BTreeMap<(String, String), Vec<u8>>,
@@ -363,6 +385,80 @@ impl StateHandle {
         guard.broadcast(&outbound);
         Ok(true)
     }
+
+    /// Remove a previously published state record `(schema, record_key)` and broadcast
+    /// `0x04 RemoveRecord` to all connected clients. Returns `Ok(true)` if removed or
+    /// `Ok(false)` if absent. Rejects `WidgetManifest` and Thing contract schemas.
+    pub fn remove_state(&self, schema: &str, record_key: &str) -> Result<bool> {
+        if schema.is_empty() || record_key.is_empty() {
+            bail!("schema and record_key must be non-empty");
+        }
+        if schema == WIDGET_MANIFEST_SCHEMA
+            || schema == SurfaceDocument::SCHEMA_NAME
+            || schema == CompositionDocument::SCHEMA_NAME
+            || schema == AssetCatalog::SCHEMA_NAME
+            || schema == CommandInvocation::SCHEMA_NAME
+            || schema == CommandResult::SCHEMA_NAME
+        {
+            bail!("cannot remove reserved schema {schema:?} via remove_state");
+        }
+
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let cache_key = (schema.to_string(), record_key.to_string());
+        if !guard.last_sent.contains_key(&cache_key) {
+            return Ok(false);
+        }
+
+        let outbound = ws::encode(&Frame::RemoveRecord {
+            provider_id: guard.manifest.provider_id.clone(),
+            schema_name: schema.to_string(),
+            record_key: record_key.to_string(),
+        })?;
+        guard.last_sent.remove(&cache_key);
+        guard.broadcast(&[outbound]);
+        Ok(true)
+    }
+
+    /// Publish or replace a [`SurfaceDocument`] and broadcast `0x02 AdmitContract` to all
+    /// connected clients. Validates `surface.provider_id` and pre-encodes the wire frame before
+    /// mutating server state.
+    pub fn update_surface(&self, surface: SurfaceDocument) -> Result<()> {
+        let (record_key, payload) = encode_surface(&surface)?;
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if surface.provider_id != guard.manifest.provider_id {
+            bail!(
+                "surface {} provider_id {:?} does not match manifest {:?}",
+                record_key,
+                surface.provider_id,
+                guard.manifest.provider_id
+            );
+        }
+
+        let outbound = ws::encode(&Frame::AdmitContract {
+            provider_id: guard.manifest.provider_id.clone(),
+            schema_name: SurfaceDocument::SCHEMA_NAME.to_string(),
+            record_key: record_key.clone(),
+            stored_at: now_utc_rfc3339(),
+            payload,
+        })?;
+
+        if let Some(existing) = guard
+            .surfaces
+            .iter_mut()
+            .find(|s| s.record_key() == record_key)
+        {
+            *existing = surface;
+        } else {
+            guard.surfaces.push(surface);
+            guard
+                .published_surfaces
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(record_key);
+        }
+        guard.broadcast(&[outbound]);
+        Ok(())
+    }
 }
 
 /// Running Thing 3 widget server handle.
@@ -391,6 +487,18 @@ impl WidgetServer {
     /// `Ok(false)` if unchanged (0 frames emitted).
     pub fn push_state<T: DatabaseEntry>(&self, key: impl Into<String>, value: &T) -> Result<bool> {
         self.publisher.push_state(key, value)
+    }
+
+    /// Remove a previously published state record `(schema, record_key)` and broadcast
+    /// `0x04 RemoveRecord` to all connected clients.
+    pub fn remove_state(&self, schema: &str, record_key: &str) -> Result<bool> {
+        self.publisher.remove_state(schema, record_key)
+    }
+
+    /// Publish or replace a [`SurfaceDocument`] and broadcast `0x02 AdmitContract` to all
+    /// connected clients.
+    pub fn update_surface(&self, surface: SurfaceDocument) -> Result<()> {
+        self.publisher.update_surface(surface)
     }
 
     pub fn shutdown(&self) {
@@ -437,6 +545,10 @@ where
 
     if config.max_clients == 0 {
         bail!("max_clients must be at least 1");
+    }
+
+    if config.ping_interval.is_zero() || config.pong_timeout.is_zero() {
+        bail!("ping_interval and pong_timeout must be non-zero");
     }
 
     if config.ws_path.is_empty()
@@ -490,13 +602,15 @@ where
     }
 
     let max_clients = config.max_clients;
-    let published_surfaces = Arc::new(
+    let ping_interval = config.ping_interval;
+    let pong_timeout = config.pong_timeout;
+    let published_surfaces = Arc::new(RwLock::new(
         config
             .surfaces
             .iter()
             .map(SurfaceDocument::record_key)
             .collect::<HashSet<_>>(),
-    );
+    ));
     let server_state = ServerState {
         manifest: config.manifest,
         surfaces: config.surfaces,
@@ -566,6 +680,8 @@ where
                                     publisher,
                                     allowed_origins,
                                     ws_path,
+                                    ping_interval,
+                                    pong_timeout,
                                 );
                             });
                     }
@@ -859,6 +975,8 @@ fn handle_client<F>(
     publisher: StateHandle,
     allowed_origins: Arc<Vec<String>>,
     ws_path: Arc<String>,
+    ping_interval: Duration,
+    pong_timeout: Duration,
 ) where
     F: Fn(&CommandInvocation, &StateHandle) -> CommandResult + Send + Sync + 'static,
 {
@@ -941,6 +1059,11 @@ fn handle_client<F>(
         }
     }
 
+    let now = Instant::now();
+    let mut last_activity = now;
+    let mut last_ping = now;
+    let mut awaiting_pong_since: Option<Instant> = None;
+
     'ws_loop: while !shutdown.load(Ordering::Acquire) {
         if !drain_pending_frames(&rx, &queued_bytes, &slow_consumer, &mut socket) {
             break 'ws_loop;
@@ -948,6 +1071,8 @@ fn handle_client<F>(
 
         match socket.read() {
             Ok(Message::Binary(bytes)) => {
+                last_activity = Instant::now();
+                awaiting_pong_since = None;
                 let Ok(frame) = ws::decode(&bytes) else {
                     close_protocol(&mut socket, "malformed binary frame");
                     break 'ws_loop;
@@ -966,7 +1091,10 @@ fn handle_client<F>(
                 };
                 let owns_surface = provider_of_surface_key(&inv.surface_key)
                     == Some(provider_id.as_str())
-                    && published_surfaces.contains(&inv.surface_key);
+                    && published_surfaces
+                        .read()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .contains(&inv.surface_key);
                 let result = if !owns_surface {
                     CommandResult::denied(&inv, Seq::first(), "surface not owned by provider", None)
                 } else {
@@ -1023,11 +1151,17 @@ fn handle_client<F>(
                 }
             }
             Ok(Message::Ping(p)) => {
+                last_activity = Instant::now();
+                awaiting_pong_since = None;
                 if socket.send(Message::Pong(p)).is_err() {
                     break 'ws_loop;
                 }
             }
-            Ok(Message::Pong(_)) | Ok(Message::Frame(_)) => {}
+            Ok(Message::Pong(_)) => {
+                last_activity = Instant::now();
+                awaiting_pong_since = None;
+            }
+            Ok(Message::Frame(_)) => {}
             Ok(Message::Text(_)) => {
                 close_protocol(&mut socket, "binary frames only");
                 break 'ws_loop;
@@ -1036,6 +1170,27 @@ fn handle_client<F>(
             Err(tungstenite::Error::Io(ref e))
                 if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::TimedOut => {}
             Err(_) => break 'ws_loop,
+        }
+
+        if let Some(since) = awaiting_pong_since
+            && since.elapsed() >= pong_timeout
+        {
+            let _ = socket
+                .get_ref()
+                .set_write_timeout(Some(Duration::from_millis(100)));
+            close_with_code(&mut socket, CloseCode::Away, "Ping timeout");
+            break 'ws_loop;
+        }
+
+        if last_activity.elapsed() >= ping_interval && last_ping.elapsed() >= ping_interval {
+            if socket.send(Message::Ping(Vec::new().into())).is_err() {
+                break 'ws_loop;
+            }
+            let ping_now = Instant::now();
+            last_ping = ping_now;
+            if awaiting_pong_since.is_none() {
+                awaiting_pong_since = Some(ping_now);
+            }
         }
     }
 }
@@ -2186,7 +2341,7 @@ mod tests {
                 manifest,
                 surfaces: vec![],
                 compositions: vec![],
-                published_surfaces: Arc::new(HashSet::new()),
+                published_surfaces: Arc::new(RwLock::new(HashSet::new())),
                 asset_catalogs: vec![],
                 schemas: BTreeMap::new(),
                 last_sent: BTreeMap::new(),
@@ -2247,6 +2402,258 @@ mod tests {
         }
         assert!(saw_1008, "slow consumer must close with 1008 Policy");
         drop(slow_client);
+        server.join();
+    }
+
+    #[test]
+    fn serve_widget_keepalive_evicts_silent_peer_and_frees_slot() {
+        let surface = Ui::surface("demo.keepalive", "card", 1, "Keepalive").into_provider_surface();
+        let manifest = WidgetManifest::new("demo.keepalive", "Keepalive")
+            .add_card(&surface, WidgetSpan::s1x1())
+            .unwrap();
+
+        // Zero durations are rejected by with_keepalive.
+        assert!(
+            ServeConfig::new(
+                "127.0.0.1:0".parse().unwrap(),
+                manifest.clone(),
+                vec![surface.clone().into_document()],
+            )
+            .with_keepalive(Duration::ZERO, Duration::from_secs(1))
+            .is_err()
+        );
+        assert!(
+            ServeConfig::new(
+                "127.0.0.1:0".parse().unwrap(),
+                manifest.clone(),
+                vec![surface.clone().into_document()],
+            )
+            .with_keepalive(Duration::from_secs(1), Duration::ZERO)
+            .is_err()
+        );
+
+        let cfg = ServeConfig::new(
+            "127.0.0.1:0".parse().unwrap(),
+            manifest,
+            vec![surface.into_document()],
+        )
+        .max_clients(1)
+        .with_keepalive(Duration::from_millis(40), Duration::from_millis(120))
+        .unwrap();
+
+        let server = serve_widget(cfg, |inv| {
+            CommandResult::completed(inv, Seq::first(), None, false, None)
+        })
+        .expect("start keepalive server");
+
+        let addr = server.local_addr();
+
+        // Connect a raw TCP client that completes the HTTP 101 WS upgrade and then ignores all Pings.
+        {
+            use std::io::{Read, Write};
+            let mut tcp = TcpStream::connect(addr).expect("tcp connect");
+            tcp.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let req = format!(
+                "GET /ws HTTP/1.1\r\nHost: {addr}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+            );
+            tcp.write_all(req.as_bytes()).unwrap();
+
+            // Wait for server to send 101 + initial frames + Ping + 1001 close and EOF.
+            let mut buf = [0u8; 4096];
+            let mut total = Vec::new();
+            loop {
+                match tcp.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => total.extend_from_slice(&buf[..n]),
+                    Err(e)
+                        if e.kind() == ErrorKind::ConnectionReset
+                            || e.kind() == ErrorKind::ConnectionAborted =>
+                    {
+                        break;
+                    }
+                    Err(e) => panic!("unexpected read err waiting for keepalive close: {e}"),
+                }
+            }
+            let text = String::from_utf8_lossy(&total);
+            assert!(text.starts_with("HTTP/1.1 101"));
+        }
+
+        // Slot must be freed so a live client can connect and stay alive past pong_timeout by replying Pong.
+        let url = format!("ws://{addr}/ws");
+        let mut live_client = None;
+        for _ in 0..25 {
+            if let Ok((c, _)) = tungstenite::connect(&url) {
+                live_client = Some(c);
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        let mut live_client = live_client.expect("slot must recover after silent peer eviction");
+        set_read_timeout(&mut live_client, Some(Duration::from_millis(250)));
+
+        // Drain initial frames + auto-reply to Pings for >200ms (> 120ms pong_timeout) without disconnect.
+        let start = Instant::now();
+        let mut initial_seen = 0;
+        while start.elapsed() < Duration::from_millis(220) {
+            match live_client.read() {
+                Ok(Message::Binary(_)) => initial_seen += 1,
+                Ok(Message::Ping(p)) => live_client.send(Message::Pong(p)).unwrap(),
+                Ok(Message::Close(_)) => panic!("live client must not be evicted on keepalive"),
+                Ok(other) => panic!("unexpected live client message: {other:?}"),
+                Err(tungstenite::Error::Io(e))
+                    if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::TimedOut => {}
+                Err(e) => panic!("unexpected live client error: {e}"),
+            }
+        }
+        assert_eq!(initial_seen, 4);
+
+        drop(live_client);
+        server.join();
+    }
+
+    #[test]
+    fn state_handle_remove_state_and_update_surface_broadcast_and_update_snapshot() {
+        let host_state = StateRef::<HostMetrics>::new("main");
+        let surface_v1 = Ui::surface("demo.lifecycle", "card", 1, "Lifecycle V1")
+            .command("act", EMPTY_PAYLOAD_SCHEMA, Vec::<String>::new())
+            .root(col().child(text(host_state.field(HostMetrics::LABEL))))
+            .into_provider_surface();
+        let manifest = WidgetManifest::new("demo.lifecycle", "Lifecycle")
+            .add_card(&surface_v1, WidgetSpan::s1x1())
+            .unwrap();
+        let initial = HostMetrics { cpu_pct: 15.0, label: "alive".into() };
+
+        let server = serve_widget(
+            ServeConfig::new(
+                "127.0.0.1:0".parse().unwrap(),
+                manifest,
+                vec![surface_v1.clone().into_document()],
+            )
+            .with_state("main", &initial)
+            .unwrap(),
+            |inv| CommandResult::completed(inv, Seq::first(), inv.surface_version.into(), false, None),
+        )
+        .expect("start lifecycle server");
+
+        let handle = server.state_handle();
+
+        // Reserved schemas rejected by remove_state; missing key returns Ok(false).
+        assert!(handle.remove_state(WIDGET_MANIFEST_SCHEMA, WIDGET_MANIFEST_KEY).is_err());
+        assert!(handle.remove_state(SurfaceDocument::SCHEMA_NAME, &surface_v1.surface_key()).is_err());
+        assert!(!handle.remove_state(HostMetrics::SCHEMA_NAME, "missing").unwrap());
+
+        // Provider mismatch rejected by update_surface without mutating state.
+        let foreign_surface = Ui::surface("other.provider", "card", 2, "Foreign")
+            .into_provider_surface()
+            .into_document();
+        assert!(handle.update_surface(foreign_surface).is_err());
+
+        let url = format!("ws://{}/ws", server.local_addr());
+        let (mut client1, _) = tungstenite::connect(&url).expect("connect client1");
+        set_read_timeout(&mut client1, Some(Duration::from_secs(2)));
+        for _ in 0..6 {
+            let _ = read_ws_frame(&mut client1);
+        }
+
+        // 1. remove_state emits 0x04 RemoveRecord to client1 and removes from future snapshots.
+        assert!(handle.remove_state(HostMetrics::SCHEMA_NAME, "main").unwrap());
+        assert!(!handle.remove_state(HostMetrics::SCHEMA_NAME, "main").unwrap());
+        match read_ws_frame(&mut client1) {
+            Frame::RemoveRecord { provider_id, schema_name, record_key } => {
+                assert_eq!(provider_id, "demo.lifecycle");
+                assert_eq!(schema_name, HostMetrics::SCHEMA_NAME);
+                assert_eq!(record_key, "main");
+            }
+            other => panic!("expected 0x04 RemoveRecord, got {other:?}"),
+        }
+
+        // 2. update_surface emits 0x02 AdmitContract to client1 and replaces surface in future snapshots.
+        let surface_v2 = Ui::surface("demo.lifecycle", "card", 2, "Lifecycle V2")
+            .command("act", EMPTY_PAYLOAD_SCHEMA, Vec::<String>::new())
+            .root(col().child(text("v2")))
+            .into_provider_surface()
+            .into_document();
+        handle.update_surface(surface_v2.clone()).unwrap();
+        match read_ws_frame(&mut client1) {
+            Frame::AdmitContract { provider_id, schema_name, record_key, payload, .. } => {
+                assert_eq!(provider_id, "demo.lifecycle");
+                assert_eq!(schema_name, SurfaceDocument::SCHEMA_NAME);
+                assert_eq!(record_key, surface_v2.record_key());
+                let decoded: SurfaceDocument = decode_payload(&payload).unwrap();
+                assert_eq!(decoded, surface_v2);
+            }
+            other => panic!("expected 0x02 AdmitContract on update_surface, got {other:?}"),
+        }
+
+        // Also verify adding a brand-new surface updates published_surfaces for already-connected client1!
+        let extra_surface = Ui::surface("demo.lifecycle", "extra", 1, "Extra")
+            .command("extra_cmd", EMPTY_PAYLOAD_SCHEMA, Vec::<String>::new())
+            .root(col().child(text("extra")))
+            .into_provider_surface()
+            .into_document();
+        handle.update_surface(extra_surface.clone()).unwrap();
+        match read_ws_frame(&mut client1) {
+            Frame::AdmitContract { record_key, .. } => {
+                assert_eq!(record_key, extra_surface.record_key());
+            }
+            other => panic!("expected 0x02 AdmitContract for extra surface, got {other:?}"),
+        }
+        let inv = CommandInvocation {
+            invocation_id: "inv-extra-1".into(),
+            surface_key: extra_surface.record_key(),
+            surface_version: Version::try_new(1).unwrap(),
+            command: "extra_cmd".into(),
+            payload: RecordPayload { schema: EMPTY_PAYLOAD_SCHEMA.into(), bytes: vec![] },
+            captured: vec![],
+            client: "test.client".into(),
+            issued_at: now_utc_rfc3339(),
+            delegation: None,
+            source: "btn".into(),
+            items: vec![],
+            arg: None,
+        };
+        let (_, inv_payload) = wire::encode_invocation(&inv).unwrap();
+        let inv_bytes = ws::encode(&Frame::CommandInvocation {
+            provider_id: "demo.lifecycle".into(),
+            payload: inv_payload,
+        })
+        .unwrap();
+        client1.send(Message::Binary(inv_bytes.into())).unwrap();
+        match read_ws_frame(&mut client1) {
+            Frame::AdmitContract { schema_name, payload, .. }
+                if schema_name == CommandResult::SCHEMA_NAME =>
+            {
+                let res = wire::decode_result(&payload).unwrap();
+                assert!(matches!(res.outcome(), Outcome::Completed(_)));
+            }
+            other => panic!("expected Completed for newly added surface, got {other:?}"),
+        }
+
+        // 3. Subsequent client2 snapshot has NO removed HostMetrics state and HAS surface_v2 + extra_surface!
+        let (mut client2, _) = tungstenite::connect(&url).expect("connect client2");
+        set_read_timeout(&mut client2, Some(Duration::from_secs(2)));
+        // manifest catalog, HostMetrics catalog, surface_v2, extra_surface, manifest state, MountSurface = 6 frames
+        let mut snap = Vec::with_capacity(6);
+        for _ in 0..6 {
+            snap.push(read_ws_frame(&mut client2));
+        }
+        assert!(
+            snap.iter()
+                .all(|f| !matches!(f, Frame::AdmitState { schema_name, .. } if schema_name == HostMetrics::SCHEMA_NAME)),
+            "removed state must not appear in future snapshots"
+        );
+        let snap_card = snap.iter().find_map(|f| match f {
+            Frame::AdmitContract { schema_name, record_key, payload, .. }
+                if schema_name == SurfaceDocument::SCHEMA_NAME && record_key == &surface_v2.record_key() =>
+            {
+                Some(decode_payload::<SurfaceDocument>(payload).unwrap())
+            }
+            _ => None,
+        });
+        assert_eq!(snap_card.as_ref(), Some(&surface_v2));
+
+        drop(client1);
+        drop(client2);
         server.join();
     }
 }
