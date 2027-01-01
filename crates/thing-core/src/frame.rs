@@ -272,6 +272,7 @@ impl Core {
             rendered,
             laid,
             tree,
+            &self.theme,
             k,
             at,
             button,
@@ -347,7 +348,7 @@ impl Core {
         let k = device_scale(self.last_scale);
         let hover_probe = pointer_at.is_some() && pointer_at != self.input.pointer_at();
         let point = pointer_at.or_else(|| self.input.pointer_at());
-        self.input.hints(rendered, laid, tree, k, point, shown.key.as_str(), &self.commands, hover_probe)
+        self.input.hints(rendered, laid, tree, &self.theme, k, point, shown.key.as_str(), &self.commands, hover_probe)
     }
 
     pub fn frame(&mut self, input: FrameInput, ports: Ports<'_>) -> FrameOutput {
@@ -446,6 +447,7 @@ impl Core {
             let line = self.body_line();
             let scroll = &self.scroll;
             let session = self.input.session();
+            let theme = &self.theme;
             let flushed = self.commands.flush_pending(
                 shown_tree,
                 rendered,
@@ -454,9 +456,9 @@ impl Core {
                 ports.ids,
                 port,
                 &mut self.ledger,
-                |at| hit::pointer_hit(rendered, laid, shown_tree, k, at, session),
+                |at| hit::pointer_hit(rendered, laid, shown_tree, theme, k, at, session),
                 |at, dx, dy, unit, laid_id| {
-                    hit::wheel_hits_node(rendered, laid, shown_tree, scroll, k, line, at, dx, dy, unit, laid_id, session)
+                    hit::wheel_hits_node(rendered, laid, shown_tree, theme, scroll, k, line, at, dx, dy, unit, laid_id, session)
                 },
             );
             diagnostics.extend(flushed);
@@ -526,7 +528,7 @@ impl Core {
         let (Some(shown), Some((drawn_tree, laid, rendered))) = (&self.shown, &self.last) else { return (said, clipboard) };
         let Some(tree) = drawn_tree.as_ref().or_else(|| self.binder.tree(shown.key.as_str())) else { return (said, clipboard) };
         let line = self.body_line();
-        let seen = Seen { rendered, laid, tree, scale, line, scrollbar: self.theme.scrollbar };
+        let seen = Seen { rendered, laid, tree, scale, line, scrollbar: self.theme.scrollbar, theme: &self.theme };
         let mut owners = Owners {
             commands: &mut self.commands,
             drafts: &mut self.drafts,
@@ -756,7 +758,7 @@ impl Core {
         let mut rendered = render(active, &laid, &input, self.measure.as_mut());
         if &self.scroll != scroll_before && self.input.pointer_at().is_some() {
             let prev_hovered_empty = self.input.hovered_nodes().is_empty();
-            self.input.refresh_hover_after_scroll(&rendered, &laid, active, device_scale(scale));
+            self.input.refresh_hover_after_scroll(&rendered, &laid, active, &self.theme, device_scale(scale));
             if !prev_hovered_empty || !self.input.hovered_nodes().is_empty() {
                 let session = Session::new(&self.drafts, &states)
                     .with_focus(self.input.focus_view())

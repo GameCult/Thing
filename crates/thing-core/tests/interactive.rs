@@ -2617,3 +2617,381 @@ fn inline_transparent_bg_overrides_opaque_style_class_and_alpha_zero_style_class
     assert!(opaque_class_hints.wants_pointer);
 }
 
+fn rgba_const(r: u8, g: u8, b: u8, a: u8) -> Rgba {
+    Rgba {
+        r: Channel::try_new(r).unwrap(),
+        g: Channel::try_new(g).unwrap(),
+        b: Channel::try_new(b).unwrap(),
+        a: Channel::try_new(a).unwrap(),
+    }
+}
+
+fn color_bind(key: &str, member: &str, transform: Option<ValueTransform>) -> ColorVal {
+    ColorVal::Bind(Bind {
+        source: StateSource::Record(StateRef {
+            provider: Some(PROVIDER.into()),
+            schema: "gamecult.thing3.test.color.v1".into(),
+            key: key.into(),
+        }),
+        member: path(&[member]),
+        format: None,
+        transform,
+    })
+}
+
+fn put_color_rec(state: &mut MemState, key: &str, members: Vec<(&str, StateValue)>) {
+    state.put_value(
+        Address {
+            provider: PROVIDER.into(),
+            schema: "gamecult.thing3.test.color.v1".into(),
+            key: key.into(),
+        },
+        StateValue::Record(members.into_iter().map(|(k, v)| (k.to_string(), v)).collect()),
+    );
+}
+
+fn linear_grad_paint(stops: Vec<(f64, ColorVal)>) -> FillPaint {
+    FillPaint::Gradient(Gradient {
+        gradient_kind: GradientKind::Linear(LinearGradient {
+            start_x: fin(0.0),
+            start_y: fin(0.0),
+            end_x: fin(1.0),
+            end_y: fin(0.0),
+            units: None,
+        }),
+        stops: stops
+            .into_iter()
+            .map(|(offset, color)| GradientStop { offset: fin(offset), color })
+            .collect(),
+    })
+}
+
+fn radial_grad_paint(stops: Vec<(f64, ColorVal)>) -> FillPaint {
+    FillPaint::Gradient(Gradient {
+        gradient_kind: GradientKind::Radial(RadialGradient {
+            cx: fin(0.5),
+            cy: fin(0.5),
+            radius: non_neg(0.5),
+            units: None,
+        }),
+        stops: stops
+            .into_iter()
+            .map(|(offset, color)| GradientStop { offset: fin(offset), color })
+            .collect(),
+    })
+}
+
+fn static_linear_grad_paint(stops: Vec<(f64, ColorRef)>) -> StaticFillPaint {
+    StaticFillPaint::Gradient(StaticGradient {
+        gradient_kind: GradientKind::Linear(LinearGradient {
+            start_x: fin(0.0),
+            start_y: fin(0.0),
+            end_x: fin(1.0),
+            end_y: fin(0.0),
+            units: None,
+        }),
+        stops: stops
+            .into_iter()
+            .map(|(offset, color)| StaticGradientStop { offset: fin(offset), color })
+            .collect(),
+    })
+}
+
+fn assert_passthrough_and_drag(host: &mut Host, drag_src: (f32, f32), pt: (f32, f32), label: &str) {
+    let hints = host.core.host_hints(Some(pt));
+    assert!(!hints.over_surface, "{label}: expected over_surface == false");
+    assert!(!hints.wants_pointer, "{label}: expected wants_pointer == false");
+    assert!(!hints.drag_over_surface, "{label}: expected drag_over_surface == false when idle");
+
+    host.frame(vec![
+        InputEvent::PointerDown { at: drag_src, button: PointerButton::Primary, modifiers: mods() },
+        InputEvent::PointerMove { at: (drag_src.0 + 12.0, drag_src.1), buttons: 1, modifiers: mods() },
+        InputEvent::PointerMove { at: pt, buttons: 1, modifiers: mods() },
+    ]);
+    let drag_hints = host.core.host_hints(Some(pt));
+    assert!(drag_hints.dragging, "{label}: expected active drag");
+    assert!(!drag_hints.over_surface, "{label}: expected over_surface == false during drag");
+    assert!(!drag_hints.drag_over_surface, "{label}: expected drag_over_surface == false during drag");
+    host.frame(vec![InputEvent::PointerCancel]);
+}
+
+fn assert_claims_and_drag(host: &mut Host, drag_src: (f32, f32), pt: (f32, f32), label: &str) {
+    let hints = host.core.host_hints(Some(pt));
+    assert!(hints.over_surface, "{label}: expected over_surface == true");
+    assert!(hints.wants_pointer, "{label}: expected wants_pointer == true");
+
+    host.frame(vec![
+        InputEvent::PointerDown { at: drag_src, button: PointerButton::Primary, modifiers: mods() },
+        InputEvent::PointerMove { at: (drag_src.0 + 12.0, drag_src.1), buttons: 1, modifiers: mods() },
+        InputEvent::PointerMove { at: pt, buttons: 1, modifiers: mods() },
+    ]);
+    let drag_hints = host.core.host_hints(Some(pt));
+    assert!(drag_hints.dragging, "{label}: expected active drag");
+    assert!(drag_hints.over_surface, "{label}: expected over_surface == true during drag");
+    assert!(drag_hints.drag_over_surface, "{label}: expected drag_over_surface == true during drag");
+    host.frame(vec![InputEvent::PointerCancel]);
+}
+
+#[test]
+fn alpha_zero_tokens_binds_gradients_and_borders_pass_clicks_and_drags_through() {
+    let clear = rgba_const(0, 0, 0, 0);
+    let opaque = rgba_const(30, 40, 50, 255);
+
+    let mut drag_src = abs_box("drag_src", 0.0, 0.0, 40.0, 40.0, Some("thing.surface"), HitMode::Auto, None, vec![]);
+    if let Node::Box(ref mut b) = drag_src {
+        b.common.drag = Some(DragConfig {
+            payload: lit_text("item-1"),
+            hide_off_surface: false,
+            threshold_px: non_neg(4.0),
+            on_drop: command("drop_cmd"),
+            ghost_opacity: None,
+            on_drag_start: None,
+            on_cancel: None,
+        });
+    }
+
+    // Row 1 (y = 50): Tokens & StyleClass tokens
+    // - clear_tok: ThemeToken resolving to a == 0
+    // - clear_cls_tok: StyleClass StaticFillPaint::Solid(ColorRef::Token("clear.tok"))
+    // - unknown_tok: ThemeToken not in theme -> fallback magenta #ff00ffff (claims surface!)
+    // - opaque_tok: ThemeToken resolving to a == 255 (claims surface!)
+    let clear_tok = abs_box("clear_tok", 0.0, 50.0, 50.0, 40.0, Some("clear.tok"), HitMode::Auto, None, vec![]);
+    let mut clear_cls_tok = abs_box("clear_cls_tok", 60.0, 50.0, 50.0, 40.0, None, HitMode::Auto, None, vec![]);
+    if let Node::Box(ref mut b) = clear_cls_tok {
+        b.common.style_class = Some("cls_clear_tok".into());
+    }
+    let unknown_tok = abs_box("unknown_tok", 120.0, 50.0, 50.0, 40.0, Some("missing.tok"), HitMode::Auto, None, vec![]);
+    let opaque_tok = abs_box("opaque_tok", 180.0, 50.0, 50.0, 40.0, Some("opaque.tok"), HitMode::Auto, None, vec![]);
+
+    // Row 2 (y = 100): ColorVal::Bind (raw #00000000, Absent, transparent ThresholdColor, opaque Bind)
+    let mut bind_clear = abs_box("bind_clear", 0.0, 100.0, 50.0, 40.0, None, HitMode::Auto, None, vec![]);
+    if let Node::Box(ref mut b) = bind_clear {
+        b.paint.background = Some(solid(color_bind("c1", "Hex", None)));
+    }
+    let mut bind_absent = abs_box("bind_absent", 60.0, 100.0, 50.0, 40.0, None, HitMode::Auto, None, vec![]);
+    if let Node::Box(ref mut b) = bind_absent {
+        b.paint.background = Some(solid(color_bind("missing_key", "Hex", None)));
+    }
+    let mut bind_thresh = abs_box("bind_thresh", 120.0, 100.0, 50.0, 40.0, None, HitMode::Auto, None, vec![]);
+    if let Node::Box(ref mut b) = bind_thresh {
+        b.paint.background = Some(solid(color_bind(
+            "c1",
+            "Val",
+            Some(ValueTransform::ThresholdColor(ThresholdColor {
+                default_color: clear,
+                stops: vec![
+                    ColorStop { min: fin(10.0), color: clear },
+                    ColorStop { min: fin(50.0), color: opaque },
+                ],
+            })),
+        )));
+    }
+    let mut bind_opaque = abs_box("bind_opaque", 180.0, 100.0, 50.0, 40.0, None, HitMode::Auto, None, vec![]);
+    if let Node::Box(ref mut b) = bind_opaque {
+        b.paint.background = Some(solid(color_bind("c1", "OpaqueHex", None)));
+    }
+
+    // Row 3 (y = 150): Gradients (all-alpha-0 linear, all-alpha-0 radial, all-alpha-0 static class, mixed gradient)
+    let mut grad_linear_clear = abs_box("grad_lin_clear", 0.0, 150.0, 50.0, 40.0, None, HitMode::Auto, None, vec![]);
+    if let Node::Box(ref mut b) = grad_linear_clear {
+        b.paint.background = Some(linear_grad_paint(vec![
+            (0.0, ColorVal::Rgba(clear)),
+            (0.5, ColorVal::Token(ThemeToken { name: "clear.tok".into() })),
+            (1.0, color_bind("c1", "Hex", None)),
+        ]));
+    }
+    let mut grad_radial_clear = abs_box("grad_rad_clear", 60.0, 150.0, 50.0, 40.0, None, HitMode::Auto, None, vec![]);
+    if let Node::Box(ref mut b) = grad_radial_clear {
+        b.paint.background = Some(radial_grad_paint(vec![
+            (0.0, ColorVal::Rgba(clear)),
+            (1.0, ColorVal::Token(ThemeToken { name: "clear.tok".into() })),
+        ]));
+    }
+    let mut grad_cls_clear = abs_box("grad_cls_clear", 120.0, 150.0, 50.0, 40.0, None, HitMode::Auto, None, vec![]);
+    if let Node::Box(ref mut b) = grad_cls_clear {
+        b.common.style_class = Some("cls_clear_grad".into());
+    }
+    let mut grad_mixed = abs_box("grad_mixed", 180.0, 150.0, 50.0, 40.0, None, HitMode::Auto, None, vec![]);
+    if let Node::Box(ref mut b) = grad_mixed {
+        b.paint.background = Some(linear_grad_paint(vec![
+            (0.0, ColorVal::Rgba(clear)),
+            (1.0, ColorVal::Rgba(opaque)),
+        ]));
+    }
+
+    // Row 4 (y = 200): Borders (alpha-0 inline border, width=0 inline border, alpha-0 class border,
+    // inline alpha-0 border overriding opaque class border, opaque border)
+    let mut border_clear = abs_box("border_clear", 0.0, 200.0, 50.0, 40.0, None, HitMode::Auto, None, vec![]);
+    if let Node::Box(ref mut b) = border_clear {
+        b.paint.border = Some(Border {
+            fill: FillPaint::Solid(SolidFill { color: ColorVal::Rgba(clear) }),
+            width: ValFiniteF64::Const(ValFiniteF64Const { value: fin(2.0) }),
+        });
+    }
+    let mut border_zero_w = abs_box("border_zero_w", 60.0, 200.0, 50.0, 40.0, None, HitMode::Auto, None, vec![]);
+    if let Node::Box(ref mut b) = border_zero_w {
+        b.paint.border = Some(Border {
+            fill: FillPaint::Solid(SolidFill { color: ColorVal::Rgba(opaque) }),
+            width: ValFiniteF64::Const(ValFiniteF64Const { value: fin(0.0) }),
+        });
+    }
+    let mut border_cls_clear = abs_box("border_cls_clear", 120.0, 200.0, 50.0, 40.0, None, HitMode::Auto, None, vec![]);
+    if let Node::Box(ref mut b) = border_cls_clear {
+        b.common.style_class = Some("cls_clear_border".into());
+    }
+    let mut border_override_clear = abs_box("border_override_clear", 180.0, 200.0, 50.0, 40.0, None, HitMode::Auto, None, vec![]);
+    if let Node::Box(ref mut b) = border_override_clear {
+        b.common.style_class = Some("cls_opaque_border".into());
+        b.paint.border = Some(Border {
+            fill: FillPaint::Solid(SolidFill { color: ColorVal::Token(ThemeToken { name: "clear.tok".into() }) }),
+            width: ValFiniteF64::Const(ValFiniteF64Const { value: fin(2.0) }),
+        });
+    }
+    let mut border_opaque = abs_box("border_opaque", 240.0, 200.0, 50.0, 40.0, None, HitMode::Auto, None, vec![]);
+    if let Node::Box(ref mut b) = border_opaque {
+        b.paint.border = Some(Border {
+            fill: FillPaint::Solid(SolidFill { color: ColorVal::Rgba(opaque) }),
+            width: ValFiniteF64::Const(ValFiniteF64Const { value: fin(2.0) }),
+        });
+    }
+
+    let make_cls = |name: &str, background: Option<StaticFillPaint>, border: Option<StaticBorder>| StyleClass {
+        name: name.into(),
+        base: Some(StyleOverride {
+            background,
+            border,
+            radii: None,
+            shadow: None,
+            opacity: None,
+            text_color: None,
+            path_fill: None,
+            path_stroke_paint: None,
+            cursor: None,
+        }),
+        states: None,
+    };
+
+    let mut d = doc(
+        1,
+        root_col(vec![
+            drag_src,
+            clear_tok,
+            clear_cls_tok,
+            unknown_tok,
+            opaque_tok,
+            bind_clear,
+            bind_absent,
+            bind_thresh,
+            bind_opaque,
+            grad_linear_clear,
+            grad_radial_clear,
+            grad_cls_clear,
+            grad_mixed,
+            border_clear,
+            border_zero_w,
+            border_cls_clear,
+            border_override_clear,
+            border_opaque,
+        ]),
+        vec![CommandDecl {
+            id: "drop_cmd".into(),
+            payload_schema: DragEventPayload::SCHEMA_NAME.into(),
+            captures: vec![],
+            confirm: None,
+        }],
+        vec![],
+    );
+    d.styles = Some(vec![
+        make_cls(
+            "cls_clear_tok",
+            Some(StaticFillPaint::Solid(StaticSolidFill {
+                color: ColorRef::Token(ThemeToken { name: "clear.tok".into() }),
+            })),
+            None,
+        ),
+        make_cls(
+            "cls_clear_grad",
+            Some(static_linear_grad_paint(vec![
+                (0.0, ColorRef::Rgba(clear)),
+                (1.0, ColorRef::Token(ThemeToken { name: "clear.tok".into() })),
+            ])),
+            None,
+        ),
+        make_cls(
+            "cls_clear_border",
+            None,
+            Some(StaticBorder {
+                fill: StaticFillPaint::Solid(StaticSolidFill {
+                    color: ColorRef::Token(ThemeToken { name: "clear.tok".into() }),
+                }),
+                width: non_neg(2.0),
+            }),
+        ),
+        make_cls(
+            "cls_opaque_border",
+            None,
+            Some(StaticBorder {
+                fill: StaticFillPaint::Solid(StaticSolidFill {
+                    color: ColorRef::Rgba(opaque),
+                }),
+                width: non_neg(2.0),
+            }),
+        ),
+    ]);
+
+    let mut host = Host::new(&d, MODES[0]);
+    let mut theme = thing_core::theme::Theme::std();
+    theme.colors.insert("clear.tok".into(), clear);
+    theme.colors.insert("opaque.tok".into(), opaque);
+    host.core.set_theme(theme);
+    put_color_rec(
+        &mut host.state,
+        "c1",
+        vec![
+            ("Hex", StateValue::Text("#00000000".into())),
+            ("OpaqueHex", StateValue::Text("#112233ff".into())),
+            ("Val", StateValue::Float(20.0)),
+        ],
+    );
+    host.frame(vec![]);
+
+    let drag_pt = (15.0, 15.0);
+    // Row 1: tokens
+    assert_passthrough_and_drag(&mut host, drag_pt, (25.0, 70.0), "ThemeToken a==0");
+    assert_passthrough_and_drag(&mut host, drag_pt, (85.0, 70.0), "StyleClass ThemeToken a==0");
+    assert_claims_and_drag(&mut host, drag_pt, (145.0, 70.0), "unknown ThemeToken fallback");
+    assert_claims_and_drag(&mut host, drag_pt, (205.0, 70.0), "opaque ThemeToken");
+
+    // Row 2: binds
+    assert_passthrough_and_drag(&mut host, drag_pt, (25.0, 120.0), "ColorVal::Bind #00000000");
+    assert_passthrough_and_drag(&mut host, drag_pt, (85.0, 120.0), "ColorVal::Bind Absent");
+    assert_passthrough_and_drag(&mut host, drag_pt, (145.0, 120.0), "ThresholdColor transparent stop");
+    assert_claims_and_drag(&mut host, drag_pt, (205.0, 120.0), "ColorVal::Bind opaque");
+
+    // Flip ThresholdColor input to >= 50.0 -> becomes opaque -> claims surface!
+    put_color_rec(
+        &mut host.state,
+        "c1",
+        vec![
+            ("Hex", StateValue::Text("#00000000".into())),
+            ("OpaqueHex", StateValue::Text("#112233ff".into())),
+            ("Val", StateValue::Float(75.0)),
+        ],
+    );
+    host.frame(vec![]);
+    assert_claims_and_drag(&mut host, drag_pt, (145.0, 120.0), "ThresholdColor opaque stop");
+
+    // Row 3: gradients
+    assert_passthrough_and_drag(&mut host, drag_pt, (25.0, 170.0), "all-alpha-0 linear gradient");
+    assert_passthrough_and_drag(&mut host, drag_pt, (85.0, 170.0), "all-alpha-0 radial gradient");
+    assert_passthrough_and_drag(&mut host, drag_pt, (145.0, 170.0), "all-alpha-0 StyleClass gradient");
+    assert_claims_and_drag(&mut host, drag_pt, (205.0, 170.0), "mixed gradient with opaque stop");
+
+    // Row 4: borders
+    assert_passthrough_and_drag(&mut host, drag_pt, (25.0, 220.0), "alpha-0 inline border");
+    assert_passthrough_and_drag(&mut host, drag_pt, (85.0, 220.0), "width-0 inline border");
+    assert_passthrough_and_drag(&mut host, drag_pt, (145.0, 220.0), "alpha-0 StyleClass border");
+    assert_passthrough_and_drag(&mut host, drag_pt, (205.0, 220.0), "inline alpha-0 border overriding opaque StyleClass border");
+    assert_claims_and_drag(&mut host, drag_pt, (265.0, 220.0), "opaque border");
+}
+

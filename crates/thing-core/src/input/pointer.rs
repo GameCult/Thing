@@ -28,6 +28,7 @@ use crate::render::{
     DEFAULT_GHOST_OPACITY, DragGhostView, FocusView, Rendered, ScrollOffsets, TooltipView, clamp,
     device_scale,
 };
+use crate::theme::Theme;
 use crate::time::Timestamp;
 
 pub(super) fn to_contract_modifiers(m: Modifiers) -> KeyModifiers {
@@ -79,6 +80,8 @@ pub(crate) struct Seen<'a> {
     pub(crate) line: f32,
     /// Scrollbar thickness in logical px (`theme.scrollbar`).
     pub(crate) scrollbar: f32,
+    /// Active theme for resolving color tokens during hit-testing.
+    pub(crate) theme: &'a Theme,
 }
 
 impl Seen<'_> {
@@ -429,6 +432,7 @@ impl Input {
         rendered: &Rendered,
         laid: &LaidTree,
         tree: &BoundTree,
+        theme: &Theme,
         k: f32,
         point: Option<(f32, f32)>,
         surface: &str,
@@ -439,6 +443,7 @@ impl Input {
             rendered,
             laid,
             tree,
+            theme,
             k,
             point,
             self.pointer.press.as_ref(),
@@ -792,6 +797,7 @@ impl Input {
             seen.rendered,
             seen.laid,
             seen.tree,
+            seen.theme,
             seen.k(),
             at,
             self.session.as_ref(),
@@ -818,11 +824,18 @@ impl Input {
         }
     }
 
-    pub(crate) fn refresh_hover_after_scroll(&mut self, rendered: &Rendered, laid: &LaidTree, tree: &BoundTree, k: f32) {
+    pub(crate) fn refresh_hover_after_scroll(
+        &mut self,
+        rendered: &Rendered,
+        laid: &LaidTree,
+        tree: &BoundTree,
+        theme: &Theme,
+        k: f32,
+    ) {
         let Some(at) = self.pointer_at else {
             return;
         };
-        let (hovered, _, _) = hit::hover_state_at(rendered, laid, tree, k, at, self.session.as_ref(), false);
+        let (hovered, _, _) = hit::hover_state_at(rendered, laid, tree, theme, k, at, self.session.as_ref(), false);
         self.hovered = hovered;
     }
 
@@ -965,6 +978,7 @@ impl Input {
                 seen.rendered,
                 seen.laid,
                 seen.tree,
+                seen.theme,
                 &index,
                 ignored.as_ref(),
                 at,
@@ -975,7 +989,7 @@ impl Input {
                 Some(DownHit::Pointer { node, .. }) => Some(node),
                 Some(DownHit::Drag { node, .. }) => Some(node),
                 Some(DownHit::Control(t)) => Some(t.node),
-                None => match reach(seen.rendered, seen.laid, seen.tree, &index, ignored.as_ref(), at, seen.k()) {
+                None => match reach(seen.rendered, seen.laid, seen.tree, seen.theme, &index, ignored.as_ref(), at, seen.k()) {
                     Some(Reach::Node(i) | Reach::Scrim(i)) => Some(seen.laid.nodes[i].id.clone()),
                     None => None,
                 },
@@ -995,6 +1009,7 @@ impl Input {
                 seen.rendered,
                 seen.laid,
                 seen.tree,
+                seen.theme,
                 owners.scroll,
                 seen.scrollbar,
                 seen.k(),
@@ -1036,7 +1051,7 @@ impl Input {
             return said;
         }
         if let Some(session) = &mut self.session {
-            if let Some(Reach::Node(i)) = reach(seen.rendered, seen.laid, seen.tree, &index, None, at, seen.k())
+            if let Some(Reach::Node(i)) = reach(seen.rendered, seen.laid, seen.tree, seen.theme, &index, None, at, seen.k())
                 && session.contains(seen.laid, i)
             {
                 if button == PointerButton::Primary
@@ -1058,6 +1073,7 @@ impl Input {
             seen.rendered,
             seen.laid,
             seen.tree,
+            seen.theme,
             &index,
             Some(&ignored),
             at,
@@ -1077,7 +1093,7 @@ impl Input {
                 let (x, y, local_x, local_y, width, height) = compute_local_coords(at, rect);
                 let (surface_x, surface_y) = sanitize_surface_coords(at);
                 let (over_surface, hit_target) =
-                    hit::pointer_hit(seen.rendered, seen.laid, seen.tree, seen.k(), at, self.session.as_ref());
+                    hit::pointer_hit(seen.rendered, seen.laid, seen.tree, seen.theme, seen.k(), at, self.session.as_ref());
                 let payload = PointerEventPayload {
                     phase: PointerPhase::Down,
                     button: to_contract_button(button),
@@ -1235,7 +1251,7 @@ impl Input {
                 let c_mods = to_contract_modifiers(modifiers);
                 let (surface_x, surface_y) = sanitize_surface_coords(at);
                 let (over_surface, hit_target) =
-                    hit::pointer_hit(seen.rendered, seen.laid, seen.tree, seen.k(), at, self.session.as_ref());
+                    hit::pointer_hit(seen.rendered, seen.laid, seen.tree, seen.theme, seen.k(), at, self.session.as_ref());
                 let rect = placed_rect(seen.rendered, node);
                 let (x, y, local_x, local_y, width, height) = match rect {
                     Some(r) => {
@@ -1307,7 +1323,7 @@ impl Input {
                     _ => payload,
                 };
                 let (over_surface, hit_target) =
-                    hit::pointer_hit(seen.rendered, seen.laid, seen.tree, seen.k(), at, self.session.as_ref());
+                    hit::pointer_hit(seen.rendered, seen.laid, seen.tree, seen.theme, seen.k(), at, self.session.as_ref());
                 self.pointer.press = Some(Press::ItemDrag {
                     source_node: source_node.clone(),
                     declared_source,
@@ -1346,7 +1362,7 @@ impl Input {
             Some(Press::ItemDrag { cursor_at, over_surface, .. }) => {
                 *cursor_at = at;
                 *over_surface =
-                    hit::pointer_hit(seen.rendered, seen.laid, seen.tree, seen.k(), at, self.session.as_ref()).0;
+                    hit::pointer_hit(seen.rendered, seen.laid, seen.tree, seen.theme, seen.k(), at, self.session.as_ref()).0;
                 return Vec::new();
             }
             Some(Press::Drag { node, .. }) => {
@@ -1437,7 +1453,7 @@ impl Input {
             let c_mods = to_contract_modifiers(modifiers);
             let (surface_x, surface_y) = sanitize_surface_coords(at);
             let (over_surface, hit_target) =
-                hit::pointer_hit(seen.rendered, seen.laid, seen.tree, seen.k(), at, self.session.as_ref());
+                hit::pointer_hit(seen.rendered, seen.laid, seen.tree, seen.theme, seen.k(), at, self.session.as_ref());
             let (x, y, local_x, local_y, width, height) = match placed_rect(seen.rendered, &node) {
                 Some(rect) => {
                     let (x, y, lx, ly, w, h) = compute_local_coords(at, rect);
@@ -1488,7 +1504,7 @@ impl Input {
                 unreachable!();
             };
             let (over_surface, drop_target) =
-                hit::pointer_hit(seen.rendered, seen.laid, seen.tree, seen.k(), at, self.session.as_ref());
+                hit::pointer_hit(seen.rendered, seen.laid, seen.tree, seen.theme, seen.k(), at, self.session.as_ref());
             if let CommandRef::Id(cmd) = &drag_cfg.on_drop {
                 let (surface_x, surface_y) = sanitize_surface_coords(at);
                 let drag_payload = DragEventPayload {
@@ -1529,7 +1545,7 @@ impl Input {
             }
             Some(Press::PendingDrag { button_target: Some(pressed), .. }) => {
                 let ignored = self.session.is_none().then(|| seen.tree.session_ids());
-                if target(seen.rendered, seen.laid, seen.tree, &seen.tree.index(), ignored.as_ref(), at, seen.k()).as_ref() != Some(&pressed) {
+                if target(seen.rendered, seen.laid, seen.tree, seen.theme, &seen.tree.index(), ignored.as_ref(), at, seen.k()).as_ref() != Some(&pressed) {
                     return Vec::new();
                 }
                 Activation { node: pressed.node, kind: ActivationKind::Press }
@@ -1542,7 +1558,7 @@ impl Input {
             },
             Some(Press::Target(pressed)) => {
                 let ignored = self.session.is_none().then(|| seen.tree.session_ids());
-                if target(seen.rendered, seen.laid, seen.tree, &seen.tree.index(), ignored.as_ref(), at, seen.k()).as_ref() != Some(&pressed) {
+                if target(seen.rendered, seen.laid, seen.tree, seen.theme, &seen.tree.index(), ignored.as_ref(), at, seen.k()).as_ref() != Some(&pressed) {
                     return Vec::new();
                 }
                 match pressed.control {
@@ -1556,7 +1572,7 @@ impl Input {
             Some(Press::SessionRow(row_id)) => {
                 let Some(session) = &self.session else { return Vec::new() };
                 let index = seen.tree.index();
-                let Some(Reach::Node(i)) = reach(seen.rendered, seen.laid, seen.tree, &index, None, at, seen.k()) else {
+                let Some(Reach::Node(i)) = reach(seen.rendered, seen.laid, seen.tree, seen.theme, &index, None, at, seen.k()) else {
                     return Vec::new();
                 };
                 let Some((hit_id, row)) = session.target(seen.laid, i) else {
@@ -1693,7 +1709,7 @@ fn wheel(
     let index = seen.tree.index();
     let ignored = session.is_none().then(|| seen.tree.session_ids());
     if owners.commands.confirming().is_some() {
-        let node = match reach(seen.rendered, seen.laid, seen.tree, &index, ignored.as_ref(), at, seen.k()) {
+        let node = match reach(seen.rendered, seen.laid, seen.tree, seen.theme, &index, ignored.as_ref(), at, seen.k()) {
             Some(Reach::Node(i) | Reach::Scrim(i)) => Some(seen.laid.nodes[i].id.clone()),
             None => None,
         };
@@ -1705,7 +1721,7 @@ fn wheel(
         }];
     }
     let floor = hit::modal_floor(seen.laid, &index);
-    let Some(Reach::Node(start)) = reach(seen.rendered, seen.laid, seen.tree, &index, ignored.as_ref(), at, seen.k()) else {
+    let Some(Reach::Node(start)) = reach(seen.rendered, seen.laid, seen.tree, seen.theme, &index, ignored.as_ref(), at, seen.k()) else {
         return Vec::new();
     };
     if let Some(session) = session

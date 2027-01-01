@@ -200,7 +200,7 @@ impl Rig {
 
     fn send(&mut self, event: InputEvent) -> Vec<Diagnostic> {
         let theme = Theme::std();
-        let seen = Seen { rendered: &self.rendered, laid: &self.laid, tree: &self.tree, scale: self.scale, line: theme.text["body"].size, scrollbar: theme.scrollbar };
+        let seen = Seen { rendered: &self.rendered, laid: &self.laid, tree: &self.tree, scale: self.scale, line: theme.text["body"].size, scrollbar: theme.scrollbar, theme: &theme };
         let mut text_measure = Boxes;
         let mut clipboard = None;
         let mut owners = Owners {
@@ -279,13 +279,15 @@ fn device_k(rig: &Rig) -> f32 {
 
 /// The node, or the modal whose scrim it is, that a point reaches.
 fn hit_node(rig: &Rig, at: (f32, f32)) -> Option<String> {
-    match reach(&rig.rendered, &rig.laid, &rig.tree, &index_of(rig), None, at, device_k(rig))? {
+    let theme = Theme::std();
+    match reach(&rig.rendered, &rig.laid, &rig.tree, &theme, &index_of(rig), None, at, device_k(rig))? {
         Reach::Node(i) | Reach::Scrim(i) => Some(rig.laid.nodes[i].id.as_str().to_string()),
     }
 }
 
 fn rig_target(rig: &Rig, at: (f32, f32)) -> Option<Target> {
-    target(&rig.rendered, &rig.laid, &rig.tree, &index_of(rig), None, at, device_k(rig))
+    let theme = Theme::std();
+    target(&rig.rendered, &rig.laid, &rig.tree, &theme, &index_of(rig), None, at, device_k(rig))
 }
 
 // ----- hit-testing agrees with the laid geometry -----
@@ -340,7 +342,7 @@ fn every_visible_node_is_reached_inside_its_own_visible_rect() {
                 let Some(seen) = placed.visible.filter(|r| r.w >= 1.0 && r.h >= 1.0) else { continue };
                 let at = inside(seen);
                 let hit = hit_node(&rig, at);
-                let over = super::hit::pointer_hit(&rig.rendered, &rig.laid, &rig.tree, device_k(&rig), at, None).0;
+                let over = super::hit::pointer_hit(&rig.rendered, &rig.laid, &rig.tree, &Theme::std(), device_k(&rig), at, None).0;
                 assert_eq!(hit.is_some(), over, "{mode:?} {}: hit_node and pointer_hit.over_surface disagree at {at:?}", document.label.as_str());
                 if let Some(hit) = hit {
                     checked_claimed += 1;
@@ -357,7 +359,7 @@ fn every_visible_node_is_reached_inside_its_own_visible_rect() {
                     assert!(
                         is_transparent_overlay
                             || super::hit::in_ignored_subtree(&rig.laid, &index, i)
-                            || !super::hit::node_claims_surface(&rig.tree, &style_map, laid_node, node, device_k(&rig)),
+                            || !super::hit::node_claims_surface(&rig.tree, &Theme::std(), &style_map, laid_node, node, device_k(&rig)),
                         "{mode:?} {}: claimed node {} was not hit at {at:?}",
                         document.label.as_str(),
                         placed.id.as_str()
@@ -1338,6 +1340,7 @@ fn scrolled_interactive_node_uses_scrolled_placed_rect_and_hit_helpers_across_mo
                 &rig.rendered,
                 &rig.laid,
                 &rig.tree,
+                &Theme::std(),
                 k,
                 click_at,
                 PointerButton::Primary,
@@ -1351,6 +1354,7 @@ fn scrolled_interactive_node_uses_scrolled_placed_rect_and_hit_helpers_across_mo
                 &rig.rendered,
                 &rig.laid,
                 &rig.tree,
+                &Theme::std(),
                 &rig.scroll,
                 k,
                 16.0,
@@ -1388,6 +1392,7 @@ fn scrolled_interactive_node_uses_scrolled_placed_rect_and_hit_helpers_across_mo
                 &rig.rendered,
                 &rig.laid,
                 &rig.tree,
+                &Theme::std(),
                 &rig.scroll,
                 k,
                 16.0,
@@ -1430,6 +1435,7 @@ fn wheel_hits_node_respects_nearer_child_on_wheel_and_modal_floor() {
         &rig.rendered,
         &rig.laid,
         &rig.tree,
+        &Theme::std(),
         &rig.scroll,
         1.0,
         16.0,
@@ -1444,6 +1450,7 @@ fn wheel_hits_node_respects_nearer_child_on_wheel_and_modal_floor() {
         &rig.rendered,
         &rig.laid,
         &rig.tree,
+        &Theme::std(),
         &rig.scroll,
         1.0,
         16.0,
@@ -1495,11 +1502,11 @@ fn pointer_hit_handles_session_overlay_ghost_guard_and_modal_floor_ignore_defens
     let empty_pt = (350.0, 280.0);
 
     // Open session: dropdown reports (true, None) and never leaks under-drop!
-    assert_eq!(super::hit::pointer_hit(&rig.rendered, &rig.laid, &rig.tree, 1.0, row_pt, Some(&session)), (true, None));
-    assert_eq!(super::hit::pointer_hit(&rig.rendered, &rig.laid, &rig.tree, 1.0, empty_pt, Some(&session)), (false, None));
+    assert_eq!(super::hit::pointer_hit(&rig.rendered, &rig.laid, &rig.tree, &Theme::std(), 1.0, row_pt, Some(&session)), (true, None));
+    assert_eq!(super::hit::pointer_hit(&rig.rendered, &rig.laid, &rig.tree, &Theme::std(), 1.0, empty_pt, Some(&session)), (false, None));
 
     // Ghost session (session = None before redraw): ignores ghost overlay and hits under-drop!
-    let (over_ghost, target_ghost) = super::hit::pointer_hit(&rig.rendered, &rig.laid, &rig.tree, 1.0, row_pt, None);
+    let (over_ghost, target_ghost) = super::hit::pointer_hit(&rig.rendered, &rig.laid, &rig.tree, &Theme::std(), 1.0, row_pt, None);
     assert!(over_ghost);
     assert_eq!(target_ghost.expect("under-drop visible when session closed").node, "under-drop");
 

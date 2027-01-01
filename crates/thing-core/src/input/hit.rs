@@ -12,10 +12,11 @@ use thing_contract::{CommandRef, CursorIcon, HitMode, Node, PointerHitTarget, Wh
 use super::event::PointerButton;
 use super::pointer::{Press, can_scroll_axis};
 use super::session::SessionOverlay;
-use crate::bind::{Bound, BoundTree, Field, common, tooltip_node};
+use crate::bind::{Bound, BoundTree, Field, ResolvedColor, common, tooltip_node};
 use crate::command::{Commands, compute_local_coords, fin, node_on_pointer, node_on_wheel};
 use crate::layout::{LaidNode, LaidTree, Rect};
 use crate::render::{FocusView, Rendered, ScrollOffsets, TooltipView, build_style_map, resolve_node_style};
+use crate::theme::Theme;
 
 /// The pointer cursor shape core asks the host to display.
 #[repr(u32)]
@@ -139,26 +140,75 @@ pub(super) fn in_ignored_subtree(laid: &LaidTree, index: &HashMap<&String, &Node
     false
 }
 
-fn fill_is_visible(fill: &thing_contract::FillPaint) -> bool {
-    !matches!(
-        fill,
-        thing_contract::FillPaint::Solid(solid)
-            if matches!(solid.color, thing_contract::ColorVal::Rgba(rgba) if rgba.a.get() == 0)
-    )
+fn color_val_is_visible(
+    tree: &BoundTree,
+    theme: &Theme,
+    node_id: &str,
+    color: &thing_contract::ColorVal,
+) -> bool {
+    match tree.resolve_color(node_id, color) {
+        Ok(ResolvedColor::Rgba(rgba)) => rgba.a.get() > 0,
+        Ok(ResolvedColor::Absent) => false,
+        Ok(ResolvedColor::Error) => true,
+        Err(token) => theme.color(token).map_or(true, |c| c.a.get() > 0),
+    }
 }
 
-fn static_fill_is_visible(fill: &thing_contract::StaticFillPaint) -> bool {
-    !matches!(
-        fill,
-        thing_contract::StaticFillPaint::Solid(solid)
-            if matches!(solid.color, thing_contract::ColorRef::Rgba(rgba) if rgba.a.get() == 0)
-    )
+fn color_ref_is_visible(theme: &Theme, color: &thing_contract::ColorRef) -> bool {
+    theme.resolve(color).map_or(true, |c| c.a.get() > 0)
+}
+
+fn fill_is_visible(
+    tree: &BoundTree,
+    theme: &Theme,
+    node_id: &str,
+    fill: &thing_contract::FillPaint,
+) -> bool {
+    match fill {
+        thing_contract::FillPaint::Solid(solid) => color_val_is_visible(tree, theme, node_id, &solid.color),
+        thing_contract::FillPaint::Gradient(grad) => grad
+            .stops
+            .iter()
+            .any(|stop| color_val_is_visible(tree, theme, node_id, &stop.color)),
+    }
+}
+
+fn static_fill_is_visible(theme: &Theme, fill: &thing_contract::StaticFillPaint) -> bool {
+    match fill {
+        thing_contract::StaticFillPaint::Solid(solid) => color_ref_is_visible(theme, &solid.color),
+        thing_contract::StaticFillPaint::Gradient(grad) => {
+            grad.stops.iter().any(|stop| color_ref_is_visible(theme, &stop.color))
+        }
+    }
+}
+
+fn border_is_visible(
+    tree: &BoundTree,
+    theme: &Theme,
+    node_id: &str,
+    border: Option<&thing_contract::Border>,
+    class_base: Option<&thing_contract::StyleOverride>,
+    k: f32,
+) -> bool {
+    match border.and_then(|b| crate::render::border_stroke(tree, node_id, b, k)) {
+        Some((fill, _)) => fill_is_visible(tree, theme, node_id, fill),
+        None => class_base.and_then(|cb| cb.border.as_ref()).is_some_and(|sb| {
+            let w = sb.width.get();
+            let width = w as f32;
+            w.is_finite()
+                && width.is_finite()
+                && width > 0.0
+                && width * k <= crate::layout::MAX_DEVICE
+                && static_fill_is_visible(theme, &sb.fill)
+        }),
+    }
 }
 
 /// Unified visual/interactive surface-claim predicate shared by `reach()`, `pointer_hit()`, and
 /// idle `HostHints::wants_pointer` / `HostHints::over_surface`.
 pub(super) fn node_claims_surface(
     tree: &BoundTree,
+    theme: &Theme,
     style_map: &HashMap<&str, &thing_contract::StyleClass>,
     laid_node: &LaidNode,
     node: &Node,
@@ -187,12 +237,11 @@ pub(super) fn node_claims_surface(
         || match node {
             Node::Box(b) => {
                 let bg_visible = match b.paint.background.as_ref() {
-                    Some(fill) => fill_is_visible(fill),
-                    None => class_base.is_some_and(|cb| cb.background.as_ref().is_some_and(static_fill_is_visible)),
+                    Some(fill) => fill_is_visible(tree, theme, &laid_node.id, fill),
+                    None => class_base
+                        .is_some_and(|cb| cb.background.as_ref().is_some_and(|fill| static_fill_is_visible(theme, fill))),
                 };
-                bg_visible
-                    || class_base.is_some_and(|cb| cb.border.is_some())
-                    || b.paint.border.as_ref().and_then(|border| crate::render::border_stroke(tree, &laid_node.id, border, k)).is_some()
+                bg_visible || border_is_visible(tree, theme, &laid_node.id, b.paint.border.as_ref(), class_base, k)
             }
             Node::Image(_) | Node::Plot(_) | Node::Embed(_) | Node::Use(_) => true,
             Node::Path(p) => {
@@ -223,10 +272,12 @@ pub(super) fn modal_floor(laid: &LaidTree, index: &HashMap<&String, &Node>) -> u
         .map_or(0, |m| m + 1)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn reach(
     rendered: &Rendered,
     laid: &LaidTree,
     tree: &BoundTree,
+    theme: &Theme,
     index: &HashMap<&String, &Node>,
     ignore: Option<&HashSet<&String>>,
     point: (f32, f32),
@@ -253,7 +304,7 @@ pub(super) fn reach(
                 && !transparent(i)
                 && placed.visible.is_some_and(|seen| covers(seen, point, k))
                 && !in_ignored_subtree(laid, index, i)
-                && index.get(&laid.nodes[i].id).copied().is_some_and(|node| node_claims_surface(tree, &style_map, &laid.nodes[i], node, k))
+                && index.get(&laid.nodes[i].id).copied().is_some_and(|node| node_claims_surface(tree, theme, &style_map, &laid.nodes[i], node, k))
         });
     match (top, modal) {
         (Some(placed), _) => Some(Reach::Node(placed.laid_index)),
@@ -288,16 +339,18 @@ fn nearest_control(laid: &LaidTree, index: &HashMap<&String, &Node>, start: usiz
 /// The node `point` activates: the nearest activatable node at or above the topmost one under it
 /// (a Button's label hits the Button), or a modal's scrim. A point on a Box, on text outside a
 /// control or on a non-modal overlay's root targets nothing.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn target(
     rendered: &Rendered,
     laid: &LaidTree,
     tree: &BoundTree,
+    theme: &Theme,
     index: &HashMap<&String, &Node>,
     ignore: Option<&HashSet<&String>>,
     point: (f32, f32),
     k: f32,
 ) -> Option<Target> {
-    match reach(rendered, laid, tree, index, ignore, point, k)? {
+    match reach(rendered, laid, tree, theme, index, ignore, point, k)? {
         Reach::Scrim(m) => Some(Target { node: laid.nodes[m].id.clone(), control: Control::Scrim }),
         Reach::Node(i) => nearest_control(laid, index, i),
     }
@@ -313,6 +366,7 @@ pub(super) fn resolve_down_hit(
     rendered: &Rendered,
     laid: &LaidTree,
     tree: &BoundTree,
+    theme: &Theme,
     index: &HashMap<&String, &Node>,
     ignore: Option<&HashSet<&String>>,
     point: (f32, f32),
@@ -321,7 +375,7 @@ pub(super) fn resolve_down_hit(
     commands: Option<(&Commands, &str)>,
 ) -> Option<DownHit> {
     let floor = modal_floor(laid, index);
-    match reach(rendered, laid, tree, index, ignore, point, k)? {
+    match reach(rendered, laid, tree, theme, index, ignore, point, k)? {
         Reach::Scrim(m) => match button {
             PointerButton::Primary => Some(DownHit::Control(Target { node: laid.nodes[m].id.clone(), control: Control::Scrim })),
             PointerButton::Middle | PointerButton::Secondary => None,
@@ -379,6 +433,7 @@ pub(crate) fn pointer_hit(
     rendered: &Rendered,
     laid: &LaidTree,
     tree: &BoundTree,
+    theme: &Theme,
     k: f32,
     at: (f32, f32),
     session: Option<&SessionOverlay>,
@@ -390,13 +445,13 @@ pub(crate) fn pointer_hit(
     let session_ids = tree.session_ids();
     if session.is_some()
         && !session_ids.is_empty()
-        && let Some(Reach::Node(i)) = reach(rendered, laid, tree, &index, None, at, k)
+        && let Some(Reach::Node(i)) = reach(rendered, laid, tree, theme, &index, None, at, k)
         && session_ids.contains(&laid.nodes[i].id)
     {
         return (true, None);
     }
     let floor = modal_floor(laid, &index);
-    match reach(rendered, laid, tree, &index, Some(&session_ids), at, k) {
+    match reach(rendered, laid, tree, theme, &index, Some(&session_ids), at, k) {
         None => (false, None),
         Some(Reach::Scrim(_)) => (true, None),
         Some(Reach::Node(i)) => {
@@ -444,6 +499,7 @@ pub(crate) fn would_start_pointer_press(
     rendered: &Rendered,
     laid: &LaidTree,
     tree: &BoundTree,
+    theme: &Theme,
     k: f32,
     at: (f32, f32),
     button: PointerButton,
@@ -456,7 +512,7 @@ pub(crate) fn would_start_pointer_press(
     let index = tree.index();
     let ignored = tree.session_ids();
     matches!(
-        resolve_down_hit(rendered, laid, tree, &index, Some(&ignored), at, button, k, None),
+        resolve_down_hit(rendered, laid, tree, theme, &index, Some(&ignored), at, button, k, None),
         Some(DownHit::Pointer { .. })
     )
 }
@@ -470,6 +526,7 @@ pub(crate) fn wheel_hits_node(
     rendered: &Rendered,
     laid: &LaidTree,
     tree: &BoundTree,
+    theme: &Theme,
     scroll: &ScrollOffsets,
     k: f32,
     line: f32,
@@ -483,7 +540,7 @@ pub(crate) fn wheel_hits_node(
     let index = tree.index();
     let floor = modal_floor(laid, &index);
     let ignored = session.is_none().then(|| tree.session_ids());
-    let Some(Reach::Node(start)) = reach(rendered, laid, tree, &index, ignored.as_ref(), at, k) else {
+    let Some(Reach::Node(start)) = reach(rendered, laid, tree, theme, &index, ignored.as_ref(), at, k) else {
         return false;
     };
     if let Some(session) = session
@@ -538,10 +595,12 @@ pub(crate) fn tooltip_view_for<'a>(tree: &'a BoundTree, node_id: &str) -> Option
 /// Collect the hovered ancestor chain, active `:drag_over` `DropTarget` chain, and nearest
 /// non-empty tooltipped ancestor node ID at logical point `at` (stopped at `modal_floor`,
 /// skipping `HitMode::Ignore` subtrees).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn hover_state_at(
     rendered: &Rendered,
     laid: &LaidTree,
     tree: &BoundTree,
+    theme: &Theme,
     k: f32,
     at: (f32, f32),
     session: Option<&SessionOverlay>,
@@ -550,7 +609,7 @@ pub(super) fn hover_state_at(
     let index = tree.index();
     let floor = modal_floor(laid, &index);
     let ignored = session.is_none().then(|| tree.session_ids());
-    let Some(Reach::Node(start)) = reach(rendered, laid, tree, &index, ignored.as_ref(), at, k) else {
+    let Some(Reach::Node(start)) = reach(rendered, laid, tree, theme, &index, ignored.as_ref(), at, k) else {
         return (Vec::new(), Vec::new(), None);
     };
     let mut hovered = Vec::new();
@@ -720,10 +779,12 @@ pub(super) fn scrollbar_bar_for_node(
     if vertical { geom.vertical } else { geom.horizontal }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn scrollbar_hit_at(
     rendered: &Rendered,
     laid: &LaidTree,
     tree: &BoundTree,
+    theme: &Theme,
     scroll: &ScrollOffsets,
     scrollbar_thickness: f32,
     k: f32,
@@ -736,7 +797,7 @@ pub(super) fn scrollbar_hit_at(
     let index = tree.index();
     let floor = modal_floor(laid, &index);
     let ignored = session.is_none().then(|| tree.session_ids());
-    let start = match reach(rendered, laid, tree, &index, ignored.as_ref(), point, k)? {
+    let start = match reach(rendered, laid, tree, theme, &index, ignored.as_ref(), point, k)? {
         Reach::Node(i) => i,
         Reach::Scrim(_) => return None,
     };
@@ -815,6 +876,7 @@ pub(super) fn hints(
     rendered: &Rendered,
     laid: &LaidTree,
     tree: &BoundTree,
+    theme: &Theme,
     k: f32,
     point: Option<(f32, f32)>,
     press: Option<&Press>,
@@ -835,11 +897,11 @@ pub(super) fn hints(
 
     let (point_has_pointer_handler, point_has_wheel) = if let Some(session) = session {
         let hits_session = point.is_some_and(|at| {
-            matches!(reach(rendered, laid, tree, &index, None, at, k), Some(Reach::Node(i)) if session.contains(laid, i))
+            matches!(reach(rendered, laid, tree, theme, &index, None, at, k), Some(Reach::Node(i)) if session.contains(laid, i))
         });
         (false, hits_session)
     } else {
-        match point.and_then(|at| reach(rendered, laid, tree, &index, Some(&tree.session_ids()), at, k)) {
+        match point.and_then(|at| reach(rendered, laid, tree, theme, &index, Some(&tree.session_ids()), at, k)) {
             Some(Reach::Node(i)) => ancestor_interactive_handlers(laid, &index, i, floor),
             _ => (false, false),
         }
@@ -848,7 +910,7 @@ pub(super) fn hints(
     let wants_wheel = point_has_wheel;
     let wants_pointer_handler = matches!(press, Some(Press::Pointer { .. })) || point_has_pointer_handler;
 
-    let over_surface = point.is_some_and(|pt| pointer_hit(rendered, laid, tree, k, pt, session).0);
+    let over_surface = point.is_some_and(|pt| pointer_hit(rendered, laid, tree, theme, k, pt, session).0);
     let dragging_node = press.and_then(|p| match p {
         Press::ItemDrag { source_node, .. } => Some(source_node.as_str()),
         _ => None,
@@ -869,7 +931,7 @@ pub(super) fn hints(
 
     let drop_cursor_at = |point: Option<(f32, f32)>| {
         point.and_then(|at| {
-            let Reach::Node(i) = reach(rendered, laid, tree, &index, Some(&tree.session_ids()), at, k)? else {
+            let Reach::Node(i) = reach(rendered, laid, tree, theme, &index, Some(&tree.session_ids()), at, k)? else {
                 return None;
             };
             let mut cur = Some(i);
@@ -966,7 +1028,7 @@ pub(super) fn hints(
         };
         (true, cursor)
     } else if let Some(session) = session {
-        let cursor = match point.and_then(|at| reach(rendered, laid, tree, &index, None, at, k)) {
+        let cursor = match point.and_then(|at| reach(rendered, laid, tree, theme, &index, None, at, k)) {
             Some(Reach::Node(i)) if session.contains(laid, i) && session.row_index(laid, i).is_some() => CursorShape::Pointer,
             _ => CursorShape::Default,
         };
@@ -974,7 +1036,7 @@ pub(super) fn hints(
     } else {
         match point {
             None => (floor > 0, CursorShape::Default),
-            Some(at) => match reach(rendered, laid, tree, &index, Some(&tree.session_ids()), at, k) {
+            Some(at) => match reach(rendered, laid, tree, theme, &index, Some(&tree.session_ids()), at, k) {
                 None => (false, CursorShape::Default),
                 Some(Reach::Scrim(_)) => (true, CursorShape::Default),
                 Some(Reach::Node(i)) => {
