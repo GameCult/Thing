@@ -1196,6 +1196,24 @@ impl WebHost {
         self.core.clear_focus();
     }
 
+    pub fn reset_drafts(&mut self) {
+        self.core.reset_drafts(None);
+    }
+
+    pub fn would_start_pointer_press(&self, x: f32, y: f32, button: u8, fresh: bool) -> bool {
+        if !x.is_finite() || !y.is_finite() {
+            return false;
+        }
+        let Ok(btn) = decode_button(u32::from(button)) else {
+            return false;
+        };
+        if fresh {
+            self.core.would_start_pointer_press_fresh((x, y), btn)
+        } else {
+            self.core.would_start_pointer_press((x, y), btn)
+        }
+    }
+
     pub fn wants_wheel_delta(&self, x: f32, y: f32, dx: f32, dy: f32) -> bool {
         self.core.wants_wheel_delta(x, y, dx, dy)
     }
@@ -1415,7 +1433,10 @@ impl WebHost {
         if !x.is_finite() || !y.is_finite() {
             return Err("pointer coordinates must be finite".into());
         }
-        let hints = self.core.host_hints(Some((x, y)));
+        let mut hints = self.core.host_hints(Some((x, y)));
+        if !self.pending.is_empty() {
+            hints.wants_keyboard = self.core.pending_wants_keyboard(&self.pending, hints.wants_keyboard);
+        }
         Ok(WebHostHints {
             wants_pointer: hints.wants_pointer,
             wants_wheel: hints.wants_wheel,
@@ -2324,6 +2345,14 @@ impl ThingWeb {
 
     pub fn clear_focus(&mut self) {
         self.0.clear_focus();
+    }
+
+    pub fn reset_drafts(&mut self) {
+        self.0.reset_drafts();
+    }
+
+    pub fn would_start_pointer_press(&self, x: f32, y: f32, button: u8, fresh: bool) -> bool {
+        self.0.would_start_pointer_press(x, y, button, fresh)
     }
 
     pub fn wants_wheel_delta(&self, x: f32, y: f32, dx: f32, dy: f32) -> bool {
@@ -4915,5 +4944,29 @@ mod tests {
         assert!(!host.wants_wheel_delta(10.0, 10.0, 0.0, -10.0));
         assert!(host.wants_wheel_delta(10.0, 10.0, 0.0, 10.0));
         assert!(!host.wants_wheel_delta(f32::NAN, 10.0, 0.0, 10.0));
+
+        // Synchronous host_hints_at reflects pending PointerDown on TextInput BEFORE frame() runs!
+        assert!(!host.host_hints_at(ti_x, ti_y).unwrap().wants_keyboard());
+        host.push_pointer_down(ti_x, ti_y, BUTTON_PRIMARY, 0).unwrap();
+        assert!(
+            host.host_hints_at(ti_x, ti_y).unwrap().wants_keyboard(),
+            "host_hints_at must reflect pending TextInput focus without 1-frame rAF lag"
+        );
+        let _ = host.frame(400, 300.0, 200.0, 1.0).unwrap();
+        host.push_text("draft".into());
+        let f_draft = host.frame(416, 300.0, 200.0, 1.0).unwrap();
+        assert_eq!(f_draft.ime_text(), "draftabc");
+
+        // reset_drafts clears typed draft back to initial while keeping focus & surface.
+        host.reset_drafts();
+        let f_cleared = host.frame(432, 300.0, 200.0, 1.0).unwrap();
+        assert!(f_cleared.ime_active());
+        assert_eq!(f_cleared.ime_text(), "abc");
+
+        // would_start_pointer_press rejects TextInput (control) and non-finite coords,
+        // and reports true only over on_pointer targets.
+        assert!(!host.would_start_pointer_press(ti_x, ti_y, BUTTON_PRIMARY as u8, false));
+        assert!(!host.would_start_pointer_press(f32::NAN, ti_y, BUTTON_PRIMARY as u8, false));
+        assert!(!host.would_start_pointer_press(ti_x, ti_y, 99, false));
     }
 }

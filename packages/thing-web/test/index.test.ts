@@ -2144,3 +2144,233 @@ test("renderTick reads frame.bytes() once and MountedThingWeb exposes scrollTo/t
     (globalThis as unknown as { Image?: unknown }).Image = prevImage;
   }
 });
+
+test("H10b passthrough sets and restores container pointerEvents when container !== passthroughTarget, and preserves it when equal", () => {
+  const prevRO = globalThis.ResizeObserver;
+  (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = class {
+    observe(): void {}
+    disconnect(): void {}
+  };
+
+  try {
+    const win = new FakeWindow();
+    const doc = new FakeDomDocument();
+    doc.defaultView = win;
+
+    const stage = doc.createElement("div");
+    const overlayContainer = doc.createElement("div");
+    overlayContainer.style.pointerEvents = "auto";
+    stage.appendChild(overlayContainer);
+
+    const makeStubHost = (): ThingWebLike => ({
+      font_upem: () => 1000,
+      glyph_outline: () => undefined,
+      register_font: () => 0,
+      set_theme: () => {},
+      apply_ws_frame: () => false,
+      reset_store: () => {},
+      show_surface_key: () => {},
+      clear_surface: () => {},
+      push_key: () => {},
+      push_text: () => {},
+      push_compose: () => {},
+      push_pointer_down: () => {},
+      push_pointer_move: () => {},
+      push_pointer_up: () => {},
+      push_pointer_cancel: () => {},
+      push_cursor_left: () => {},
+      push_wheel: () => {},
+      push_focus: () => {},
+      confirm: () => {},
+      confirming: () => undefined,
+      resume: () => {},
+      frame: () => emptyFrame(),
+    });
+
+    // Case 1: container !== passthroughTarget -> sets container.style.pointerEvents = "none" and restores in dispose().
+    const mountedDiff = mountThingWeb({
+      container: overlayContainer as unknown as HTMLElement,
+      host: makeStubHost(),
+      passthrough: true,
+      eventTarget: stage as unknown as EventTarget,
+    });
+    assert.equal(overlayContainer.style.pointerEvents, "none");
+    mountedDiff.dispose();
+    assert.equal(overlayContainer.style.pointerEvents, "auto");
+
+    // Case 2: container === passthroughTarget -> leaves container.style.pointerEvents untouched.
+    const selfContainer = doc.createElement("div");
+    selfContainer.style.pointerEvents = "auto";
+    const mountedSame = mountThingWeb({
+      container: selfContainer as unknown as HTMLElement,
+      host: makeStubHost(),
+      passthrough: true,
+      eventTarget: selfContainer as unknown as EventTarget,
+    });
+    assert.equal(selfContainer.style.pointerEvents, "auto");
+    mountedSame.dispose();
+    assert.equal(selfContainer.style.pointerEvents, "auto");
+  } finally {
+    (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = prevRO;
+  }
+});
+
+test("H10b synchronous wantsKeyboard after pointerdown prevents default before rAF with zero double-entry", () => {
+  const prevRO = globalThis.ResizeObserver;
+  (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = class {
+    observe(): void {}
+    disconnect(): void {}
+  };
+
+  try {
+    for (const passthrough of [false, true]) {
+      const win = new FakeWindow();
+      const doc = new FakeDomDocument();
+      doc.defaultView = win;
+
+      const stage = doc.createElement("div");
+      const container = doc.createElement("div");
+      stage.appendChild(container);
+
+      let wantsKb = false;
+      const pushedKeys: Array<[number, number]> = [];
+      const pushedTexts: string[] = [];
+
+      const host: ThingWebLike = {
+        font_upem: () => 1000,
+        glyph_outline: () => undefined,
+        register_font: () => 0,
+        set_theme: () => {},
+        apply_ws_frame: () => false,
+        reset_store: () => {},
+        show_surface_key: () => {},
+        clear_surface: () => {},
+        push_key: (kind, code) => {
+          pushedKeys.push([kind, code]);
+          if (kind === 5) {
+            // KEY_ESCAPE blurs focused TextInput
+            wantsKb = false;
+          }
+        },
+        push_text: (t) => pushedTexts.push(t),
+        push_compose: () => {},
+        push_pointer_down: () => {
+          // Clicking TextInput sets wants_keyboard synchronously on the pending state.
+          wantsKb = true;
+        },
+        push_pointer_move: () => {},
+        push_pointer_up: () => {},
+        push_pointer_cancel: () => {},
+        push_cursor_left: () => {},
+        push_wheel: () => {},
+        push_focus: () => {},
+        confirm: () => {},
+        confirming: () => undefined,
+        resume: () => {},
+        host_hints_at: (): WebHostHintsLike => ({
+          wants_pointer: true,
+          wants_wheel: false,
+          wants_pointer_handler: false,
+          over_surface: true,
+          wants_keyboard: wantsKb,
+          cursor_shape: CURSOR_TEXT,
+          dragging: false,
+          drag_over_surface: false,
+        }),
+        frame: () => ({
+          ...emptyFrame(),
+          over_surface: () => true,
+          wants_keyboard: () => wantsKb,
+        }),
+      };
+
+      const mounted = mountThingWeb({
+        container: container as unknown as HTMLElement,
+        host,
+        passthrough,
+        eventTarget: stage as unknown as EventTarget,
+      });
+      const uiCanvas = mounted.canvas as unknown as FakeDomElement;
+      const ta = container.children.find((c) => c.tagName === "TEXTAREA")!;
+
+      // Flush initial mount frame so lastWantsKeyboard starts false.
+      win.flushRaf();
+      assert.equal(wantsKb, false);
+
+      // Click TextInput (DO NOT flush rAF yet!).
+      if (passthrough) {
+        stage.dispatch("pointerdown", { clientX: 50, clientY: 12, button: 0, pointerId: 1 });
+      } else {
+        uiCanvas.dispatch("pointerdown", { clientX: 50, clientY: 12, button: 0, pointerId: 1 });
+      }
+
+      // Immediately dispatch keydown BEFORE rAF fires: must call preventDefault() and push_text once!
+      let prevented = false;
+      uiCanvas.dispatch("keydown", {
+        key: "w",
+        isComposing: false,
+        keyCode: 87,
+        repeat: false,
+        shiftKey: false,
+        ctrlKey: false,
+        altKey: false,
+        metaKey: false,
+        preventDefault: () => {
+          prevented = true;
+        },
+      });
+      assert.equal(
+        prevented,
+        true,
+        `passthrough=${passthrough}: keydown right after TextInput click before rAF must call preventDefault()`,
+      );
+      assert.deepEqual(pushedTexts, ["w"]);
+      assert.equal(pushedKeys.length, 1);
+
+      // Even if textarea had an input event while active=false before rAF, no double-entry occurs.
+      ta.dispatch("input", { data: "w", isComposing: false });
+      assert.deepEqual(pushedTexts, ["w"]);
+
+      // Pressing Escape synchronously updates lastWantsKeyboard to false before rAF so next 'w' does not preventDefault.
+      let escPrevented = false;
+      uiCanvas.dispatch("keydown", {
+        key: "Escape",
+        isComposing: false,
+        keyCode: 27,
+        repeat: false,
+        shiftKey: false,
+        ctrlKey: false,
+        altKey: false,
+        metaKey: false,
+        preventDefault: () => {
+          escPrevented = true;
+        },
+      });
+      assert.equal(escPrevented, true);
+
+      let postEscPrevented = false;
+      uiCanvas.dispatch("keydown", {
+        key: "w",
+        isComposing: false,
+        keyCode: 87,
+        repeat: false,
+        shiftKey: false,
+        ctrlKey: false,
+        altKey: false,
+        metaKey: false,
+        preventDefault: () => {
+          postEscPrevented = true;
+        },
+      });
+      assert.equal(
+        postEscPrevented,
+        false,
+        `passthrough=${passthrough}: keydown after Escape before rAF must release preventDefault()`,
+      );
+
+      mounted.dispose();
+    }
+  } finally {
+    (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = prevRO;
+  }
+});

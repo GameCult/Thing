@@ -195,13 +195,24 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
   canvas.style.outline = "none";
   canvas.style.touchAction = "none";
   const passthrough = options.passthrough === true;
+  const passthroughTarget: EventTarget =
+    options.eventTarget ?? container.parentElement ?? win;
+  let prevContainerPointerEvents: string | null = null;
   if (passthrough) {
     canvas.style.pointerEvents = "none";
+    if ((container as EventTarget) !== passthroughTarget) {
+      prevContainerPointerEvents = container.style.pointerEvents ?? "";
+      container.style.pointerEvents = "none";
+    }
   }
   container.appendChild(canvas);
 
   const ctx = canvas.getContext("2d");
   if (!ctx) {
+    if (prevContainerPointerEvents !== null) {
+      container.style.pointerEvents = prevContainerPointerEvents;
+      prevContainerPointerEvents = null;
+    }
     canvas.remove();
     throw new Error("CanvasRenderingContext2D unavailable");
   }
@@ -223,8 +234,6 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
   let wasOverSurface = false;
   const utf8Decoder = new TextDecoder("utf-8");
 
-  const passthroughTarget: EventTarget =
-    options.eventTarget ?? container.parentElement ?? win;
   const passthroughTargetStyle =
     "style" in passthroughTarget &&
     typeof (passthroughTarget as { style?: unknown }).style === "object" &&
@@ -507,6 +516,10 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
       }
       wasOverSurface = hints?.overSurface ?? true;
       host.push_pointer_down(x, y, btn, encodeModifiers(ev));
+      const postHints = readHostHintsAt(host, x, y);
+      if (postHints !== null) {
+        lastWantsKeyboard = postHints.wantsKeyboard;
+      }
       scheduleFrame();
       return;
     }
@@ -522,6 +535,12 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
       }
     }
     host.push_pointer_down(x, y, btn, encodeModifiers(ev));
+    if (claim) {
+      const postHints = readHostHintsAt(host, x, y);
+      if (postHints !== null) {
+        lastWantsKeyboard = postHints.wantsKeyboard;
+      }
+    }
     scheduleFrame();
   };
 
@@ -691,6 +710,12 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
   const onKeyDown = (ev: KeyboardEvent): void => {
     if (ev.target !== canvas && !ime.isActiveElement(ev.target)) return;
     ime.handleKeyDown(ev);
+    if (ev.key === "Escape" && !ev.ctrlKey && !ev.altKey && !ev.metaKey) {
+      const postHints = readHostHintsAt(host, 0, 0);
+      if (postHints !== null) {
+        lastWantsKeyboard = postHints.wantsKeyboard;
+      }
+    }
   };
 
   const onFocusIn = (ev: FocusEvent): void => {
@@ -818,6 +843,10 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
     ime.dispose();
     ws?.dispose();
     resources.clear();
+    if (prevContainerPointerEvents !== null) {
+      container.style.pointerEvents = prevContainerPointerEvents;
+      prevContainerPointerEvents = null;
+    }
     canvas.remove();
   };
 
