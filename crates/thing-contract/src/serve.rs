@@ -33,11 +33,14 @@ use crate::keys::provider_of_surface_key;
 use crate::wire::ws::{self, Frame};
 use crate::wire::{
     self, CatalogMember, WIDGET_MANIFEST_KEY, WIDGET_MANIFEST_SCHEMA, encode_asset_catalog,
-    encode_result, encode_state, encode_surface, validate_widget_manifest,
+    encode_composition, encode_result, encode_state, encode_surface, validate_widget_manifest,
 };
-use crate::{AssetCatalog, CommandInvocation, CommandResult, Seq, SurfaceDocument, WidgetManifest};
+use crate::{
+    AssetCatalog, CommandInvocation, CommandResult, CompositionDocument, Seq, SurfaceDocument,
+    WidgetManifest,
+};
 
-const MAX_CLIENTS: usize = 64;
+const DEFAULT_MAX_CLIENTS: usize = 64;
 const CLIENT_QUEUE_CAP: usize = 256;
 const ACCEPT_POLL_MS: u64 = 10;
 const WS_READ_TIMEOUT_MS: u64 = 15;
@@ -49,9 +52,11 @@ pub struct ServeConfig {
     pub bind: SocketAddr,
     pub manifest: WidgetManifest,
     pub surfaces: Vec<SurfaceDocument>,
+    pub compositions: Vec<CompositionDocument>,
     pub asset_catalogs: Vec<AssetCatalog>,
     pub connection_guard: Option<ConnectionGuard>,
     pub allowed_origins: Vec<String>,
+    pub max_clients: usize,
     initial_schemas: BTreeMap<String, Vec<CatalogMember>>,
     initial_states: BTreeMap<(String, String), Vec<u8>>,
 }
@@ -66,12 +71,19 @@ impl ServeConfig {
             bind,
             manifest,
             surfaces,
+            compositions: Vec::new(),
             asset_catalogs: Vec::new(),
             connection_guard: None,
             allowed_origins: Vec::new(),
+            max_clients: DEFAULT_MAX_CLIENTS,
             initial_schemas: BTreeMap::new(),
             initial_states: BTreeMap::new(),
         }
+    }
+
+    pub fn with_composition(mut self, composition: CompositionDocument) -> Self {
+        self.compositions.push(composition);
+        self
     }
 
     pub fn with_asset_catalog(mut self, catalog: AssetCatalog) -> Self {
@@ -86,6 +98,11 @@ impl ServeConfig {
 
     pub fn allowed_origins(mut self, origins: Vec<String>) -> Self {
         self.allowed_origins = origins;
+        self
+    }
+
+    pub fn max_clients(mut self, max_clients: usize) -> Self {
+        self.max_clients = max_clients;
         self
     }
 
@@ -104,17 +121,19 @@ impl ServeConfig {
 struct ServerState {
     manifest: WidgetManifest,
     surfaces: Vec<SurfaceDocument>,
+    compositions: Vec<CompositionDocument>,
     published_surfaces: Arc<HashSet<String>>,
     asset_catalogs: Vec<AssetCatalog>,
     schemas: BTreeMap<String, Vec<CatalogMember>>,
     last_sent: BTreeMap<(String, String), Vec<u8>>,
+    max_clients: usize,
     next_client_id: u64,
     clients: HashMap<u64, SyncSender<Vec<u8>>>,
 }
 
 impl ServerState {
     fn register_client(&mut self) -> Option<(u64, mpsc::Receiver<Vec<u8>>)> {
-        if self.clients.len() >= MAX_CLIENTS {
+        if self.clients.len() >= self.max_clients {
             return None;
         }
         self.next_client_id += 1;
@@ -170,6 +189,16 @@ impl ServerState {
             frames.push(ws::encode(&Frame::AdmitContract {
                 provider_id: provider_id.clone(),
                 schema_name: SurfaceDocument::SCHEMA_NAME.to_string(),
+                record_key,
+                stored_at: stamp.clone(),
+                payload,
+            })?);
+        }
+        for comp in &self.compositions {
+            let (record_key, payload) = encode_composition(comp)?;
+            frames.push(ws::encode(&Frame::AdmitContract {
+                provider_id: provider_id.clone(),
+                schema_name: CompositionDocument::SCHEMA_NAME.to_string(),
                 record_key,
                 stored_at: stamp.clone(),
                 payload,
@@ -356,6 +385,10 @@ where
         );
     }
 
+    if config.max_clients == 0 {
+        bail!("max_clients must be at least 1");
+    }
+
     validate_widget_manifest(
         &config.manifest.provider_id,
         WIDGET_MANIFEST_KEY,
@@ -369,6 +402,16 @@ where
                 "surface {} provider_id {:?} does not match manifest {:?}",
                 s.record_key(),
                 s.provider_id,
+                config.manifest.provider_id
+            );
+        }
+    }
+    for c in &config.compositions {
+        if c.publisher != config.manifest.provider_id {
+            bail!(
+                "composition {} publisher {:?} does not match manifest {:?}",
+                c.record_key(),
+                c.publisher,
                 config.manifest.provider_id
             );
         }
@@ -388,6 +431,7 @@ where
     let addr = listener.local_addr()?;
     listener.set_nonblocking(true)?;
 
+    let max_clients = config.max_clients;
     let published_surfaces = Arc::new(
         config
             .surfaces
@@ -398,10 +442,12 @@ where
     let state = Arc::new(Mutex::new(ServerState {
         manifest: config.manifest,
         surfaces: config.surfaces,
+        compositions: config.compositions,
         published_surfaces,
         asset_catalogs: config.asset_catalogs,
         schemas: config.initial_schemas,
         last_sent: config.initial_states,
+        max_clients,
         next_client_id: 0,
         clients: HashMap::new(),
     }));
@@ -427,9 +473,9 @@ where
                             drop(stream);
                             continue;
                         }
-                        let Some(conn_slot) = ActiveConnGuard::try_acquire(&active_conns, MAX_CLIENTS)
+                        let Some(conn_slot) = ActiveConnGuard::try_acquire(&active_conns, max_clients)
                         else {
-                            drop(stream);
+                            write_http_503(stream);
                             continue;
                         };
                         let state = Arc::clone(&state_bg);
@@ -471,6 +517,16 @@ where
         shutdown,
         accept_thread: Some(accept_thread),
     })
+}
+
+fn write_http_503(mut stream: TcpStream) {
+    let _ = stream.set_nonblocking(false);
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(250)));
+    let _ = std::io::Write::write_all(
+        &mut stream,
+        b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+    );
+    let _ = std::io::Write::flush(&mut stream);
 }
 
 fn parse_origin_host(raw: &str) -> Option<&str> {
@@ -1351,6 +1407,149 @@ mod tests {
             other => panic!("expected CommandResult::Denied, got {other:?}"),
         }
         assert_eq!(calls.load(Ordering::Relaxed), 0);
+        drop(client);
+        server.join();
+    }
+
+    #[test]
+    fn serve_widget_max_clients_returns_http_503_and_recovers_slot() {
+        let surface = Ui::surface("demo.cap", "card", 1, "Cap").into_provider_surface();
+        let manifest = WidgetManifest::new("demo.cap", "Cap")
+            .add_card(&surface, WidgetSpan::s1x1())
+            .unwrap();
+
+        assert!(
+            serve_widget(
+                ServeConfig::new(
+                    "127.0.0.1:0".parse().unwrap(),
+                    manifest.clone(),
+                    vec![surface.clone().into_document()],
+                )
+                .max_clients(0),
+                |inv| CommandResult::completed(inv, Seq::first(), None, false, None),
+            )
+            .is_err()
+        );
+
+        let server = serve_widget(
+            ServeConfig::new(
+                "127.0.0.1:0".parse().unwrap(),
+                manifest,
+                vec![surface.into_document()],
+            )
+            .max_clients(2),
+            |inv| CommandResult::completed(inv, Seq::first(), None, false, None),
+        )
+        .expect("start capped server");
+
+        let addr = server.local_addr();
+        let url = format!("ws://{addr}");
+        let (mut c1, _) = tungstenite::connect(&url).expect("c1 connect");
+        let (mut c2, _) = tungstenite::connect(&url).expect("c2 connect");
+        set_read_timeout(&mut c1, Some(Duration::from_secs(2)));
+        set_read_timeout(&mut c2, Some(Duration::from_secs(2)));
+        for _ in 0..3 {
+            let _ = read_ws_frame(&mut c1);
+            let _ = read_ws_frame(&mut c2);
+        }
+
+        // 3rd client receives HTTP 503 Service Unavailable cleanly before close
+        assert!(raw_ws_upgrade_status(addr, &[]).starts_with("HTTP/1.1 503"));
+
+        // Closing one client frees a slot for a subsequent client
+        drop(c1);
+        let mut recovered = false;
+        for _ in 0..20 {
+            if raw_ws_upgrade_status(addr, &[]).starts_with("HTTP/1.1 101") {
+                recovered = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(recovered, "closing one client must recover max_clients slot");
+
+        drop(c2);
+        server.join();
+    }
+
+    #[test]
+    fn serve_widget_with_composition_publishes_composition_contract() {
+        use crate::authoring::param;
+        use crate::{ArgValue, CompositionRef, ParamKind, TextArg};
+
+        let comp = Ui::composition("demo.comp", "badge", 1)
+            .param("label", ParamKind::Text)
+            .body(col().child(text(param("label"))))
+            .build();
+
+        let comp_ref = CompositionRef {
+            publisher: comp.publisher.clone(),
+            name: comp.name.clone(),
+            version: comp.version,
+        };
+        let surface = Ui::surface("demo.comp", "card", 1, "Comp Card")
+            .root(col().child(Ui::use_(comp_ref, []).arg("label", ArgValue::Text(TextArg { value: "ready".into() }))))
+            .into_provider_surface();
+        let manifest = WidgetManifest::new("demo.comp", "Comp Provider")
+            .add_card(&surface, WidgetSpan::s1x1())
+            .unwrap();
+
+        // Publisher mismatch is rejected
+        let foreign_comp = Ui::composition("other.pub", "badge", 1)
+            .body(col().child(text("x")))
+            .build();
+        assert!(
+            serve_widget(
+                ServeConfig::new(
+                    "127.0.0.1:0".parse().unwrap(),
+                    manifest.clone(),
+                    vec![surface.clone().into_document()],
+                )
+                .with_composition(foreign_comp),
+                |inv| CommandResult::completed(inv, Seq::first(), None, false, None),
+            )
+            .is_err()
+        );
+
+        let server = serve_widget(
+            ServeConfig::new(
+                "127.0.0.1:0".parse().unwrap(),
+                manifest,
+                vec![surface.clone().into_document()],
+            )
+            .with_composition(comp.clone()),
+            |inv| CommandResult::completed(inv, Seq::first(), None, false, None),
+        )
+        .expect("start server with composition");
+
+        let url = format!("ws://{}", server.local_addr());
+        let (mut client, _) = tungstenite::connect(&url).expect("connect");
+        set_read_timeout(&mut client, Some(Duration::from_secs(2)));
+
+        // Initial frames: manifest catalog, SurfaceDocument, CompositionDocument, manifest state (4 frames)
+        let mut frames = Vec::with_capacity(4);
+        for _ in 0..4 {
+            frames.push(read_ws_frame(&mut client));
+        }
+
+        let comp_frame = frames.iter().find_map(|f| match f {
+            Frame::AdmitContract {
+                provider_id,
+                schema_name,
+                record_key,
+                payload,
+                ..
+            } if schema_name == CompositionDocument::SCHEMA_NAME => {
+                Some((provider_id, record_key, payload))
+            }
+            _ => None,
+        });
+        let (pid, key, payload) = comp_frame.expect("CompositionDocument AdmitContract frame");
+        assert_eq!(pid, "demo.comp");
+        assert_eq!(key, &comp.record_key());
+        let decoded: CompositionDocument = decode_payload(payload).unwrap();
+        assert_eq!(decoded, comp);
+
         drop(client);
         server.join();
     }

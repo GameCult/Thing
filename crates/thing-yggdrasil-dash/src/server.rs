@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::io::{Cursor, ErrorKind, Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, SyncSender, TrySendError};
@@ -310,6 +310,13 @@ impl ParsedHttpRequest {
             .find(|(k, _)| k.eq_ignore_ascii_case(name))
             .map(|(_, v)| v.as_str())
     }
+
+    fn header_count(&self, name: &str) -> usize {
+        self.headers
+            .iter()
+            .filter(|(k, _)| k.eq_ignore_ascii_case(name))
+            .count()
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -464,7 +471,7 @@ fn handle_ws_upgrade(
         return;
     }
 
-    if !is_allowed_ws_origin(req.header("origin"), req.header("host")) {
+    if !is_allowed_ws_request(&req) {
         let _ = write_http_text(&mut stream, 403, "Forbidden", "cross-origin websocket rejected\n");
         return;
     }
@@ -680,8 +687,67 @@ fn write_http_bytes(
     stream.flush()
 }
 
+fn parse_origin_authority(raw: &str) -> Option<&str> {
+    if raw.is_empty() || raw.eq_ignore_ascii_case("null") {
+        return None;
+    }
+    let bytes = raw.as_bytes();
+    let rest = if bytes.get(..7).is_some_and(|p| p.eq_ignore_ascii_case(b"http://")) {
+        &raw[7..]
+    } else if bytes.get(..8).is_some_and(|p| p.eq_ignore_ascii_case(b"https://")) {
+        &raw[8..]
+    } else {
+        return None;
+    };
+    if rest.is_empty()
+        || rest.bytes().any(|b| {
+            b.is_ascii_control()
+                || b.is_ascii_whitespace()
+                || matches!(b, b'/' | b'?' | b'#' | b'@' | b'\\' | b',')
+        })
+    {
+        return None;
+    }
+    if let Some(after_bracket) = rest.strip_prefix('[') {
+        let end = after_bracket.find(']')?;
+        let ipv6_str = &after_bracket[..end];
+        let ipv6 = ipv6_str.parse::<Ipv6Addr>().ok()?;
+        if ipv6.segments()[..6] == [0, 0, 0, 0, 0, 0xffff] {
+            return None;
+        }
+        let tail = &after_bracket[end + 1..];
+        if !tail.is_empty() {
+            let port_str = tail.strip_prefix(':')?;
+            if port_str.is_empty()
+                || !port_str.bytes().all(|b| b.is_ascii_digit())
+                || port_str.parse::<u16>().is_err()
+            {
+                return None;
+            }
+        }
+        return Some(rest);
+    }
+    if let Some((host, port_str)) = rest.split_once(':') {
+        if host.is_empty()
+            || port_str.is_empty()
+            || !port_str.bytes().all(|b| b.is_ascii_digit())
+            || port_str.parse::<u16>().is_err()
+        {
+            return None;
+        }
+    }
+    Some(rest)
+}
+
+fn is_allowed_ws_request(req: &ParsedHttpRequest) -> bool {
+    req.header_count("origin") <= 1
+        && req.header_count("host") <= 1
+        && is_allowed_ws_origin(req.header("origin"), req.header("host"))
+}
+
 /// Validates CSWSH same-host origin policy (`Origin` absent -> allowed for native clients;
-/// `Origin` present -> authority must match `Host` header case-insensitively).
+/// `Origin` present -> strict RFC 6455 `http://`/`https://` authority without path/query/fragment/
+/// backslash/userinfo/control/IPv4-mapped-IPv6 must match `Host` header case-insensitively).
 pub fn is_allowed_ws_origin(origin: Option<&str>, host: Option<&str>) -> bool {
     let Some(origin) = origin else {
         return true;
@@ -689,15 +755,11 @@ pub fn is_allowed_ws_origin(origin: Option<&str>, host: Option<&str>) -> bool {
     let Some(host) = host else {
         return false;
     };
-    let origin = origin.trim();
-    let rest = origin
-        .strip_prefix("http://")
-        .or_else(|| origin.strip_prefix("https://"));
-    let Some(rest) = rest else {
+    let Some(origin_authority) = parse_origin_authority(origin) else {
         return false;
     };
-    let origin_authority = rest.split('/').next().unwrap_or("");
-    !origin_authority.is_empty() && origin_authority.eq_ignore_ascii_case(host.trim())
+    let host = host.trim();
+    !host.is_empty() && origin_authority.eq_ignore_ascii_case(host)
 }
 
 /// Resolves a URL path under `web_root`, rejecting `..`, backslashes, NUL bytes, percent-encoded
@@ -877,8 +939,39 @@ mod tests {
 
         assert!(is_allowed_ws_origin(None, Some("10.77.0.1:18890")));
         assert!(is_allowed_ws_origin(Some("http://10.77.0.1:18890"), Some("10.77.0.1:18890")));
+        assert!(is_allowed_ws_origin(Some("http://[::1]:18890"), Some("[::1]:18890")));
         assert!(!is_allowed_ws_origin(Some("http://evil.example"), Some("10.77.0.1:18890")));
         assert!(!is_allowed_ws_origin(Some("null"), Some("10.77.0.1:18890")));
+        for bad_origin in [
+            "http://10.77.0.1:18890/path",
+            "http://10.77.0.1:18890?q=1",
+            "http://10.77.0.1:18890#frag",
+            "http://10.77.0.1:18890\\evil",
+            "http://user@10.77.0.1:18890",
+            "http://10.77.0.1:18890\t",
+            "http://10.77.0.1:18890,http://evil.example",
+        ] {
+            assert!(
+                !is_allowed_ws_origin(Some(bad_origin), Some("10.77.0.1:18890")),
+                "must reject {bad_origin:?}"
+            );
+        }
+        assert!(!is_allowed_ws_origin(
+            Some("http://[::ffff:127.0.0.1]:18890"),
+            Some("[::ffff:127.0.0.1]:18890")
+        ));
+
+        let srv = TestServer::start();
+        let mut sock = TcpStream::connect(srv.addr).unwrap();
+        sock.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let dup_req = format!(
+            "GET /ws HTTP/1.1\r\nHost: {}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nOrigin: http://{}\r\nOrigin: http://{}\r\n\r\n",
+            srv.addr, srv.addr, srv.addr
+        );
+        sock.write_all(dup_req.as_bytes()).unwrap();
+        let mut resp = String::new();
+        sock.read_to_string(&mut resp).unwrap();
+        assert!(resp.starts_with("HTTP/1.1 403 Forbidden"), "got {resp:?}");
 
         let _ = fs::remove_file(&outside);
         let _ = fs::remove_dir_all(&root);
