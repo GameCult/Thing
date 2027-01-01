@@ -17,7 +17,8 @@ use thing_contract::wire::ws;
 use tungstenite::Message;
 use tungstenite::WebSocket;
 use tungstenite::handshake::server::create_response;
-use tungstenite::protocol::{Role, WebSocketConfig};
+use tungstenite::protocol::frame::coding::CloseCode;
+use tungstenite::protocol::{CloseFrame, Role, WebSocketConfig};
 
 use crate::provider::{DashboardProvider, WidgetModeProvider};
 
@@ -26,6 +27,7 @@ const MAX_HTTP_HEADER_BYTES: usize = 8 * 1024;
 const HTTP_READ_TIMEOUT: Duration = Duration::from_secs(5);
 const WS_POLL_TIMEOUT: Duration = Duration::from_millis(15);
 const CLIENT_QUEUE_CAP: usize = 64;
+const MAX_CLIENT_QUEUE_BYTES: usize = 16 * 1024 * 1024;
 
 static EMBEDDED_INDEX_HTML: &[u8] = include_bytes!("../assets/index.html");
 
@@ -41,11 +43,17 @@ pub struct DashProviders {
     pub widgets: Arc<Mutex<WidgetModeProvider>>,
 }
 
+struct ClientEntry {
+    tx: SyncSender<Vec<u8>>,
+    queued_bytes: Arc<AtomicUsize>,
+    slow_consumer: Arc<AtomicBool>,
+}
+
 #[derive(Default)]
 pub struct ClientHub {
     next_id: AtomicU64,
-    standard_clients: Mutex<HashMap<u64, SyncSender<Vec<u8>>>>,
-    widget_clients: Mutex<HashMap<u64, SyncSender<Vec<u8>>>>,
+    standard_clients: Mutex<HashMap<u64, ClientEntry>>,
+    widget_clients: Mutex<HashMap<u64, ClientEntry>>,
 }
 
 impl ClientHub {
@@ -53,7 +61,7 @@ impl ClientHub {
         Self::default()
     }
 
-    fn clients_for(&self, mode: WsMode) -> &Mutex<HashMap<u64, SyncSender<Vec<u8>>>> {
+    fn clients_for(&self, mode: WsMode) -> &Mutex<HashMap<u64, ClientEntry>> {
         match mode {
             WsMode::Standard => &self.standard_clients,
             WsMode::Widgets => &self.widget_clients,
@@ -76,6 +84,14 @@ impl ClientHub {
     }
 
     pub fn register_mode(&self, mode: WsMode) -> Option<(u64, mpsc::Receiver<Vec<u8>>)> {
+        self.register_mode_tracked(mode)
+            .map(|(id, rx, _, _)| (id, rx))
+    }
+
+    fn register_mode_tracked(
+        &self,
+        mode: WsMode,
+    ) -> Option<(u64, mpsc::Receiver<Vec<u8>>, Arc<AtomicUsize>, Arc<AtomicBool>)> {
         let mut guard = self
             .clients_for(mode)
             .lock()
@@ -85,8 +101,17 @@ impl ClientHub {
         }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
         let (tx, rx) = mpsc::sync_channel(CLIENT_QUEUE_CAP);
-        guard.insert(id, tx);
-        Some((id, rx))
+        let queued_bytes = Arc::new(AtomicUsize::new(0));
+        let slow_consumer = Arc::new(AtomicBool::new(false));
+        guard.insert(
+            id,
+            ClientEntry {
+                tx,
+                queued_bytes: Arc::clone(&queued_bytes),
+                slow_consumer: Arc::clone(&slow_consumer),
+            },
+        );
+        Some((id, rx, queued_bytes, slow_consumer))
     }
 
     pub fn unregister(&self, id: u64) {
@@ -114,11 +139,24 @@ impl ClientHub {
             .clients_for(mode)
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        for (&id, tx) in guard.iter() {
+        for (&id, entry) in guard.iter() {
             for frame in frames {
-                match tx.try_send(frame.clone()) {
-                    Ok(()) => {}
-                    Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => {
+                let cur_bytes = entry.queued_bytes.load(Ordering::Acquire);
+                if cur_bytes.saturating_add(frame.len()) > MAX_CLIENT_QUEUE_BYTES {
+                    entry.slow_consumer.store(true, Ordering::Release);
+                    drop_ids.push(id);
+                    break;
+                }
+                match entry.tx.try_send(frame.clone()) {
+                    Ok(()) => {
+                        entry.queued_bytes.fetch_add(frame.len(), Ordering::AcqRel);
+                    }
+                    Err(TrySendError::Full(_)) => {
+                        entry.slow_consumer.store(true, Ordering::Release);
+                        drop_ids.push(id);
+                        break;
+                    }
+                    Err(TrySendError::Disconnected(_)) => {
                         drop_ids.push(id);
                         break;
                     }
@@ -158,7 +196,7 @@ pub fn serve_listener(
                 let Some(guard) =
                     ActiveConnGuard::try_acquire(Arc::clone(&active_http), MAX_CLIENTS * 2)
                 else {
-                    drop(stream);
+                    write_http_503(stream);
                     continue;
                 };
                 let web_root = web_root.clone();
@@ -178,6 +216,39 @@ pub fn serve_listener(
         }
     }
     Ok(())
+}
+
+fn write_http_503(mut stream: TcpStream) {
+    let _ = stream.set_nonblocking(false);
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(250)));
+    let _ = stream.write_all(
+        b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+    );
+    let _ = stream.flush();
+}
+
+struct ClientRegistrationGuard {
+    hub: Arc<ClientHub>,
+    mode: WsMode,
+    client_id: u64,
+}
+
+impl Drop for ClientRegistrationGuard {
+    fn drop(&mut self) {
+        self.hub.unregister_mode(self.mode, self.client_id);
+    }
+}
+
+fn close_with_code<S: Read + Write>(
+    socket: &mut WebSocket<S>,
+    code: CloseCode,
+    reason: &'static str,
+) {
+    let _ = socket.close(Some(CloseFrame {
+        code,
+        reason: reason.into(),
+    }));
+    let _ = socket.flush();
 }
 
 struct ActiveConnGuard(Arc<AtomicUsize>);
@@ -502,13 +573,17 @@ fn handle_ws_upgrade(
 
     let mode = parse_ws_mode(&req.target);
 
-    let Some((client_id, rx)) = hub.register_mode(mode) else {
+    let Some((client_id, rx, queued_bytes, slow_consumer)) = hub.register_mode_tracked(mode) else {
         let _ = write_http_text(&mut stream, 503, "Service Unavailable", "max websocket clients reached\n");
         return;
     };
+    let _reg_guard = ClientRegistrationGuard {
+        hub: Arc::clone(hub),
+        mode,
+        client_id,
+    };
 
     if write_ws_handshake_response(&mut stream, &response).is_err() {
-        hub.unregister_mode(mode, client_id);
         return;
     }
 
@@ -527,12 +602,16 @@ fn handle_ws_upgrade(
     let initial = match mode {
         WsMode::Standard => {
             let guard = providers.standard.lock().unwrap_or_else(|e| e.into_inner());
-            while rx.try_recv().is_ok() {}
+            while let Ok(frame) = rx.try_recv() {
+                queued_bytes.fetch_sub(frame.len(), Ordering::AcqRel);
+            }
             guard.snapshot_frames()
         }
         WsMode::Widgets => {
             let guard = providers.widgets.lock().unwrap_or_else(|e| e.into_inner());
-            while rx.try_recv().is_ok() {}
+            while let Ok(frame) = rx.try_recv() {
+                queued_bytes.fetch_sub(frame.len(), Ordering::AcqRel);
+            }
             guard.snapshot_frames()
         }
     };
@@ -540,13 +619,11 @@ fn handle_ws_upgrade(
         Ok(frames) => {
             for frame in frames {
                 if socket.send(Message::Binary(frame.into())).is_err() {
-                    hub.unregister_mode(mode, client_id);
                     return;
                 }
             }
         }
         Err(_) => {
-            hub.unregister_mode(mode, client_id);
             return;
         }
     }
@@ -555,15 +632,20 @@ fn handle_ws_upgrade(
         loop {
             match rx.try_recv() {
                 Ok(frame) => {
+                    queued_bytes.fetch_sub(frame.len(), Ordering::AcqRel);
                     if socket.send(Message::Binary(frame.into())).is_err() {
                         break 'ws_loop;
                     }
                 }
                 Err(mpsc::TryRecvError::Empty) => break,
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    // Evicted by ClientHub (slow client): close socket cleanly so client reconnects.
-                    let _ = socket.close(None);
-                    let _ = socket.flush();
+                    // Evicted by ClientHub (slow client): close with 1008 Policy so client reconnects.
+                    if slow_consumer.load(Ordering::Acquire) {
+                        close_with_code(&mut socket, CloseCode::Policy, "Slow consumer");
+                    } else {
+                        let _ = socket.close(None);
+                        let _ = socket.flush();
+                    }
                     break 'ws_loop;
                 }
             }
@@ -592,20 +674,30 @@ fn handle_ws_upgrade(
                 };
                 match outcome {
                     Ok(disp) => {
-                        if mode == WsMode::Widgets && !disp.broadcasts.is_empty() {
-                            // Flush updated inspector/card contracts & state to the calling
-                            // widget host before CommandResult(OpenSurface) arrives.
+                        if !disp.broadcasts.is_empty() {
+                            // Flush updated state/contracts to the calling client before
+                            // CommandResult arrives (prevents stale-state flash on clear_drafts
+                            // in standard mode and OpenSurface in widget mode).
                             loop {
                                 match rx.try_recv() {
                                     Ok(frame) => {
+                                        queued_bytes.fetch_sub(frame.len(), Ordering::AcqRel);
                                         if socket.send(Message::Binary(frame.into())).is_err() {
                                             break 'ws_loop;
                                         }
                                     }
                                     Err(mpsc::TryRecvError::Empty) => break,
                                     Err(mpsc::TryRecvError::Disconnected) => {
-                                        let _ = socket.close(None);
-                                        let _ = socket.flush();
+                                        if slow_consumer.load(Ordering::Acquire) {
+                                            close_with_code(
+                                                &mut socket,
+                                                CloseCode::Policy,
+                                                "Slow consumer",
+                                            );
+                                        } else {
+                                            let _ = socket.close(None);
+                                            let _ = socket.flush();
+                                        }
                                         break 'ws_loop;
                                     }
                                 }
@@ -616,7 +708,8 @@ fn handle_ws_upgrade(
                         }
                     }
                     Err(_) => {
-                        // Ignore malformed 0x10 frame without crashing the server.
+                        close_with_code(&mut socket, CloseCode::Protocol, "malformed client frame");
+                        break 'ws_loop;
                     }
                 }
             }
@@ -628,8 +721,7 @@ fn handle_ws_upgrade(
             Ok(Message::Pong(_)) | Ok(Message::Frame(_)) => {}
             Ok(Message::Text(_)) => {
                 // Wire protocol is binary-only.
-                let _ = socket.close(None);
-                let _ = socket.flush();
+                close_with_code(&mut socket, CloseCode::Protocol, "binary frames only");
                 break 'ws_loop;
             }
             Ok(Message::Close(_)) => break 'ws_loop,
@@ -642,8 +734,6 @@ fn handle_ws_upgrade(
             }
         }
     }
-
-    hub.unregister_mode(mode, client_id);
 }
 
 fn write_ws_handshake_response(
@@ -990,19 +1080,22 @@ mod tests {
         srv.hub.broadcast(&overflow);
         assert_eq!(srv.hub.client_count(), 0);
 
-        // Server loop must see TryRecvError::Disconnected, close the WebSocket, and exit.
-        let mut saw_close_or_eof = false;
+        // Server loop must see TryRecvError::Disconnected, close with 1008 Policy, and exit.
+        let mut saw_1008 = false;
         for _ in 0..80 {
             match ws.read() {
                 Ok(Message::Binary(_)) => continue,
-                Ok(Message::Close(_)) | Err(_) => {
-                    saw_close_or_eof = true;
+                Ok(Message::Close(Some(cf))) => {
+                    assert_eq!(cf.code, CloseCode::Policy);
+                    assert_eq!(cf.reason, "Slow consumer");
+                    saw_1008 = true;
                     break;
                 }
+                Ok(Message::Close(None)) | Err(_) => break,
                 Ok(_) => {}
             }
         }
-        assert!(saw_close_or_eof, "evicted slow client must be closed, not left zombie");
+        assert!(saw_1008, "evicted slow client must close with 1008 Policy");
     }
 
     #[test]
@@ -1298,5 +1391,106 @@ mod tests {
         );
         assert!(seen_inspector_state, "missing inspector AdmitState before OpenSurface reply");
         assert!(saw_open_surface_reply, "missing OpenSurface CommandResult");
+    }
+
+    #[test]
+    fn ws_malformed_0x10_and_text_close_with_1002_and_standard_mode_flushes_rx_before_reply() {
+        use cultcache_rs::DatabaseEntry;
+        use thing_contract::{
+            CommandInvocation, CommandResult, EMPTY_PAYLOAD_SCHEMA, Outcome, RecordPayload,
+            Version, wire,
+        };
+        use crate::PROVIDER_ID;
+        use crate::surface::CMD_WINDOW;
+
+        let srv = TestServer::start();
+
+        // 1. Malformed 0x10 frame closes with 1002 ProtocolError
+        let bad_sock = ws_upgrade_raw(srv.addr, &[]);
+        let mut bad_ws = WebSocket::from_raw_socket(bad_sock, Role::Client, None);
+        drain_initial_snapshot(&mut bad_ws);
+        let malformed_0x10 = ws::encode(&ws::Frame::CommandInvocation {
+            provider_id: PROVIDER_ID.to_string(),
+            payload: vec![0xc0],
+        })
+        .unwrap();
+        bad_ws.send(Message::Binary(malformed_0x10.into())).unwrap();
+        match bad_ws.read().unwrap() {
+            Message::Close(Some(cf)) => assert_eq!(cf.code, CloseCode::Protocol),
+            other => panic!("expected 1002 Close on malformed 0x10, got {other:?}"),
+        }
+
+        // 2. Unexpected text frame closes with 1002 ProtocolError
+        let txt_sock = ws_upgrade_raw(srv.addr, &[]);
+        let mut txt_ws = WebSocket::from_raw_socket(txt_sock, Role::Client, None);
+        drain_initial_snapshot(&mut txt_ws);
+        txt_ws.send(Message::Text("hello".into())).unwrap();
+        match txt_ws.read().unwrap() {
+            Message::Close(Some(cf)) => assert_eq!(cf.code, CloseCode::Protocol),
+            other => panic!("expected 1002 Close on text frame, got {other:?}"),
+        }
+
+        // 3. Standard mode (/ws) flushes rx broadcasts BEFORE sending CommandResult reply
+        let std_sock = ws_upgrade_raw(srv.addr, &[]);
+        let mut std_ws = WebSocket::from_raw_socket(std_sock, Role::Client, None);
+        drain_initial_snapshot(&mut std_ws);
+
+        let inv = CommandInvocation {
+            invocation_id: "00000000-0000-4000-8000-000000000902".to_string(),
+            surface_key: "thing:surface:yggdrasil.dash.main".to_string(),
+            surface_version: Version::try_new(1).unwrap(),
+            command: CMD_WINDOW.to_string(),
+            payload: RecordPayload {
+                schema: EMPTY_PAYLOAD_SCHEMA.to_string(),
+                bytes: vec![0x90],
+            },
+            captured: Vec::new(),
+            client: "test.standard".to_string(),
+            issued_at: "2026-12-30T18:00:00Z".to_string(),
+            delegation: None,
+            source: "src".to_string(),
+            items: Vec::new(),
+            arg: Some("1h".to_string()),
+        };
+        let (_, inv_payload) = wire::encode_invocation(&inv).unwrap();
+        let ws_inv = ws::encode(&ws::Frame::CommandInvocation {
+            provider_id: PROVIDER_ID.to_string(),
+            payload: inv_payload,
+        })
+        .unwrap();
+        std_ws.send(Message::Binary(ws_inv.into())).unwrap();
+
+        let mut saw_state_before_reply = false;
+        let mut saw_reply = false;
+        for _ in 0..10 {
+            let Message::Binary(bytes) = std_ws.read().unwrap() else {
+                panic!("expected binary frame");
+            };
+            match ws::decode(&bytes).unwrap() {
+                ws::Frame::AdmitState { .. } => {
+                    assert!(
+                        !saw_reply,
+                        "standard-mode AdmitState broadcast arrived AFTER CommandResult"
+                    );
+                    saw_state_before_reply = true;
+                }
+                ws::Frame::AdmitContract {
+                    schema_name,
+                    payload,
+                    ..
+                } if schema_name == CommandResult::SCHEMA_NAME => {
+                    let res = wire::decode_result(&payload).unwrap();
+                    assert!(matches!(res.outcome(), Outcome::Completed(_)));
+                    saw_reply = true;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert!(
+            saw_state_before_reply,
+            "standard mode must flush AdmitState broadcasts before CommandResult"
+        );
+        assert!(saw_reply, "missing CommandResult in standard mode");
     }
 }
