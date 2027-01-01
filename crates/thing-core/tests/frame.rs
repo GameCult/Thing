@@ -591,11 +591,15 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
                 multiline: false,
                 submit: command("go"),
                 on_change: None,
+                enabled: None,
+                read_only: None,
+                max_length: None,
             }),
             Node::Toggle(ToggleNode {
                 common: common("tog"),
                 checked: lit_bool(false),
                 on_change: command("toggle"),
+                enabled: None,
             }),
             Node::Slider(SliderNode {
                 common: common("sld"),
@@ -605,6 +609,7 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
                 value: val_f64(5.0),
                 commit: command("slide"),
                 on_scrub: None,
+                enabled: None,
             }),
             Node::Select(SelectNode {
                 common: common("sel"),
@@ -616,6 +621,7 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
                 }),
                 value: record_bind(path(&["Choice"]), None),
                 on_change: command("pick"),
+                enabled: None,
             }),
             sized_box(
                 "scroller",
@@ -1123,6 +1129,7 @@ fn host_hints_handle_borders_media_busy_controls_and_frame_errors() {
                 common: common("tog"),
                 checked: lit_bool(false),
                 on_change: command("toggle"),
+                enabled: None,
             }),
             Node::Slider(SliderNode {
                 common: common("sld"),
@@ -1132,6 +1139,7 @@ fn host_hints_handle_borders_media_busy_controls_and_frame_errors() {
                 value: val_f64(5.0),
                 commit: command("slide"),
                 on_scrub: None,
+                enabled: None,
             }),
             Node::Select(SelectNode {
                 common: common("sel"),
@@ -1143,6 +1151,7 @@ fn host_hints_handle_borders_media_busy_controls_and_frame_errors() {
                 }),
                 value: record_bind(path(&["Choice"]), None),
                 on_change: command("pick"),
+                enabled: None,
             }),
         ],
         on_pointer: None,
@@ -1496,6 +1505,7 @@ fn clear_focus_preserves_modal_trap_ends_compose_restores_slider_and_blocks_ghos
                     }),
                     value: record_bind(path(&["Choice"]), None),
                     on_change: command("pick"),
+                    enabled: None,
                 }),
                 sized_box(
                     "under-scroll",
@@ -1524,6 +1534,7 @@ fn clear_focus_preserves_modal_trap_ends_compose_restores_slider_and_blocks_ghos
                     value: val_f64(5.0),
                     commit: command("slide"),
                     on_scrub: None,
+                    enabled: None,
                 }),
                 Node::TextInput(TextInputNode {
                     common: common("ti"),
@@ -1533,6 +1544,9 @@ fn clear_focus_preserves_modal_trap_ends_compose_restores_slider_and_blocks_ghos
                     multiline: false,
                     submit: command("submit"),
                     on_change: None,
+                    enabled: None,
+                    read_only: None,
+                    max_length: None,
                 }),
                 Node::Button(ButtonNode {
                     common: common("opener"),
@@ -1824,6 +1838,9 @@ fn reset_drafts_isolates_surfaces_closes_chooser_and_prevents_drag_resurrection(
                         multiline: false,
                         submit: command("submit"),
                         on_change: None,
+                        enabled: None,
+                        read_only: None,
+                        max_length: None,
                     }),
                     Node::Slider(SliderNode {
                         common: common("sld"),
@@ -1833,6 +1850,7 @@ fn reset_drafts_isolates_surfaces_closes_chooser_and_prevents_drag_resurrection(
                         value: val_f64(5.0),
                         commit: command("slide"),
                         on_scrub: None,
+                        enabled: None,
                     }),
                     Node::Select(SelectNode {
                         common: common("sel"),
@@ -1841,6 +1859,7 @@ fn reset_drafts_isolates_surfaces_closes_chooser_and_prevents_drag_resurrection(
                         }),
                         value: record_bind(path(&["Choice"]), None),
                         on_change: command("pick"),
+                        enabled: None,
                     }),
                     Node::Button(ButtonNode {
                         common: common("check"),
@@ -2052,6 +2071,9 @@ fn clear_surface_with_drafts_purges_shown_only_immediately_and_survives_mid_drag
                     multiline: false,
                     submit: command("submit"),
                     on_change: None,
+                    enabled: None,
+                    read_only: None,
+                    max_length: None,
                 }),
                 Node::Slider(SliderNode {
                     common: common("sld"),
@@ -2061,6 +2083,7 @@ fn clear_surface_with_drafts_purges_shown_only_immediately_and_survives_mid_drag
                     value: val_f64(5.0),
                     commit: command("slide"),
                     on_scrub: None,
+                    enabled: None,
                 }),
                 Node::Button(ButtonNode {
                     common: common("check"),
@@ -2624,4 +2647,139 @@ fn min_thumb_span_keeps_tall_pane_thumb_grabbable_and_drags_to_bottom() {
         (end_thumb.y + end_thumb.h - track_bottom).abs() < 1e-2,
         "thumb must reach bottom of 300px pane cleanly (expected bottom {track_bottom}): {end_thumb:?}"
     );
+}
+
+#[test]
+fn select_dynamic_disable_while_open_closes_session_and_clears_overlay_immediately() {
+    let flag_addr = Address {
+        provider: PROVIDER.into(),
+        schema: "gamecult.thing3.test.flag.v1".into(),
+        key: "sel_flag".into(),
+    };
+    let flag_bind = ValBool::Bind(Bind {
+        source: StateSource::Record(StateRef {
+            provider: None,
+            schema: flag_addr.schema.clone(),
+            key: flag_addr.key.clone(),
+        }),
+        member: path(&["Enabled"]),
+        format: None,
+        transform: None,
+    });
+    let choice_addr = Address {
+        provider: PROVIDER.into(),
+        schema: "gamecult.thing3.test.choice.v1".into(),
+        key: "sel_choice".into(),
+    };
+    let choice_bind = Bind {
+        source: StateSource::Record(StateRef {
+            provider: None,
+            schema: choice_addr.schema.clone(),
+            key: choice_addr.key.clone(),
+        }),
+        member: path(&["Choice"]),
+        format: None,
+        transform: None,
+    };
+    let doc = SurfaceDocument {
+        provider_id: PROVIDER.into(),
+        label: seg("sel-dyn-disable"),
+        version: ver(1),
+        title: "sel-dyn-disable".into(),
+        root: boxed(
+            "root",
+            vec![Node::Select(SelectNode {
+                common: common("sel"),
+                options: OptionList::Literal(LiteralOptions {
+                    options: vec![
+                        SelectOption { value: "a".into(), label: "Alpha".into() },
+                        SelectOption { value: "b".into(), label: "Beta".into() },
+                    ],
+                }),
+                value: choice_bind,
+                on_change: command("pick"),
+                enabled: Some(flag_bind),
+            })],
+        ),
+        commands: vec![CommandDecl {
+            id: "pick".into(),
+            payload_schema: "gamecult.thing3.test.pick.v1".into(),
+            captures: vec![],
+            confirm: None,
+        }],
+        shortcuts: vec![],
+        styles: None,
+    };
+
+    let mut state = MemState::new();
+    state.put(&doc.provider_id, &doc);
+    state.put_value(flag_addr.clone(), StateValue::Record(vec![("Enabled".into(), StateValue::Bool(true))]));
+    state.put_value(choice_addr, StateValue::Record(vec![("Choice".into(), StateValue::Text("a".into()))]));
+    let mut core = fresh();
+    show(&mut core, &doc);
+
+    let baseline = run(&mut core, &mut state, input((400.0, 300.0), 1.0));
+    let sel_rect = baseline
+        .ir
+        .ops
+        .iter()
+        .find_map(|op| match op {
+            RenderOp::StrokeRect { rect, .. } => Some(*rect),
+            _ => None,
+        })
+        .expect("select border StrokeRect");
+    let center = (sel_rect.x + sel_rect.w * 0.5, sel_rect.y + sel_rect.h * 0.5);
+
+    // Click Select to open SessionOverlay dropdown
+    let opened = run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(1),
+            viewport: (400.0, 300.0),
+            scale: 1.0,
+            events: vec![
+                InputEvent::PointerDown { at: center, button: PointerButton::Primary, modifiers: Modifiers::default() },
+                InputEvent::PointerUp { at: center, button: PointerButton::Primary, modifiers: Modifiers::default() },
+            ],
+        },
+    );
+    let opened_hints = core.host_hints(Some((390.0, 290.0)));
+    assert!(opened_hints.wants_pointer && opened_hints.wants_keyboard, "Select click must open session: {opened_hints:?}");
+    assert!(opened.ir.ops.len() > baseline.ir.ops.len(), "open dropdown must emit overlay ops");
+    assert!(
+        opened.ir.glyphs.len() > baseline.ir.glyphs.len(),
+        "open dropdown must render option labels"
+    );
+
+    // Reactively flip Field::Enabled true -> false while surface layout stays unchanged (!need_layout)
+    state.put_value(flag_addr, StateValue::Record(vec![("Enabled".into(), StateValue::Bool(false))]));
+    let disabled = run(
+        &mut core,
+        &mut state,
+        FrameInput { now: Timestamp(2), viewport: (400.0, 300.0), scale: 1.0, events: vec![] },
+    );
+    let disabled_hints = core.host_hints(Some((390.0, 290.0)));
+    assert!(
+        !disabled_hints.wants_pointer && !disabled_hints.wants_keyboard,
+        "dynamic disable must close Select session: {disabled_hints:?}"
+    );
+    assert_eq!(
+        disabled.ir.ops.len(),
+        baseline.ir.ops.len(),
+        "dropdown overlay ops must disappear on the exact dynamic-disable frame"
+    );
+    assert_eq!(
+        disabled.ir.glyphs.len(),
+        baseline.ir.glyphs.len(),
+        "dropdown option text glyphs must disappear on the exact dynamic-disable frame"
+    );
+
+    let after = run(
+        &mut core,
+        &mut state,
+        FrameInput { now: Timestamp(3), viewport: (400.0, 300.0), scale: 1.0, events: vec![] },
+    );
+    assert_eq!(after.ir, disabled.ir);
+    assert!(!core.host_hints(Some((390.0, 290.0))).wants_keyboard);
 }

@@ -2,7 +2,7 @@
 //! No text copy lives here: `shown` reads `Drafts` over bound `Initial`, and `apply` mutates an
 //! `Edit` row (selection and composition) while returning any replacement text for `Drafts`.
 
-use thing_contract::{InputValue, Node, TextValue};
+use thing_contract::{InputKind, InputValue, Node, TextInputNode, TextValue};
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::caret;
@@ -76,6 +76,83 @@ pub(crate) fn shown(tree: &BoundTree, drafts: Option<&Drafts>, node: &str) -> St
         Some(Bound::Text(text)) => text.clone(),
         _ => String::new(),
     }
+}
+
+pub(crate) fn max_length_of(input: &TextInputNode) -> Option<usize> {
+    input.max_length.map(|c| c.get().max(0) as usize)
+}
+
+pub(crate) fn effective_multiline(input: &TextInputNode) -> bool {
+    input.multiline && input.input_kind != InputKind::Password
+}
+
+/// Slice `s` to at most `max_chars` Unicode scalar values on a valid UTF-8 boundary.
+pub(crate) fn truncate_chars(s: &str, max_chars: usize) -> &str {
+    if max_chars == 0 {
+        return "";
+    }
+    match s.char_indices().nth(max_chars) {
+        Some((idx, _)) => &s[..idx],
+        None => s,
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct TextInputMeta {
+    password: bool,
+    read_only: bool,
+    max_length: Option<usize>,
+}
+
+fn text_input_meta(tree: &BoundTree, node: &str) -> TextInputMeta {
+    let key = node.to_string();
+    match tree.index().get(&key).copied() {
+        Some(Node::TextInput(ti)) => TextInputMeta {
+            password: ti.input_kind == InputKind::Password,
+            read_only: ti.read_only == Some(true),
+            max_length: max_length_of(ti),
+        },
+        _ => TextInputMeta::default(),
+    }
+}
+
+/// Unified `TextInput` reader clamping `shown` to `max_length` Unicode scalars without mutating `Drafts`.
+pub(crate) fn shown_clamped(tree: &BoundTree, drafts: Option<&Drafts>, node: &str) -> String {
+    let raw = shown(tree, drafts, node);
+    match text_input_meta(tree, node).max_length {
+        Some(limit) => truncate_chars(&raw, limit).to_string(),
+        None => raw,
+    }
+}
+
+/// Mask every Unicode scalar in `raw` uniformly to `'•'` (U+2022, 3 UTF-8 bytes).
+pub(crate) fn mask_password(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.chars().count() * 3);
+    for _ in raw.chars() {
+        out.push('\u{2022}');
+    }
+    out
+}
+
+fn floor_char_boundary(text: &str, byte: usize) -> usize {
+    let mut b = byte.min(text.len());
+    while b > 0 && !text.is_char_boundary(b) {
+        b -= 1;
+    }
+    b
+}
+
+/// Convert a UTF-8 byte offset in `raw` to the corresponding byte offset in `mask_password(raw)`.
+pub(crate) fn raw_to_masked_byte(raw: &str, byte: usize) -> usize {
+    let b = floor_char_boundary(raw, byte);
+    raw[..b].chars().count() * 3
+}
+
+/// Convert a UTF-8 byte offset in `mask_password(raw)` back to a grapheme-aligned byte offset in `raw`.
+pub(crate) fn masked_to_raw_byte(raw: &str, masked_byte: usize) -> usize {
+    let char_idx = masked_byte / 3;
+    let raw_byte = raw.char_indices().nth(char_idx).map_or(raw.len(), |(i, _)| i);
+    clamp_boundary_usize(raw, raw_byte)
 }
 
 fn is_terminator(c: char) -> bool {
@@ -304,12 +381,12 @@ fn next_word(text: &str, pos: usize) -> usize {
         .unwrap_or(text.len())
 }
 
-fn move_target(text: &str, pos: usize, unit: Unit, dir: Dir) -> usize {
+fn move_target(text: &str, pos: usize, unit: Unit, dir: Dir, password: bool) -> usize {
     match (unit, dir) {
         (Unit::Cluster, Dir::Backward) => prev_cluster(text, pos),
         (Unit::Cluster, Dir::Forward) => next_cluster(text, pos),
-        (Unit::Word, Dir::Backward) => prev_word(text, pos),
-        (Unit::Word, Dir::Forward) => next_word(text, pos),
+        (Unit::Word, Dir::Backward) => if password { 0 } else { prev_word(text, pos) },
+        (Unit::Word, Dir::Forward) => if password { text.len() } else { next_word(text, pos) },
         (Unit::Document, Dir::Backward) => 0,
         (Unit::Document, Dir::Forward) => text.len(),
     }
@@ -324,7 +401,18 @@ fn delete_range(text: &str, start: usize, end: usize) -> String {
 
 /// Apply one editing operation against `text`, updating `edit` in place.
 /// Returns `Some(new_text)` only when the committed text changed.
+#[cfg(test)]
 pub(crate) fn apply(text: &str, edit: &mut Edit, op: Op<'_>) -> Option<String> {
+    apply_with_limit(text, edit, op, None, false)
+}
+
+pub(crate) fn apply_with_limit(
+    text: &str,
+    edit: &mut Edit,
+    op: Op<'_>,
+    max_length: Option<usize>,
+    password: bool,
+) -> Option<String> {
     edit.goal_x = None;
     let anchor = clamp_boundary(text, edit.anchor);
     let focus = clamp_boundary(text, edit.focus);
@@ -334,6 +422,12 @@ pub(crate) fn apply(text: &str, edit: &mut Edit, op: Op<'_>) -> Option<String> {
     match op {
         Op::Insert(ins) => {
             edit.compose = None;
+            let ins = if let Some(max_chars) = max_length {
+                let kept = text[..sel_start].chars().count() + text[sel_end..].chars().count();
+                truncate_chars(ins, max_chars.saturating_sub(kept))
+            } else {
+                ins
+            };
             if ins.is_empty() && !has_selection {
                 edit.anchor = sel_start as u32;
                 edit.focus = sel_start as u32;
@@ -360,7 +454,11 @@ pub(crate) fn apply(text: &str, edit: &mut Edit, op: Op<'_>) -> Option<String> {
                 edit.focus = 0;
                 return None;
             }
-            let del_start = if word { prev_word(text, focus) } else { prev_cluster(text, focus) };
+            let del_start = if word {
+                if password { 0 } else { prev_word(text, focus) }
+            } else {
+                prev_cluster(text, focus)
+            };
             if del_start == focus {
                 edit.anchor = focus as u32;
                 edit.focus = focus as u32;
@@ -384,7 +482,11 @@ pub(crate) fn apply(text: &str, edit: &mut Edit, op: Op<'_>) -> Option<String> {
                 edit.focus = end;
                 return None;
             }
-            let del_end = if word { next_word(text, focus) } else { next_cluster(text, focus) };
+            let del_end = if word {
+                if password { text.len() } else { next_word(text, focus) }
+            } else {
+                next_cluster(text, focus)
+            };
             if del_end == focus {
                 edit.anchor = focus as u32;
                 edit.focus = focus as u32;
@@ -397,7 +499,7 @@ pub(crate) fn apply(text: &str, edit: &mut Edit, op: Op<'_>) -> Option<String> {
         }
         Op::Move { unit, dir, extend } => {
             if extend {
-                let next = move_target(text, focus, unit, dir);
+                let next = move_target(text, focus, unit, dir, password);
                 edit.anchor = anchor as u32;
                 edit.focus = next as u32;
             } else if unit == Unit::Cluster && has_selection {
@@ -408,7 +510,7 @@ pub(crate) fn apply(text: &str, edit: &mut Edit, op: Op<'_>) -> Option<String> {
                 edit.anchor = edge as u32;
                 edit.focus = edge as u32;
             } else {
-                let next = move_target(text, focus, unit, dir);
+                let next = move_target(text, focus, unit, dir, password);
                 edit.anchor = next as u32;
                 edit.focus = next as u32;
             }
@@ -431,8 +533,12 @@ fn draft_string(drafts: &Drafts, surface: &str, node: &str) -> Option<String> {
 }
 
 pub(crate) fn apply_on_node(tree: &BoundTree, drafts: &mut Drafts, node: &str, op: Op<'_>) -> bool {
+    let meta = text_input_meta(tree, node);
+    if meta.read_only && !matches!(op, Op::Move { .. } | Op::SelectAll) {
+        return false;
+    }
     let surface = tree.resolved().document().record_key();
-    let text = shown(tree, Some(drafts), node);
+    let text = shown_clamped(tree, Some(drafts), node);
     let mut edit = drafts.edit(&surface, node).cloned().unwrap_or_else(|| Edit::at_end(&text));
     let prior_anchor = clamp_boundary(&text, edit.anchor) as u32;
     let prior_focus = clamp_boundary(&text, edit.focus) as u32;
@@ -446,7 +552,7 @@ pub(crate) fn apply_on_node(tree: &BoundTree, drafts: &mut Drafts, node: &str, o
     };
     let is_break = matches!(op, Op::Move { .. } | Op::SelectAll);
     let mut changed = false;
-    if let Some(next) = apply(&text, &mut edit, op) {
+    if let Some(next) = apply_with_limit(&text, &mut edit, op, meta.max_length, meta.password) {
         let coalesces = matches!((run_kind, edit.history.run), (Some(a), Some(b)) if a == b);
         if !coalesces {
             edit.history.push_undo(Snapshot {
@@ -474,7 +580,10 @@ pub(crate) fn break_run(tree: &BoundTree, drafts: &mut Drafts, node: &str) {
 }
 
 pub(crate) fn copy(tree: &BoundTree, drafts: &Drafts, node: &str) -> Option<String> {
-    let text = shown(tree, Some(drafts), node);
+    if text_input_meta(tree, node).password {
+        return None;
+    }
+    let text = shown_clamped(tree, Some(drafts), node);
     let surface = tree.resolved().document().record_key();
     let edit = drafts.edit(&surface, node)?;
     let anchor = clamp_boundary(&text, edit.anchor);
@@ -484,8 +593,12 @@ pub(crate) fn copy(tree: &BoundTree, drafts: &Drafts, node: &str) -> Option<Stri
 }
 
 pub(crate) fn cut(tree: &BoundTree, drafts: &mut Drafts, node: &str) -> Option<String> {
+    let meta = text_input_meta(tree, node);
+    if meta.password || meta.read_only {
+        return None;
+    }
     let surface = tree.resolved().document().record_key();
-    let text = shown(tree, Some(drafts), node);
+    let text = shown_clamped(tree, Some(drafts), node);
     let mut edit = drafts.edit(&surface, node)?.clone();
     let anchor = clamp_boundary(&text, edit.anchor);
     let focus = clamp_boundary(&text, edit.focus);
@@ -495,7 +608,7 @@ pub(crate) fn cut(tree: &BoundTree, drafts: &mut Drafts, node: &str) -> Option<S
     }
     let copied = text[sel_start..sel_end].to_string();
     let prior_value = draft_string(drafts, &surface, node);
-    let next = apply(&text, &mut edit, Op::Delete { word: false })?;
+    let next = apply_with_limit(&text, &mut edit, Op::Delete { word: false }, meta.max_length, false)?;
     edit.compose = None;
     edit.history.push_undo(Snapshot {
         value: prior_value,
@@ -510,11 +623,14 @@ pub(crate) fn cut(tree: &BoundTree, drafts: &mut Drafts, node: &str) -> Option<S
 }
 
 fn step_history(tree: &BoundTree, drafts: &mut Drafts, node: &str, redo: bool) -> bool {
+    if text_input_meta(tree, node).read_only {
+        return false;
+    }
     let surface = tree.resolved().document().record_key();
     let Some(mut edit) = drafts.edit(&surface, node).cloned() else { return false };
     let snap = if redo { edit.history.redo.pop_back() } else { edit.history.undo.pop_back() };
     let Some(snap) = snap else { return false };
-    let cur_text = shown(tree, Some(drafts), node);
+    let cur_text = shown_clamped(tree, Some(drafts), node);
     let cur_snap = Snapshot {
         value: draft_string(drafts, &surface, node),
         anchor: clamp_boundary(&cur_text, edit.anchor) as u32,
@@ -526,7 +642,7 @@ fn step_history(tree: &BoundTree, drafts: &mut Drafts, node: &str, redo: bool) -
         edit.history.push_redo(cur_snap);
     }
     drafts.restore(&surface, node, snap.value.map(|value| InputValue::Text(TextValue { value })));
-    let next_text = shown(tree, Some(drafts), node);
+    let next_text = shown_clamped(tree, Some(drafts), node);
     edit.anchor = clamp_boundary(&next_text, snap.anchor) as u32;
     edit.focus = clamp_boundary(&next_text, snap.focus) as u32;
     edit.compose = None;
@@ -545,20 +661,25 @@ pub(crate) fn redo(tree: &BoundTree, drafts: &mut Drafts, node: &str) -> bool {
 }
 
 pub(crate) fn insert_text(tree: &BoundTree, drafts: &mut Drafts, node: &str, multiline: bool, raw: &str) -> bool {
-    let clean = sanitize(raw, multiline);
+    let meta = text_input_meta(tree, node);
+    if meta.read_only {
+        return false;
+    }
+    let clean = sanitize(raw, multiline && !meta.password);
     apply_on_node(tree, drafts, node, Op::Insert(&clean))
 }
 
 pub(crate) fn compose(tree: &BoundTree, drafts: &mut Drafts, node: &str, raw: &str, cursor: Option<(u32, u32)>) {
+    let meta = text_input_meta(tree, node);
     let surface = tree.resolved().document().record_key();
-    if raw.is_empty() {
+    if meta.password || meta.read_only || raw.is_empty() {
         drafts.end_compose(&surface, node);
         if let Some(edit) = drafts.edit_mut(&surface, node) {
             edit.goal_x = None;
         }
         return;
     }
-    let text = shown(tree, Some(drafts), node);
+    let text = shown_clamped(tree, Some(drafts), node);
     let mut edit = drafts.edit(&surface, node).cloned().unwrap_or_else(|| Edit::at_end(&text));
     let cursor = cursor.map(|(a, b)| (clamp_boundary(raw, a) as u32, clamp_boundary(raw, b) as u32));
     edit.compose = Some(Compose { text: raw.to_string(), cursor });
@@ -567,16 +688,23 @@ pub(crate) fn compose(tree: &BoundTree, drafts: &mut Drafts, node: &str, raw: &s
     drafts.set_edit(&surface, node, Some(edit));
 }
 
-/// The single display builder for `TextInput`: reads `shown`, splices active `Edit.compose` at
-/// `sel_start`, and maps `Edit` offsets into display byte offsets so selection and composition spans
-/// never collide.
-pub(crate) fn display(tree: &BoundTree, drafts: Option<&Drafts>, node: &str) -> Display {
-    let text = shown(tree, drafts, node);
+/// The single display builder for `TextInput`: reads `shown_clamped`, masks `Password` fields to
+/// `'•'` bullets, splices active `Edit.compose` at `sel_start`, and maps `Edit` offsets into
+/// display byte offsets so selection and composition spans never collide.
+pub(crate) fn display_for(tree: &BoundTree, drafts: Option<&Drafts>, node: &str, password: bool) -> Display {
+    let text = shown_clamped(tree, drafts, node);
     let surface = tree.resolved().document().record_key();
     let edit = drafts.and_then(|d| d.edit(&surface, node)).cloned().unwrap_or_else(|| Edit::at_end(&text));
     let anchor = clamp_boundary(&text, edit.anchor);
     let focus = clamp_boundary(&text, edit.focus);
     let (sel_start, sel_end) = (anchor.min(focus), anchor.max(focus));
+    if password {
+        let masked = mask_password(&text);
+        let caret = raw_to_masked_byte(&text, focus);
+        let selection = (sel_start != sel_end)
+            .then(|| (raw_to_masked_byte(&text, sel_start), raw_to_masked_byte(&text, sel_end)));
+        return Display { text: masked, caret, selection, composition: None };
+    }
     match &edit.compose {
         Some(c) if !c.text.is_empty() => {
             let splice = sel_start;
@@ -595,6 +723,11 @@ pub(crate) fn display(tree: &BoundTree, drafts: Option<&Drafts>, node: &str) -> 
             Display { text, caret: focus, selection, composition: None }
         }
     }
+}
+
+#[cfg(test)]
+pub(crate) fn display(tree: &BoundTree, drafts: Option<&Drafts>, node: &str) -> Display {
+    display_for(tree, drafts, node, text_input_meta(tree, node).password)
 }
 
 pub(crate) fn view(tree: &BoundTree, drafts: Option<&Drafts>, node: &str) -> (f32, f32) {
@@ -632,32 +765,36 @@ pub(crate) fn move_visual(
     let Some(content) = rendered.placed.iter().find(|p| p.id == node).and_then(|p| p.content) else {
         return;
     };
+    let meta = text_input_meta(tree, node);
+    let eff_multiline = multiline && !meta.password;
     let surface = tree.resolved().document().record_key();
-    let text = shown(tree, Some(drafts), node);
+    let text = shown_clamped(tree, Some(drafts), node);
     let mut edit = drafts.edit(&surface, node).cloned().unwrap_or_else(|| Edit::at_end(&text));
     let anchor = clamp_boundary(&text, edit.anchor);
     let focus = clamp_boundary(&text, edit.focus);
-    let disp = display(tree, Some(drafts), node);
-    let req = request(node, multiline, &disp);
+    let disp = display_for(tree, Some(drafts), node, meta.password);
+    let req = request(node, eff_multiline, &disp);
     let layout = measure.text(&req, content.w);
-    let next_focus = match mv {
+    let disp_focus = if meta.password { raw_to_masked_byte(&text, focus) } else { focus };
+    let disp_next = match mv {
         VisualMove::LineEdge(dir) => {
             edit.goal_x = None;
-            caret::line_edge(&layout.lines, focus, dir)
+            caret::line_edge(&layout.lines, disp_focus, dir)
         }
         VisualMove::Lines(delta) => {
-            let gx = edit.goal_x.unwrap_or_else(|| caret::caret_box(&layout.lines, focus, 0.0).map_or(0.0, |r| r.x));
+            let gx = edit.goal_x.unwrap_or_else(|| caret::caret_box(&layout.lines, disp_focus, 0.0).map_or(0.0, |r| r.x));
             edit.goal_x = Some(gx);
-            caret::step_line(&layout.lines, focus, delta, gx)
+            caret::step_line(&layout.lines, disp_focus, delta, gx)
         }
         VisualMove::Page(sign) => {
-            let gx = edit.goal_x.unwrap_or_else(|| caret::caret_box(&layout.lines, focus, 0.0).map_or(0.0, |r| r.x));
+            let gx = edit.goal_x.unwrap_or_else(|| caret::caret_box(&layout.lines, disp_focus, 0.0).map_or(0.0, |r| r.x));
             edit.goal_x = Some(gx);
             let line_h = layout.lines.first().map_or(1.0, |l| l.height);
             let step = if line_h > 0.0 { (content.h / line_h).floor().max(1.0) as isize } else { 1 };
-            caret::step_line(&layout.lines, focus, step * sign, gx)
+            caret::step_line(&layout.lines, disp_focus, step * sign, gx)
         }
     };
+    let next_focus = if meta.password { masked_to_raw_byte(&text, disp_next) } else { disp_next };
     let next = clamp_boundary(&text, next_focus as u32) as u32;
     if extend {
         edit.anchor = anchor as u32;
@@ -677,22 +814,29 @@ fn byte_at(
     drafts: &Drafts,
     node: &str,
     multiline: bool,
+    password: bool,
     at: (f32, f32),
     view: (f32, f32),
     measure: &mut dyn Measure,
 ) -> Option<usize> {
     let content = rendered.placed.iter().find(|p| p.id == node).and_then(|p| p.content)?;
-    let text = shown(tree, Some(drafts), node);
-    let disp = display(tree, Some(drafts), node);
-    let req = request(node, multiline, &disp);
+    let text = shown_clamped(tree, Some(drafts), node);
+    let disp = display_for(tree, Some(drafts), node, password);
+    let req = request(node, multiline && !password, &disp);
     let layout = measure.text(&req, content.w);
     let local = (at.0 - content.x + view.0, at.1 - content.y + view.1);
-    Some(clamp_boundary(&text, caret::offset_at(&layout.lines, local) as u32))
+    let disp_byte = caret::offset_at(&layout.lines, local);
+    let raw_byte = if password {
+        masked_to_raw_byte(&text, disp_byte)
+    } else {
+        clamp_boundary(&text, disp_byte as u32)
+    };
+    Some(raw_byte)
 }
 
 /// Place the caret on pointer press at `at`, extending from the existing anchor when `extend` is
 /// true, or selecting by `granularity` (Word/Line) for multi-clicks. Returns the anchor bounds
-/// `(anchor_start, anchor_end)` for subsequent drag-extension.
+/// `(anchor_start, anchor_end)` and effective granularity for subsequent drag-extension.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn place_at(
     tree: &BoundTree,
@@ -704,29 +848,35 @@ pub(crate) fn place_at(
     extend: bool,
     granularity: SelectGranularity,
     measure: &mut dyn Measure,
-) -> Option<(u32, u32)> {
+) -> Option<(u32, u32, SelectGranularity)> {
+    let meta = text_input_meta(tree, node);
+    let eff_multiline = multiline && !meta.password;
     let surface = tree.resolved().document().record_key();
     drafts.end_compose(&surface, node);
-    let text = shown(tree, Some(drafts), node);
+    let text = shown_clamped(tree, Some(drafts), node);
     let old_edit = drafts.edit(&surface, node).cloned();
     let view = old_edit.as_ref().map_or((0.0, 0.0), |e| e.view);
-    let byte = byte_at(tree, rendered, drafts, node, multiline, at, view, measure)?;
-    let (anchor, focus, anchor_start, anchor_end) = match granularity {
+    let byte = byte_at(tree, rendered, drafts, node, eff_multiline, meta.password, at, view, measure)?;
+    let (anchor, focus, anchor_start, anchor_end, eff_granularity) = match granularity {
         SelectGranularity::Char => {
             let a = if extend {
                 old_edit.as_ref().map_or(text.len(), |e| clamp_boundary(&text, e.anchor))
             } else {
                 byte
             };
-            (a, byte, a, a)
+            (a, byte, a, a, SelectGranularity::Char)
         }
         SelectGranularity::Word => {
-            let (s, e) = word_bounds_at(&text, byte);
-            (s, e, s, e)
+            if meta.password {
+                (0, text.len(), 0, text.len(), SelectGranularity::Line)
+            } else {
+                let (s, e) = word_bounds_at(&text, byte);
+                (s, e, s, e, SelectGranularity::Word)
+            }
         }
         SelectGranularity::Line => {
-            let (s, e) = line_bounds_at(&text, byte, multiline);
-            (s, e, s, e)
+            let (s, e) = line_bounds_at(&text, byte, eff_multiline);
+            (s, e, s, e, SelectGranularity::Line)
         }
     };
     let mut edit = old_edit.unwrap_or_else(|| Edit::at_end(&text));
@@ -737,7 +887,7 @@ pub(crate) fn place_at(
     edit.goal_x = None;
     edit.history.break_run();
     drafts.set_edit(&surface, node, Some(edit));
-    Some((anchor_start as u32, anchor_end as u32))
+    Some((anchor_start as u32, anchor_end as u32, eff_granularity))
 }
 
 /// Extend selection on pointer drag from `anchor_bounds` to `at` preserving `granularity`,
@@ -754,12 +904,14 @@ pub(crate) fn drag_to(
     at: (f32, f32),
     measure: &mut dyn Measure,
 ) {
+    let meta = text_input_meta(tree, node);
+    let eff_multiline = multiline && !meta.password;
     let surface = tree.resolved().document().record_key();
     drafts.end_compose(&surface, node);
-    let text = shown(tree, Some(drafts), node);
+    let text = shown_clamped(tree, Some(drafts), node);
     let mut edit = drafts.edit(&surface, node).cloned().unwrap_or_else(|| Edit::at_end(&text));
     let view = edit.view;
-    let Some(byte) = byte_at(tree, rendered, drafts, node, multiline, at, view, measure) else {
+    let Some(byte) = byte_at(tree, rendered, drafts, node, eff_multiline, meta.password, at, view, measure) else {
         return;
     };
     let a0 = clamp_boundary(&text, anchor_bounds.0);
@@ -767,8 +919,14 @@ pub(crate) fn drag_to(
     let (anchor_start, anchor_end) = (a0.min(a1), a0.max(a1));
     let cur_bounds = match granularity {
         SelectGranularity::Char => (byte, byte),
-        SelectGranularity::Word => word_bounds_at(&text, byte),
-        SelectGranularity::Line => line_bounds_at(&text, byte, multiline),
+        SelectGranularity::Word => {
+            if meta.password {
+                (0, text.len())
+            } else {
+                word_bounds_at(&text, byte)
+            }
+        }
+        SelectGranularity::Line => line_bounds_at(&text, byte, eff_multiline),
     };
     let (anchor, focus) = extend_bounds_for_drag(granularity, anchor_start, anchor_end, byte, cur_bounds);
     edit.anchor = anchor as u32;
@@ -829,6 +987,7 @@ pub(crate) fn reconcile_views(
     measure: &mut dyn Measure,
 ) -> (bool, Option<ImeRequest>) {
     let surface = tree.resolved().document().record_key();
+    let index = tree.index();
     let caret_w = caret::caret_width(scale);
     let mut changed = false;
     let mut ime = None;
@@ -839,17 +998,21 @@ pub(crate) fn reconcile_views(
         if !is_focused && existing.is_none_or(|e| e.view == (0.0, 0.0)) {
             continue;
         }
-        let Some(Node::TextInput(ti)) = tree.index().get(&placed.id).copied() else {
+        let Some(Node::TextInput(ti)) = index.get(&placed.id).copied() else {
             continue;
         };
-        let disp = display(tree, Some(drafts), &placed.id);
-        let req = request(&placed.id, ti.multiline, &disp);
+        let is_password = ti.input_kind == InputKind::Password;
+        let is_read_only = ti.read_only == Some(true);
+        let is_enabled = super::hit::is_enabled(tree, &placed.id);
+        let eff_multiline = effective_multiline(ti);
+        let disp = display_for(tree, Some(drafts), &placed.id, is_password);
+        let req = request(&placed.id, eff_multiline, &disp);
         let layout = measure.text(&req, content.w);
         let max = caret::max_view(&layout.lines, (content.w, content.h), caret_w);
         let mut edit = existing
             .cloned()
-            .unwrap_or_else(|| Edit::at_end(&shown(tree, Some(drafts), &placed.id)));
-        let cbox = if is_focused {
+            .unwrap_or_else(|| Edit::at_end(&shown_clamped(tree, Some(drafts), &placed.id)));
+        let cbox = if is_focused && is_enabled {
             caret::caret_box(&layout.lines, disp.caret, caret_w)
         } else {
             None
@@ -860,7 +1023,7 @@ pub(crate) fn reconcile_views(
         };
         let next = (
             target.0.clamp(0.0, max.0),
-            if ti.multiline { target.1.clamp(0.0, max.1) } else { 0.0 },
+            if eff_multiline { target.1.clamp(0.0, max.1) } else { 0.0 },
         );
         if next != edit.view {
             edit.view = next;
@@ -868,6 +1031,9 @@ pub(crate) fn reconcile_views(
             changed = true;
         }
         if is_focused
+            && is_enabled
+            && !is_password
+            && !is_read_only
             && focus.is_some_and(|f| f.window)
             && !rendered.hidden_by_host.contains(&placed.id)
             && let Some(cbox) = cbox
@@ -882,7 +1048,7 @@ pub(crate) fn reconcile_views(
             if rects_overlap(caret, visible) {
                 ime = Some(ImeRequest {
                     node: placed.id.clone(),
-                    multiline: ti.multiline,
+                    multiline: eff_multiline,
                     caret,
                     window: ime_window(&disp),
                 });
@@ -1100,6 +1266,9 @@ mod tests {
                     initial: ValString::Const(ValStringConst { value: "abcd".into() }),
                     submit: CommandRef::Id(CommandIdRef { id: "go".into() }),
                     on_change: None,
+                    enabled: None,
+                    read_only: None,
+                    max_length: None,
                 })],
                 on_pointer: None,
                 on_wheel: None,
@@ -1350,6 +1519,9 @@ mod tests {
                     initial: ValString::Const(ValStringConst { value: initial.into() }),
                     submit: CommandRef::Id(CommandIdRef { id: "go".into() }),
                     on_change: None,
+                    enabled: None,
+                    read_only: None,
+                    max_length: None,
                 })],
                 on_pointer: None,
                 on_wheel: None,

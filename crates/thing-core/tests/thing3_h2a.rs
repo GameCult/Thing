@@ -113,6 +113,9 @@ fn text_input_on_change_live_value_invariants() {
         initial: ValString::Bind(bind_member("state", "Query")),
         submit: command("search.submit"),
         on_change: Some(command("search.filter")),
+        enabled: None,
+        read_only: None,
+        max_length: None,
     });
     let root = boxed("root", vec![ti]);
     let document = doc(
@@ -250,6 +253,9 @@ fn text_input_on_change_partial_number_suppresses_capture_unavailable() {
         initial: lit_text(""),
         submit: command("num.submit"),
         on_change: Some(command("num.live")),
+        enabled: None,
+        read_only: None,
+        max_length: None,
     });
     let document = doc(
         "num",
@@ -301,6 +307,9 @@ fn text_input_on_change_debounce_wakes_and_promotes_in_tick() {
         initial: lit_text(""),
         submit: command("deb.submit"),
         on_change: Some(command("deb.live")),
+        enabled: None,
+        read_only: None,
+        max_length: None,
     });
     let document = doc("deb", boxed("root", vec![ti]), vec![decl("deb.submit", &["deb"], None), decl("deb.live", &[], None)]);
     let mut state = MemState::new();
@@ -354,6 +363,7 @@ fn slider_on_scrub_coalesces_never_busy_and_drops_on_commit_and_cancel() {
         value: lit_number(0.0),
         commit: command("vol.commit"),
         on_scrub: Some(command("vol.scrub")),
+        enabled: None,
     });
     let mut root_style = plain_style();
     root_style.size = size2(px(200.0), px(40.0));
@@ -436,6 +446,9 @@ fn resolve_validate_and_expand_h2a() {
         initial: lit_text(""),
         submit: command("sub"),
         on_change: Some(command("bad_confirm")),
+        enabled: None,
+        read_only: None,
+        max_length: None,
     });
     let sld = Node::Slider(SliderNode {
         common: common("sld"),
@@ -445,6 +458,7 @@ fn resolve_validate_and_expand_h2a() {
         value: lit_number(0.5),
         commit: command("sub"),
         on_scrub: Some(command("bad_schema")),
+        enabled: None,
     });
     let invalid_doc = doc(
         "val",
@@ -784,6 +798,9 @@ fn translated_scroll_container_moves_clip_focus_ring_scrollbars_and_ime_caret() 
         initial: lit_text("hello"),
         submit: command("sub"),
         on_change: None,
+        enabled: None,
+        read_only: None,
+        max_length: None,
     });
     let mut spacer_style = sized_style(120.0, 200.0);
     spacer_style.shrink = non_neg(0.0);
@@ -992,6 +1009,7 @@ fn non_layout_update_while_select_session_overlay_open_zero_relayout() {
         }),
         value: bind_member("ui", "Choice"),
         on_change: command("sel.change"),
+        enabled: None,
     });
     let marker = Node::Box(BoxNode {
         common: NodeCommon {
@@ -1107,6 +1125,9 @@ fn reset_drafts_drops_pending_debounced_text_change() {
         initial: lit_text(""),
         submit: command("deb.submit"),
         on_change: Some(command("deb.live")),
+        enabled: None,
+        read_only: None,
+        max_length: None,
     });
     let document = doc("deb-reset", boxed("root", vec![ti]), vec![decl("deb.submit", &["deb"], None), decl("deb.live", &[], None)]);
     let mut state = MemState::new();
@@ -1148,6 +1169,7 @@ fn modal_opening_cancels_active_slider_drag_restores_prior_and_drops_scrub() {
         value: lit_number(10.0),
         commit: command("vol.commit"),
         on_scrub: Some(command("vol.scrub")),
+        enabled: None,
     });
     let btn = Node::Button(ButtonNode {
         common: common("inspect"),
@@ -1252,6 +1274,7 @@ fn escape_mid_slider_drag_cancels_drag_restores_prior_and_drops_scrub() {
         value: lit_number(10.0),
         commit: command("vol.commit"),
         on_scrub: Some(command("vol.scrub")),
+        enabled: None,
     });
     let btn = Node::Button(ButtonNode {
         common: common("inspect"),

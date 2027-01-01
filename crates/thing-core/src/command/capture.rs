@@ -64,23 +64,34 @@ fn value_with_mode(
                 _ => None,
             };
             match input.input_kind {
-                InputKind::Text => match (draft, initial) {
-                    (Some(InputValue::Text(held)), _) => Some(InputValue::Text(held.clone())),
-                    (_, Some(text)) => Some(InputValue::Text(TextValue { value: text.to_string() })),
-                    _ => None,
-                },
+                InputKind::Text | InputKind::Password => {
+                    let has_value = matches!(draft, Some(InputValue::Text(_))) || initial.is_some();
+                    if has_value {
+                        let clamped = crate::input::edit::shown_clamped(tree, Some(drafts), laid);
+                        Some(InputValue::Text(TextValue { value: clamped }))
+                    } else {
+                        None
+                    }
+                }
                 InputKind::Number => {
+                    let max_len = crate::input::edit::max_length_of(input);
+                    let clamp = |s: &str| -> String {
+                        match max_len {
+                            Some(limit) => crate::input::edit::truncate_chars(s, limit).to_string(),
+                            None => s.to_string(),
+                        }
+                    };
                     let typed = match draft {
-                        Some(InputValue::Text(held)) => number(&held.value),
+                        Some(InputValue::Text(held)) => number(&clamp(&held.value)),
                         Some(InputValue::Number(held)) => Some(held.value.get()).filter(|value| value.is_finite()),
-                        _ => initial.and_then(number),
+                        _ => initial.and_then(|s| number(&clamp(s))),
                     };
                     if let Some(value) = typed.and_then(|value| FiniteF64::try_new(value).ok()) {
                         Some(InputValue::Number(NumberValue { value }))
                     } else if allow_partial_number {
                         let raw = match draft {
-                            Some(InputValue::Text(held)) => Some(held.value.clone()),
-                            _ => initial.map(str::to_string),
+                            Some(InputValue::Text(held)) => Some(clamp(&held.value)),
+                            _ => initial.map(clamp),
                         }?;
                         Some(InputValue::Text(TextValue { value: raw }))
                     } else {

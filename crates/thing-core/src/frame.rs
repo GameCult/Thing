@@ -543,9 +543,18 @@ impl Core {
                 Some(thing_contract::Node::TextInput(_))
             )
         };
+        let can_compose_text_input = |id: &str| {
+            hit::is_enabled(tree, id)
+                && matches!(
+                    index.get(&id.to_string()).copied(),
+                    Some(thing_contract::Node::TextInput(t))
+                        if !matches!(t.input_kind, thing_contract::InputKind::Password)
+                            && t.read_only != Some(true)
+                )
+        };
         let mut in_compose = focused_node
             .as_deref()
-            .is_some_and(|id| is_text_input(id) && self.drafts.edit(surface, id).is_some_and(|e| e.compose.is_some()));
+            .is_some_and(|id| can_compose_text_input(id) && self.drafts.edit(surface, id).is_some_and(|e| e.compose.is_some()));
         let mut escape_press = self.input.has_escape_cancellable_press();
         let mut active_button = self.input.active_button();
 
@@ -588,13 +597,19 @@ impl Core {
                     ) {
                         Some(hit::DownHit::Control(h)) if h.control == hit::Control::Scrim => {}
                         Some(hit::DownHit::Control(h)) => {
-                            if focused_node.as_deref() != Some(h.node.as_str()) {
+                            if !hit::is_enabled(tree, &h.node) {
+                                focused_node = None;
+                                focus_visible = false;
                                 in_compose = false;
-                            }
-                            focused_node = Some(h.node);
-                            focus_visible = false;
-                            if h.control == hit::Control::Slider {
-                                escape_press = true;
+                            } else {
+                                if focused_node.as_deref() != Some(h.node.as_str()) {
+                                    in_compose = false;
+                                }
+                                focused_node = Some(h.node);
+                                focus_visible = false;
+                                if h.control == hit::Control::Slider {
+                                    escape_press = true;
+                                }
                             }
                         }
                         Some(hit::DownHit::Drag { node, button_target }) => {
@@ -636,7 +651,7 @@ impl Core {
                     in_compose = false;
                 }
                 InputEvent::Compose { text, .. } => {
-                    if focused_node.as_deref().is_some_and(is_text_input) {
+                    if focused_node.as_deref().is_some_and(can_compose_text_input) {
                         in_compose = !text.is_empty();
                     }
                 }
@@ -1066,7 +1081,8 @@ impl Core {
                 }
             }
         } else {
-            let (mut drawn_tree, laid, _) = self.last.take().expect("last is Some when !need_layout");
+            let (mut drawn_tree, mut laid, prev_rendered) = self.last.take().expect("last is Some when !need_layout");
+            let had_overlay = drawn_tree.is_some();
             if self.reconcile_dirty
                 && let (Some(mut old), Some(session)) = (drawn_tree.take(), self.input.session())
                 && let Some(overlay) = old.take_session_overlay()
@@ -1099,6 +1115,42 @@ impl Core {
                     &mut self.commands,
                     &hidden_set,
                 );
+            }
+            if had_overlay && self.input.session().is_none() {
+                drawn_tree = None;
+                let frame = LayoutFrame { viewport, scale };
+                self.layout_count += 1;
+                match layout(bound, &frame, self.measure.as_mut()) {
+                    Ok(clean_laid) => {
+                        let hidden_set = crate::render::compute_hidden_by_host_set(
+                            &clean_laid,
+                            bound,
+                            active_host_transforms,
+                        );
+                        self.input.reconcile(
+                            bound,
+                            &clean_laid,
+                            &mut self.scroll,
+                            &mut self.drafts,
+                            &mut self.commands,
+                            &hidden_set,
+                        );
+                        laid = clean_laid;
+                    }
+                    Err(LayoutError::OutOfRange(diagnostic)) => {
+                        diagnostics.push(diagnostic);
+                        self.layout_dirty = true;
+                        let ir = prev_rendered.ir.clone();
+                        self.last = Some((None, laid, prev_rendered));
+                        self.last_drawn = true;
+                        return (ir, None, false);
+                    }
+                    Err(LayoutError::Frame(_)) => {
+                        self.layout_dirty = true;
+                        self.last_drawn = false;
+                        return (RenderIr::default(), None, false);
+                    }
+                }
             }
             (drawn_tree, laid)
         };
@@ -1351,6 +1403,7 @@ mod tests {
             }),
             value: record_bind(path(&["Choice"]), None),
             on_change: command("choose"),
+            enabled: None,
         })
     }
 
@@ -1597,6 +1650,9 @@ mod tests {
             initial: lit_text("hello"),
             submit: command("other"),
             on_change: None,
+            enabled: None,
+            read_only: None,
+            max_length: None,
         });
         let doc_a = doc(
             "unit-a",
@@ -1851,6 +1907,9 @@ mod tests {
             multiline: false,
             submit: command("submit"),
             on_change: None,
+            enabled: None,
+            read_only: None,
+            max_length: None,
         });
         let modal_vp = Node::Overlay(OverlayNode {
             common: common("modal-vp"),
@@ -2679,6 +2738,9 @@ mod tests {
             multiline: false,
             submit: command("sub"),
             on_change: None,
+            enabled: None,
+            read_only: None,
+            max_length: None,
         });
         let btn = Node::Button(ButtonNode {
             common: common("btn"),

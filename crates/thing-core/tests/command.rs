@@ -42,7 +42,7 @@ fn button(id: &str, cmd: &str) -> Node {
 }
 
 fn toggle(id: &str, cmd: &str, checked: ValBool) -> Node {
-    Node::Toggle(ToggleNode { common: common(id), checked, on_change: command(cmd) })
+    Node::Toggle(ToggleNode { common: common(id), checked, on_change: command(cmd), enabled: None })
 }
 
 fn input(id: &str, kind: InputKind, initial: &str, cmd: &str) -> Node {
@@ -54,6 +54,9 @@ fn input(id: &str, kind: InputKind, initial: &str, cmd: &str) -> Node {
         initial: lit_text(initial),
         submit: command(cmd),
         on_change: None,
+        enabled: None,
+        read_only: None,
+        max_length: None,
     })
 }
 
@@ -945,12 +948,13 @@ fn stranger() -> CommandInvocation {
 
 #[test]
 fn every_command_source_kind_fires_its_command_and_captures_its_own_draft_kind() {
-    let slider = Node::Slider(SliderNode { common: common("vol"), min: fin(0.0), max: fin(1.0), step: non_neg(0.1), value: lit_number(0.2), commit: command("go"), on_scrub: None });
+    let slider = Node::Slider(SliderNode { common: common("vol"), min: fin(0.0), max: fin(1.0), step: non_neg(0.1), value: lit_number(0.2), commit: command("go"), on_scrub: None, enabled: None });
     let select = Node::Select(SelectNode {
         common: common("pick"),
         options: OptionList::Literal(LiteralOptions { options: vec![SelectOption { value: "a".into(), label: "A".into() }] }),
         value: record_bind(path(&["Theme"]), None),
         on_change: command("go"),
+        enabled: None,
     });
     let overlay = Node::Overlay(OverlayNode {
         common: common("dialog"),
@@ -1152,7 +1156,7 @@ fn a_republish_drops_the_drafts_of_the_nodes_it_removed_and_keeps_the_rest() {
 
 #[test]
 fn removing_a_row_through_the_frame_drops_its_draft() {
-    let flag = Node::Toggle(ToggleNode { common: common("flag"), checked: lit_bool(false), on_change: command("flagged") });
+    let flag = Node::Toggle(ToggleNode { common: common("flag"), checked: lit_bool(false), on_change: command("flagged"), enabled: None });
     let row_node = Node::Box(BoxNode {
         common: common("row"),
         style: style(),
@@ -1232,12 +1236,13 @@ fn a_typed_draft_edited_after_the_press_survives_the_completion() {
 // ----- a change is validated before it is drafted -----
 
 fn range_surface() -> SurfaceDocument {
-    let slider = Node::Slider(SliderNode { common: common("vol"), min: fin(0.0), max: fin(1.0), step: non_neg(0.1), value: lit_number(0.2), commit: command("go"), on_scrub: None });
+    let slider = Node::Slider(SliderNode { common: common("vol"), min: fin(0.0), max: fin(1.0), step: non_neg(0.1), value: lit_number(0.2), commit: command("go"), on_scrub: None, enabled: None });
     let select = Node::Select(SelectNode {
         common: common("pick"),
         options: OptionList::Literal(LiteralOptions { options: vec![SelectOption { value: "a".into(), label: "A".into() }] }),
         value: record_bind(path(&["Theme"]), None),
         on_change: command("pk"),
+        enabled: None,
     });
     surface(PROVIDER, boxed("root", vec![slider, select]), vec![decl("go", &["vol"], None), decl("pk", &["pick"], None)])
 }

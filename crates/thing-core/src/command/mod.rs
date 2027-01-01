@@ -552,10 +552,9 @@ impl Commands {
         self.confirming.is_some().then(|| blocked(surface, node, "a command is waiting for confirmation"))
     }
 
-    /// Whether `node` is a disabled Button or has an invocation waiting for its result.
+    /// Whether `node` is disabled or has an invocation waiting for its result.
     fn holds(&self, tree: &BoundTree, node: &str) -> bool {
-        let disabled = tree.value(node, Field::Enabled) == Some(&Bound::Bool(false));
-        disabled || self.busy(&tree.resolved().document().record_key(), node)
+        !crate::input::hit::is_enabled(tree, node) || self.busy(&tree.resolved().document().record_key(), node)
     }
 
     /// Answer the command waiting on confirmation. Accepting mints with the captures taken at the

@@ -391,7 +391,7 @@ impl<'a> Builder<'a, '_> {
                 if !self.hidden(id) {
                     let leaf = Leaf::TextInput {
                         node: id,
-                        multiline: n.multiline,
+                        multiline: n.multiline && n.input_kind != thing_contract::InputKind::Password,
                         placeholder: self.value(id, Field::Placeholder),
                         value: self.value(id, Field::Initial),
                     };

@@ -2661,3 +2661,159 @@ test("ImeBridge lets Ctrl+Shift+V and Meta+Shift+V pass through for native paste
   assert.equal(dirtyCalls, 0);
   ime.dispose();
 });
+
+test("ImeBridge forwards paste on focusFallback canvas when ime_active is false and wantsKeyboard is true (Password input)", () => {
+  const pushed: string[] = [];
+  let dirtyCalls = 0;
+  let wantsKb = true;
+  const fakeHost: ThingWebLike = {
+    font_upem: () => 1000,
+    glyph_outline: () => undefined,
+    register_font: () => 0,
+    set_theme: () => {},
+    apply_ws_frame: () => false,
+    reset_store: () => {},
+    show_surface_key: () => {},
+    clear_surface: () => {},
+    push_key: () => {},
+    push_text: (text) => {
+      pushed.push(text);
+    },
+    push_compose: () => {},
+    push_pointer_down: () => {},
+    push_pointer_move: () => {},
+    push_pointer_up: () => {},
+    push_pointer_cancel: () => {},
+    push_cursor_left: () => {},
+    push_wheel: () => {},
+    push_focus: () => {},
+    confirm: () => {},
+    confirming: () => undefined,
+    resume: () => {},
+    frame: () => buildFrame({ ops: [] }),
+  };
+
+  type Listener = (ev: unknown) => void;
+  const makeEl = () => {
+    const listeners = new Map<string, Set<Listener>>();
+    const el = {
+      style: {} as Record<string, string>,
+      value: "",
+      selectionStart: 0,
+      selectionEnd: 0,
+      tabIndex: 0,
+      spellcheck: true,
+      ownerDocument: { activeElement: null as unknown },
+      setAttribute: () => {},
+      setSelectionRange: (s: number, e: number) => {
+        el.selectionStart = s;
+        el.selectionEnd = e;
+      },
+      addEventListener: (type: string, fn: Listener) => {
+        let set = listeners.get(type);
+        if (!set) {
+          set = new Set();
+          listeners.set(type, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener: (type: string, fn: Listener) => {
+        listeners.get(type)?.delete(fn);
+      },
+      dispatch: (type: string, ev: Record<string, unknown>) => {
+        const event = { target: el, defaultPrevented: false, ...ev };
+        for (const fn of [...(listeners.get(type) ?? [])]) {
+          fn(event);
+        }
+      },
+      appendChild: () => {},
+      remove: () => {},
+      focus: () => {
+        el.ownerDocument.activeElement = el;
+      },
+    };
+    return el;
+  };
+  const doc = {
+    activeElement: null as unknown,
+    createElement: () => {
+      const child = makeEl();
+      child.ownerDocument = doc;
+      return child;
+    },
+  };
+  const container = { ownerDocument: doc, appendChild: () => {} };
+  const canvas = makeEl();
+  canvas.ownerDocument = doc;
+
+  const ime = new ImeBridge({
+    container: container as unknown as HTMLElement,
+    focusFallback: canvas as unknown as HTMLElement,
+    host: fakeHost,
+    onDirty: () => {
+      dirtyCalls += 1;
+    },
+    wantsKeyboard: () => wantsKb,
+  });
+
+  // Start on an active IME input so textarea holds DOM focus, then switch to a Password input
+  // (ime_active() === false, wantsKeyboard() === true, host has focus) so sync() returns focus to canvas.
+  ime.sync(
+    {
+      ...buildFrame({ ops: [] }),
+      ime_active: () => true,
+      ime_node: () => "user",
+      ime_text: () => "",
+      ime_selection_start: () => 0,
+      ime_selection_end: () => 0,
+      ime_caret_x: () => 10,
+      ime_caret_y: () => 10,
+      ime_caret_w: () => 2,
+      ime_caret_h: () => 16,
+    },
+    true,
+  );
+  assert.equal(doc.activeElement, ime.textarea);
+
+  ime.sync(
+    {
+      ...buildFrame({ ops: [] }),
+      ime_active: () => false,
+    },
+    true,
+  );
+  assert.equal(doc.activeElement, canvas, "inactive IME returns DOM focus to focusFallback canvas");
+
+  let prevented = false;
+  canvas.dispatch("paste", {
+    clipboardData: { getData: (t: string) => (t === "text/plain" ? "s3cr3t!" : "") },
+    preventDefault: () => {
+      prevented = true;
+    },
+  });
+  assert.equal(prevented, true);
+  assert.deepEqual(pushed, ["s3cr3t!"]);
+  assert.equal(dirtyCalls, 1);
+
+  // When wantsKeyboard is false, canvas paste must NOT forward or preventDefault.
+  wantsKb = false;
+  let preventedOff = false;
+  canvas.dispatch("paste", {
+    clipboardData: { getData: () => "ignored" },
+    preventDefault: () => {
+      preventedOff = true;
+    },
+  });
+  assert.equal(preventedOff, false);
+  assert.deepEqual(pushed, ["s3cr3t!"]);
+  assert.equal(dirtyCalls, 1);
+
+  // dispose() detaches the paste listener from focusFallback cleanly.
+  ime.dispose();
+  wantsKb = true;
+  canvas.dispatch("paste", {
+    clipboardData: { getData: () => "after-dispose" },
+    preventDefault: () => {},
+  });
+  assert.deepEqual(pushed, ["s3cr3t!"]);
+});

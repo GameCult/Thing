@@ -700,23 +700,26 @@ impl<'a> Expander<'a> {
             Node::Toggle(t) => {
                 let common = self.common(&t.common, scope, root)?;
                 let checked = self.val_bool(&t.checked, scope)?;
+                let enabled = t.enabled.as_ref().map(|e| self.val_bool(e, scope)).transpose()?;
                 let on_change = self.command(&t.on_change, scope)?;
-                Node::Toggle(ToggleNode { common, checked, on_change })
+                Node::Toggle(ToggleNode { common, checked, on_change, enabled })
             }
             Node::Slider(s) => {
                 let common = self.common(&s.common, scope, root)?;
                 let value = self.val_f64(&s.value, scope)?;
+                let enabled = s.enabled.as_ref().map(|e| self.val_bool(e, scope)).transpose()?;
                 let commit = self.command(&s.commit, scope)?;
                 let on_scrub = s.on_scrub.as_ref().map(|c| self.command(c, scope)).transpose()?;
-                Node::Slider(SliderNode { common, value, commit, on_scrub, ..s.clone() })
+                Node::Slider(SliderNode { common, value, commit, on_scrub, enabled, ..s.clone() })
             }
             Node::TextInput(t) => {
                 let common = self.common(&t.common, scope, root)?;
                 let placeholder = self.val_string(&t.placeholder, scope)?;
                 let initial = self.val_string(&t.initial, scope)?;
+                let enabled = t.enabled.as_ref().map(|e| self.val_bool(e, scope)).transpose()?;
                 let submit = self.command(&t.submit, scope)?;
                 let on_change = t.on_change.as_ref().map(|c| self.command(c, scope)).transpose()?;
-                Node::TextInput(TextInputNode { common, placeholder, initial, submit, on_change, ..t.clone() })
+                Node::TextInput(TextInputNode { common, placeholder, initial, submit, on_change, enabled, ..t.clone() })
             }
             Node::Select(s) => {
                 let common = self.common(&s.common, scope, root)?;
@@ -729,8 +732,9 @@ impl<'a> Expander<'a> {
                     }),
                 };
                 let value = self.bind(&s.value);
+                let enabled = s.enabled.as_ref().map(|e| self.val_bool(e, scope)).transpose()?;
                 let on_change = self.command(&s.on_change, scope)?;
-                Node::Select(SelectNode { common, options, value, on_change })
+                Node::Select(SelectNode { common, options, value, on_change, enabled })
             }
             Node::Repeat(r) => {
                 let common = self.common(&r.common, scope, root)?;

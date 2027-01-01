@@ -163,6 +163,9 @@ fn text_input(id: &str, initial: &str, multiline: bool, input_kind: InputKind) -
         initial: lit_text(initial),
         submit: command("go"),
         on_change: None,
+        enabled: None,
+        read_only: None,
+        max_length: None,
     })
 }
 

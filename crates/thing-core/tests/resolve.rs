@@ -743,6 +743,7 @@ fn a_param_left_in_any_position_outside_a_composition_refuses() {
         value: ValFiniteF64::Param(param("n")),
         commit: command("real"),
         on_scrub: None,
+        enabled: None,
     });
     let enabled = Node::Button(ButtonNode {
         common: common("b"),
@@ -791,6 +792,7 @@ fn an_absent_provider_is_the_surfaces_in_select_and_plot_too() {
         }),
         value: bind("a"),
         on_change: command("real"),
+        enabled: None,
     });
     let plot = Node::Plot(PlotNode {
         common: common("plot"),
@@ -1460,7 +1462,7 @@ fn non_pointer_wheel_sites_reject_interaction_schemas() {
             ("button", button("b", command("bad")), vec![]),
             (
                 "toggle",
-                Node::Toggle(ToggleNode { common: common("t"), checked: lit_bool(false), on_change: command("bad") }),
+                Node::Toggle(ToggleNode { common: common("t"), checked: lit_bool(false), on_change: command("bad"), enabled: None }),
                 vec![],
             ),
             (
@@ -1473,6 +1475,7 @@ fn non_pointer_wheel_sites_reject_interaction_schemas() {
                     value: val_f64(0.5),
                     commit: command("bad"),
                     on_scrub: None,
+                    enabled: None,
                 }),
                 vec![],
             ),
@@ -1486,6 +1489,9 @@ fn non_pointer_wheel_sites_reject_interaction_schemas() {
                     initial: lit_text(""),
                     submit: command("bad"),
                     on_change: None,
+                    enabled: None,
+                    read_only: None,
+                    max_length: None,
                 }),
                 vec![],
             ),
@@ -1496,6 +1502,7 @@ fn non_pointer_wheel_sites_reject_interaction_schemas() {
                     options: OptionList::Literal(LiteralOptions { options: vec![] }),
                     value: record_bind(path(&["Choice"]), None),
                     on_change: command("bad"),
+                    enabled: None,
                 }),
                 vec![],
             ),
