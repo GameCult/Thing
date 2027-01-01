@@ -16,9 +16,10 @@ use thing_contract::authoring::{
     px, repeat, rgba, row, text,
 };
 use thing_contract::{
-    Anchor, CommandInvocation, CommandResult, ContentAlign, CursorIcon, EMPTY_PAYLOAD_SCHEMA,
-    Effect, FillPaint, FlexWrap, ItemAlign, Node, OpenSurfaceEffect, Overflow, PlotMark, Position,
-    Seq, SurfaceDocument, Version,
+    Anchor, ColorRef, CommandInvocation, CommandResult, ContentAlign, CursorIcon,
+    EMPTY_PAYLOAD_SCHEMA, Effect, FillPaint, FiniteF64, FlexWrap, GradientKind, ItemAlign,
+    LinearGradient, Node, OpenSurfaceEffect, Overflow, PlotMark, Position, Seq, StaticFillPaint,
+    StaticGradient, StaticGradientStop, SurfaceDocument, Version,
 };
 
 use crate::model::{
@@ -65,51 +66,29 @@ const CACHE_GAUGE_TRACK: i64 = 0x414E_5355_5A00_0100_u64 as i64;
 /// with ZERO `0x02` rebuilds.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StructuralKey {
-    pub window: TimeWindow,
-    pub forge_filter: ForgeFilterMode,
     pub layout: LayoutState,
-    pub active_inspector: Option<InspectorTab>,
+    pub inspector_open: bool,
 }
 
 impl StructuralKey {
     pub fn for_main(ctx: &DashCtx) -> Self {
         Self {
-            window: ctx.window,
-            forge_filter: ctx.forge_filter,
             layout: ctx.layout.clone(),
-            active_inspector: ctx.active_inspector,
+            inspector_open: ctx.active_inspector.is_some(),
         }
     }
 
-    pub fn for_card(id: WidgetId, ctx: &DashCtx) -> Self {
-        match id {
-            WidgetId::Traffic => Self {
-                window: ctx.window,
-                forge_filter: ForgeFilterMode::Filtered,
-                layout: LayoutState::default(),
-                active_inspector: None,
-            },
-            WidgetId::Forge => Self {
-                window: TimeWindow::M5,
-                forge_filter: ctx.forge_filter,
-                layout: LayoutState::default(),
-                active_inspector: None,
-            },
-            WidgetId::Host | WidgetId::Mind | WidgetId::Origins | WidgetId::Games => Self {
-                window: TimeWindow::M5,
-                forge_filter: ForgeFilterMode::Filtered,
-                layout: LayoutState::default(),
-                active_inspector: None,
-            },
-        }
-    }
-
-    pub fn for_inspector(active_tab: InspectorTab) -> Self {
+    pub fn for_card() -> Self {
         Self {
-            window: TimeWindow::M5,
-            forge_filter: ForgeFilterMode::Filtered,
             layout: LayoutState::default(),
-            active_inspector: Some(active_tab),
+            inspector_open: false,
+        }
+    }
+
+    pub fn for_inspector() -> Self {
+        Self {
+            layout: LayoutState::default(),
+            inspector_open: true,
         }
     }
 }
@@ -318,22 +297,111 @@ fn apply_obsidian_glass(b: BoxBuilder) -> BoxBuilder {
     .shadow(0.0, 8.0, 18.0, rgba(0, 0, 0, 145))
 }
 
+fn static_linear_grad(
+    x0: f64,
+    y0: f64,
+    x1: f64,
+    y1: f64,
+    stops: Vec<(f64, ColorRef)>,
+) -> StaticFillPaint {
+    let fin = |v: f64| FiniteF64::try_new(v).expect("finite gradient coord");
+    StaticFillPaint::Gradient(StaticGradient {
+        gradient_kind: GradientKind::Linear(LinearGradient {
+            start_x: fin(x0),
+            start_y: fin(y0),
+            end_x: fin(x1),
+            end_y: fin(y1),
+            units: None,
+        }),
+        stops: stops
+            .into_iter()
+            .map(|(offset, color)| StaticGradientStop {
+                offset: fin(offset),
+                color,
+            })
+            .collect(),
+    })
+}
+
+fn with_dashboard_styles(sb: SurfaceBuilder) -> SurfaceBuilder {
+    sb.style_class("kpi-well", |c| {
+        c.bg(rgba(6, 9, 19, 185))
+            .border(1.0, rgba(82, 108, 168, 80))
+            .radius(8.0)
+    })
+    .style_class("plot-well", |c| {
+        c.bg(rgba(6, 9, 19, 195))
+            .border(1.0, rgba(74, 98, 158, 78))
+            .radius(8.0)
+    })
+    .style_class("service-chip", |c| {
+        c.bg(rgba(16, 22, 42, 210))
+            .border(1.0, rgba(84, 110, 172, 95))
+            .radius(5.0)
+    })
+    .style_class("window-btn", |c| {
+        c.cursor(CursorIcon::Pointer)
+            .hover(|s| s.bg(hex("#1f3b5c")).border(1.0, hex("#7dd3fc99")))
+            .selected(|s| {
+                s.bg(rgba(56, 189, 248, 36))
+                    .border(1.0, rgba(125, 211, 252, 190))
+                    .radius(6.0)
+                    .shadow(0.0, 0.0, 8.0, rgba(56, 189, 248, 95))
+            })
+            .active(|s| s.bg(hex("#0f2540")).border(1.0, hex("#38bdf8cc")))
+    })
+    .style_class("forge-filter-btn", |c| {
+        c.cursor(CursorIcon::Pointer)
+            .hover(|s| s.bg(hex("#1f3b5c")).border(1.0, hex("#60a5facc")))
+            .selected(|s| {
+                s.bg(static_linear_grad(
+                    0.0,
+                    0.0,
+                    1.0,
+                    1.0,
+                    vec![
+                        (0.0, rgba(96, 165, 250, 86)),
+                        (1.0, rgba(37, 99, 235, 118)),
+                    ],
+                ))
+                .border(1.0, rgba(96, 165, 250, 215))
+                .radius(6.0)
+                .shadow(0.0, 0.0, 8.0, rgba(59, 130, 246, 115))
+            })
+            .active(|s| s.bg(hex("#172b4d")).border(1.0, hex("#3b82f6ff")))
+    })
+    .style_class("inspector-tab-btn", |c| {
+        c.cursor(CursorIcon::Pointer)
+            .hover(|s| s.bg(hex("#1f3b5c")).border(1.0, hex("#7dd3fc99")))
+            .selected(|s| {
+                s.bg(static_linear_grad(
+                    0.0,
+                    0.0,
+                    1.0,
+                    1.0,
+                    vec![
+                        (0.0, rgba(56, 189, 248, 86)),
+                        (1.0, rgba(37, 99, 235, 118)),
+                    ],
+                ))
+                .border(1.0, rgba(125, 211, 252, 215))
+                .radius(6.0)
+                .shadow(0.0, 0.0, 8.0, rgba(56, 189, 248, 105))
+            })
+            .active(|s| s.bg(hex("#0f2540")).border(1.0, hex("#38bdf8cc")))
+    })
+}
+
 fn apply_kpi_well(b: BoxBuilder) -> BoxBuilder {
-    b.bg(rgba(6, 9, 19, 185))
-        .border(1.0, rgba(82, 108, 168, 80))
-        .radius(8.0)
+    b.style_class("kpi-well")
 }
 
 fn apply_plot_well(b: BoxBuilder) -> BoxBuilder {
-    b.bg(rgba(6, 9, 19, 195))
-        .border(1.0, rgba(74, 98, 158, 78))
-        .radius(8.0)
+    b.style_class("plot-well")
 }
 
 fn apply_service_chip(b: BoxBuilder) -> BoxBuilder {
-    b.bg(rgba(16, 22, 42, 210))
-        .border(1.0, rgba(84, 110, 172, 95))
-        .radius(5.0)
+    b.style_class("service-chip")
 }
 
 fn static_widget_accent(widget_id: WidgetId) -> (thing_contract::ColorRef, thing_contract::ColorRef) {
@@ -378,7 +446,7 @@ pub fn build_surface(version: Version, key: &StructuralKey) -> SurfaceDocument {
         .overflow(Overflow::Clip)
         .padding(px(12.0))
         .gap_xy(0.0, 10.0)
-        .child(build_header(&meta, key.window));
+        .child(build_header(&meta));
 
     let mut bento = grid()
         .grid_columns(vec![fr(1.0), fr(1.0), fr(1.0), fr(1.0), fr(1.0)])
@@ -391,21 +459,21 @@ pub fn build_surface(version: Version, key: &StructuralKey) -> SurfaceDocument {
         if !key.layout.is_visible(widget_id) {
             continue;
         }
-        bento = bento.child(build_card_by_id(widget_id, key, true, true, false));
+        bento = bento.child(build_card_by_id(widget_id, true, true, false));
     }
     root = root.child(bento);
 
-    if let Some(active_tab) = key.active_inspector {
-        root = root.child(build_inspector_overlay(&inspector, active_tab));
+    if key.inspector_open {
+        root = root.child(build_inspector_overlay(&inspector));
     }
 
     declare_commands(
-        Ui::surface(
+        with_dashboard_styles(Ui::surface(
             PROVIDER_ID,
             SURFACE_LABEL,
             version,
             "Ansuz — Yggdrasil Live Dashboard",
-        ),
+        )),
         &[
             CMD_WINDOW_5M,
             CMD_WINDOW_1H,
@@ -435,7 +503,6 @@ pub fn build_surface(version: Version, key: &StructuralKey) -> SurfaceDocument {
 pub fn build_widget_card_surface(
     widget_id: WidgetId,
     version: Version,
-    key: &StructuralKey,
 ) -> SurfaceDocument {
     let cmds: &[&str] = match widget_id {
         WidgetId::Traffic => &[CMD_WINDOW_5M, CMD_WINDOW_1H, CMD_WINDOW_24H],
@@ -447,17 +514,14 @@ pub fn build_widget_card_surface(
     };
 
     declare_commands(
-        Ui::surface(PROVIDER_ID, widget_id.key(), version, widget_id.title()),
+        with_dashboard_styles(Ui::surface(PROVIDER_ID, widget_id.key(), version, widget_id.title())),
         cmds,
     )
-    .root(build_card_by_id(widget_id, key, false, false, true))
+    .root(build_card_by_id(widget_id, false, false, true))
     .build()
 }
 
-pub fn build_widget_inspector_surface(
-    version: Version,
-    active_tab: InspectorTab,
-) -> SurfaceDocument {
+pub fn build_widget_inspector_surface(version: Version) -> SurfaceDocument {
     let inspector = StateRef::<InspectorState>::new(KEY_INSPECTOR);
     let outer = col()
         .size(pct(100.0), pct(100.0))
@@ -466,16 +530,15 @@ pub fn build_widget_inspector_surface(
         .overflow(Overflow::Clip);
 
     declare_commands(
-        Ui::surface(PROVIDER_ID, "inspector", version, "System Inspector"),
+        with_dashboard_styles(Ui::surface(PROVIDER_ID, "inspector", version, "System Inspector")),
         &[CMD_TAB_ALERTS, CMD_TAB_INCIDENTS, CMD_TAB_FAILED],
     )
-    .root(build_inspector_panel_card(&inspector, active_tab, outer, false))
+    .root(build_inspector_panel_card(&inspector, outer, false))
     .build()
 }
 
 fn build_card_by_id(
     widget_id: WidgetId,
-    key: &StructuralKey,
     apply_grid_span: bool,
     show_hide_button: bool,
     widget_mode: bool,
@@ -483,13 +546,26 @@ fn build_card_by_id(
     let span = widget_id.canonical_span();
     match widget_id {
         WidgetId::Traffic => {
+            let meta = StateRef::<DashboardMeta>::new(KEY_META);
             let traffic = StateRef::<TrafficWidget>::new(KEY_TRAFFIC);
             let (c0, c1) = static_widget_accent(widget_id);
             let mut actions = Vec::new();
             if widget_mode {
-                actions.push(window_button("5m", CMD_WINDOW_5M, key.window == TimeWindow::M5));
-                actions.push(window_button("1h", CMD_WINDOW_1H, key.window == TimeWindow::H1));
-                actions.push(window_button("24h", CMD_WINDOW_24H, key.window == TimeWindow::H24));
+                actions.push(window_button(
+                    "5m",
+                    CMD_WINDOW_5M,
+                    meta.field(DashboardMeta::WINDOW_IS_5M),
+                ));
+                actions.push(window_button(
+                    "1h",
+                    CMD_WINDOW_1H,
+                    meta.field(DashboardMeta::WINDOW_IS_1H),
+                ));
+                actions.push(window_button(
+                    "24h",
+                    CMD_WINDOW_24H,
+                    meta.field(DashboardMeta::WINDOW_IS_24H),
+                ));
             }
             build_glass_card(
                 widget_id,
@@ -555,12 +631,12 @@ fn build_card_by_id(
                     forge_filter_button(
                         "Filtered",
                         CMD_FORGE_FILTERED,
-                        key.forge_filter == ForgeFilterMode::Filtered,
+                        forge.field(ForgeWidget::IS_FILTERED),
                     ),
                     forge_filter_button(
                         "Raw",
                         CMD_FORGE_RAW,
-                        key.forge_filter == ForgeFilterMode::Raw,
+                        forge.field(ForgeWidget::IS_RAW),
                     ),
                 ],
                 build_forge_body(&forge),
@@ -872,18 +948,26 @@ fn ansuz_rune_badge() -> Node {
         .build()
 }
 
-fn build_header(meta: &StateRef<DashboardMeta>, active_window: TimeWindow) -> Node {
+fn build_header(meta: &StateRef<DashboardMeta>) -> Node {
     let window_group = row()
         .gap_xy(4.0, 0.0)
         .align_items(ItemAlign::Center)
         .shrink(0.0)
         .overflow(Overflow::Clip)
-        .child(window_button("5m", CMD_WINDOW_5M, active_window == TimeWindow::M5))
-        .child(window_button("1h", CMD_WINDOW_1H, active_window == TimeWindow::H1))
+        .child(window_button(
+            "5m",
+            CMD_WINDOW_5M,
+            meta.field(DashboardMeta::WINDOW_IS_5M),
+        ))
+        .child(window_button(
+            "1h",
+            CMD_WINDOW_1H,
+            meta.field(DashboardMeta::WINDOW_IS_1H),
+        ))
         .child(window_button(
             "24h",
             CMD_WINDOW_24H,
-            active_window == TimeWindow::H24,
+            meta.field(DashboardMeta::WINDOW_IS_24H),
         ));
 
     let hidden_repeat = repeat(
@@ -891,7 +975,7 @@ fn build_header(meta: &StateRef<DashboardMeta>, active_window: TimeWindow) -> No
         HiddenWidgetRow::KEY,
         row()
             .gap_xy(4.0, 0.0)
-            .padding((px(2.0), px(6.0)))
+            .padding((px(0.0), px(6.0)))
             .align_items(ItemAlign::Center)
             .shrink(0.0)
             .overflow(Overflow::Clip)
@@ -955,70 +1039,29 @@ fn build_header(meta: &StateRef<DashboardMeta>, active_window: TimeWindow) -> No
     .build()
 }
 
-fn window_button(label: &'static str, cmd: &'static str, active: bool) -> Node {
-    let mut wrap = row()
-        .padding(px(1.0))
-        .align_items(ItemAlign::Center)
-        .shrink(0.0)
-        .overflow(Overflow::Clip);
-    if active {
-        wrap = wrap
-            .bg(rgba(56, 189, 248, 36))
-            .border(1.0, rgba(125, 211, 252, 190))
-            .radius(6.0)
-            .shadow(0.0, 0.0, 8.0, rgba(56, 189, 248, 95));
-    }
-    wrap.child(
-        button(
-            cmd,
-            text(label)
-                .style_token("thing.text")
-                .wrap(false)
-                .max_lines(1),
-        )
-        .active_flag(active)
-        .cursor(CursorIcon::Pointer)
-        .hover(|s| s.bg(hex("#1f3b5c")).border(1.0, hex("#7dd3fc99")))
-        .active(|s| s.bg(hex("#0f2540")).border(1.0, hex("#38bdf8cc"))),
+fn window_button(label: &'static str, cmd: &'static str, selected: FieldBind<bool>) -> Node {
+    button(
+        cmd,
+        text(label)
+            .style_token("thing.text")
+            .wrap(false)
+            .max_lines(1),
     )
+    .style_class("window-btn")
+    .selected(selected)
     .build()
 }
 
-fn forge_filter_button(label: &'static str, cmd: &'static str, active: bool) -> Node {
-    let mut wrap = row()
-        .padding(px(1.0))
-        .align_items(ItemAlign::Center)
-        .shrink(0.0)
-        .overflow(Overflow::Clip);
-    if active {
-        wrap = wrap
-            .bg(linear_grad(
-                0.0,
-                0.0,
-                1.0,
-                1.0,
-                vec![
-                    (0.0, rgba(96, 165, 250, 86)),
-                    (1.0, rgba(37, 99, 235, 118)),
-                ],
-            ))
-            .border(1.0, rgba(96, 165, 250, 215))
-            .radius(6.0)
-            .shadow(0.0, 0.0, 8.0, rgba(59, 130, 246, 115));
-    }
-    wrap.child(
-        button(
-            cmd,
-            text(label)
-                .style_token("thing.text")
-                .wrap(false)
-                .max_lines(1),
-        )
-        .active_flag(active)
-        .cursor(CursorIcon::Pointer)
-        .hover(|s| s.bg(hex("#1f3b5c")).border(1.0, hex("#60a5facc")))
-        .active(|s| s.bg(hex("#172b4d")).border(1.0, hex("#3b82f6ff"))),
+fn forge_filter_button(label: &'static str, cmd: &'static str, selected: FieldBind<bool>) -> Node {
+    button(
+        cmd,
+        text(label)
+            .style_token("thing.text")
+            .wrap(false)
+            .max_lines(1),
     )
+    .style_class("forge-filter-btn")
+    .selected(selected)
     .build()
 }
 
@@ -1094,6 +1137,9 @@ fn rich_text_node(
     let mut tb = text(content).style_token(style_token).wrap(wrap);
     if let Some(n) = max_lines {
         tb = tb.max_lines(n);
+    }
+    if !wrap && max_lines == Some(1) {
+        tb = tb.ellipsis(true);
     }
     if let Some(w) = weight {
         tb = tb.axis("wght", w);
@@ -1869,49 +1915,21 @@ fn inspector_pill_button(
 fn inspector_tab_button(
     label: FieldBind<String>,
     cmd: &'static str,
-    active: bool,
+    selected: FieldBind<bool>,
 ) -> Node {
-    let mut wrap = row()
-        .padding(px(1.0))
-        .align_items(ItemAlign::Center)
-        .shrink(0.0)
-        .overflow(Overflow::Clip);
-    if active {
-        wrap = wrap
-            .bg(linear_grad(
-                0.0,
-                0.0,
-                1.0,
-                1.0,
-                vec![
-                    (0.0, rgba(56, 189, 248, 86)),
-                    (1.0, rgba(37, 99, 235, 118)),
-                ],
-            ))
-            .border(1.0, rgba(125, 211, 252, 215))
-            .radius(6.0)
-            .shadow(0.0, 0.0, 8.0, rgba(56, 189, 248, 105));
-    }
-    wrap.child(
-        button(
-            cmd,
-            text(label)
-                .style_token("thing.text")
-                .wrap(false)
-                .max_lines(1),
-        )
-        .active_flag(active)
-        .cursor(CursorIcon::Pointer)
-        .hover(|s| s.bg(hex("#1f3b5c")).border(1.0, hex("#7dd3fc99")))
-        .active(|s| s.bg(hex("#0f2540")).border(1.0, hex("#38bdf8cc"))),
+    button(
+        cmd,
+        text(label)
+            .style_token("thing.text")
+            .wrap(false)
+            .max_lines(1),
     )
+    .style_class("inspector-tab-btn")
+    .selected(selected)
     .build()
 }
 
-fn build_inspector_overlay(
-    inspector: &StateRef<InspectorState>,
-    active_tab: InspectorTab,
-) -> Node {
+fn build_inspector_overlay(inspector: &StateRef<InspectorState>) -> Node {
     let outer = col()
         .size(px(820.0), thing_contract::authoring::content())
         .min_size(px(540.0), px(280.0))
@@ -1923,13 +1941,12 @@ fn build_inspector_overlay(
 
     Ui::overlay(Anchor::Viewport, CMD_INSPECTOR_CLOSE)
         .modal(true)
-        .child(build_inspector_panel_card(inspector, active_tab, outer, true))
+        .child(build_inspector_panel_card(inspector, outer, true))
         .into()
 }
 
 fn build_inspector_panel_card(
     inspector: &StateRef<InspectorState>,
-    active_tab: InspectorTab,
     outer_box: BoxBuilder,
     show_close_button: bool,
 ) -> Node {
@@ -1941,17 +1958,17 @@ fn build_inspector_panel_card(
         .child(inspector_tab_button(
             inspector.field(InspectorState::ALERTS_TAB_LABEL),
             CMD_TAB_ALERTS,
-            active_tab == InspectorTab::Alerts,
+            inspector.field(InspectorState::IS_ALERTS_TAB),
         ))
         .child(inspector_tab_button(
             inspector.field(InspectorState::INCIDENTS_TAB_LABEL),
             CMD_TAB_INCIDENTS,
-            active_tab == InspectorTab::Incidents,
+            inspector.field(InspectorState::IS_INCIDENTS_TAB),
         ))
         .child(inspector_tab_button(
             inspector.field(InspectorState::FAILED_TAB_LABEL),
             CMD_TAB_FAILED,
-            active_tab == InspectorTab::Failed,
+            inspector.field(InspectorState::IS_FAILED_TAB),
         ));
     if show_close_button {
         tabs = tabs.child(

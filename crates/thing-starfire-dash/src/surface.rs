@@ -41,17 +41,45 @@ pub fn build_card_surface(widget_id: WidgetId, version: Version) -> ProviderSurf
         widget_id.key(),
         version,
         widget_id.manifest_title(),
-    );
+    )
+    .style_class("kpi-well", |c| {
+        c.bg(rgba(6, 9, 19, 185))
+            .border(1.0, rgba(82, 108, 168, 80))
+            .radius(8.0)
+    })
+    .style_class("row-well", |c| {
+        c.bg(rgba(12, 17, 34, 150))
+            .border(1.0, rgba(74, 98, 158, 52))
+            .radius(6.0)
+    });
 
     match widget_id {
         WidgetId::Agents => {
             builder = builder
+                .style_class("filter-btn", |c| {
+                    c.cursor(CursorIcon::Pointer)
+                        .hover(|s| s.bg(hex("#283458")).border(1.0, hex("#6366f1")))
+                        .selected(|s| {
+                            s.bg(rgba(56, 189, 248, 36))
+                                .border(1.0, rgba(125, 211, 252, 190))
+                        })
+                        .active(|s| s.bg(hex("#3b4a7a")))
+                })
                 .command(CMD_FILTER_ACTIVE, EMPTY_PAYLOAD_SCHEMA, Vec::<String>::new())
                 .command(CMD_FILTER_ALL, EMPTY_PAYLOAD_SCHEMA, Vec::<String>::new())
                 .root(build_agents_card());
         }
         WidgetId::Jobs => {
             builder = builder
+                .style_class("hide-done-btn", |c| {
+                    c.cursor(CursorIcon::Pointer)
+                        .hover(|s| s.bg(hex("#283458")).border(1.0, hex("#38bdf8")))
+                        .selected(|s| {
+                            s.bg(rgba(56, 189, 248, 36))
+                                .border(1.0, rgba(125, 211, 252, 190))
+                        })
+                        .active(|s| s.bg(hex("#3b4a7a")))
+                })
                 .command(CMD_TOGGLE_HIDE_DONE, EMPTY_PAYLOAD_SCHEMA, Vec::<String>::new())
                 .root(build_jobs_card());
         }
@@ -68,15 +96,11 @@ pub fn build_card_surface(widget_id: WidgetId, version: Version) -> ProviderSurf
 // ---------------------------------------------------------------------------
 
 fn style_kpi_well(b: BoxBuilder) -> BoxBuilder {
-    b.bg(rgba(6, 9, 19, 185))
-        .border(1.0, rgba(82, 108, 168, 80))
-        .radius(8.0)
+    b.style_class("kpi-well")
 }
 
 fn style_row_well(b: BoxBuilder) -> BoxBuilder {
-    b.bg(rgba(12, 17, 34, 150))
-        .border(1.0, rgba(74, 98, 158, 52))
-        .radius(6.0)
+    b.style_class("row-well")
 }
 
 fn widget_accent_colors(widget_id: WidgetId) -> (ColorRef, ColorRef) {
@@ -211,11 +235,9 @@ fn filter_button(
             .axis("wght", 600.0),
     )
     .id(id)
-    .active_flag(state.field(active))
-    .cursor(CursorIcon::Pointer)
+    .style_class("filter-btn")
+    .selected(state.field(active))
     .tooltip(tooltip)
-    .hover(|s| s.bg(hex("#283458")).border(1.0, hex("#6366f1")))
-    .active(|s| s.bg(hex("#3b4a7a")))
     .build()
 }
 
@@ -332,11 +354,9 @@ fn build_jobs_card() -> BoxBuilder {
             .axis("wght", 600.0),
     )
     .id("jobs-hide-done-btn")
-    .active_flag(state.field(JobsWidget::HIDE_DONE))
-    .cursor(CursorIcon::Pointer)
+    .style_class("hide-done-btn")
+    .selected(state.field(JobsWidget::HIDE_DONE))
     .tooltip("Hide or show completed background jobs")
-    .hover(|s| s.bg(hex("#283458")).border(1.0, hex("#38bdf8")))
-    .active(|s| s.bg(hex("#3b4a7a")))
     .build();
 
     let list_scroll = col()
@@ -367,13 +387,21 @@ fn build_jobs_card() -> BoxBuilder {
                 false,
             ))
             .child(
-                single_line_rich(
-                    item(JobRow::DETAIL),
-                    "thing.text.placeholder",
-                    500.0,
-                    true,
-                )
-                .visible(item(JobRow::HAS_DETAIL)),
+                col()
+                    .shrink(1.0)
+                    .min_size(px(0.0), px(0.0))
+                    .max_size(px(150.0), thing_contract::DimensionVal::Auto)
+                    .overflow(Overflow::Clip)
+                    .visible(item(JobRow::HAS_DETAIL))
+                    .child(
+                        text(item(JobRow::DETAIL))
+                            .style_token("thing.text.placeholder")
+                            .wrap(false)
+                            .max_lines(1)
+                            .ellipsis(true)
+                            .axis("wght", 500.0)
+                            .feature("tnum", 1, 0, None),
+                    ),
             )
             .child(single_line_rich(
                 item(JobRow::AGE),
@@ -611,6 +639,7 @@ fn single_line_rich(
         .style_token(style_token)
         .wrap(false)
         .max_lines(1)
+        .ellipsis(true)
         .axis("wght", weight);
     if tnum {
         t = t.feature("tnum", 1, 0, None);
@@ -628,6 +657,7 @@ fn flex_line_rich(
         .style_token(style_token)
         .wrap(false)
         .max_lines(1)
+        .ellipsis(true)
         .axis("wght", weight);
     if tnum {
         t = t.feature("tnum", 1, 0, None);

@@ -490,19 +490,6 @@ fn format_compact_mb_pair(used_mb: u64, total_mb: u64) -> String {
     }
 }
 
-pub fn truncate_chars(raw: &str, max_chars: usize) -> String {
-    let trimmed = raw.trim();
-    if trimmed.chars().count() <= max_chars {
-        return trimmed.to_string();
-    }
-    if max_chars <= 3 {
-        return trimmed.chars().take(max_chars).collect();
-    }
-    let mut out: String = trimmed.chars().take(max_chars - 3).collect();
-    out.push_str("...");
-    out
-}
-
 impl StarfireSource {
     pub fn project(&self, agent_filter: AgentFilterMode, hide_done: bool) -> StarfireSnapshot {
         // 1. Agents projection (up to 8 rows)
@@ -620,7 +607,7 @@ impl StarfireSource {
                                 .unwrap_or_default()
                         }),
                 };
-                let detail = truncate_chars(&raw_detail, 22);
+                let detail = raw_detail.trim().to_string();
                 let has_detail = !detail.is_empty();
                 JobRow {
                     key: j.key.clone(),
@@ -689,7 +676,7 @@ impl StarfireSource {
                 .temp_c
                 .map(|t| format!(" · {t}°C"))
                 .unwrap_or_default();
-            let short_name = truncate_chars(&shorten_gpu_name(&gpu.name), 12);
+            let short_name = shorten_gpu_name(&gpu.name);
             let line = format!("{short_name} · {}%{temp_str}", gpu.util_pct);
             ("VRAM", vram_pct, vram_detail, line)
         } else {
@@ -722,8 +709,7 @@ impl StarfireSource {
             (Some(name), bytes) if bytes > 0 => {
                 let short = strip_exe_suffix(name);
                 let size = format_gb(bytes);
-                let max_name = 22usize.saturating_sub(size.chars().count() + 3);
-                format!("{size} · {}", truncate_chars(short, max_name))
+                format!("{size} · {short}")
             }
             _ => "—".to_string(),
         };

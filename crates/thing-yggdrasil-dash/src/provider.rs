@@ -295,8 +295,8 @@ impl WidgetModeProvider {
         let mut cards = Vec::with_capacity(WidgetId::ALL.len());
         let mut manifest = WidgetManifest::new(PROVIDER_ID, "Yggdrasil");
         for widget_id in WidgetId::ALL {
-            let card_key = StructuralKey::for_card(widget_id, &ctx);
-            let doc = build_widget_card_surface(widget_id, version, &card_key);
+            let card_key = StructuralKey::for_card();
+            let doc = build_widget_card_surface(widget_id, version);
             let span = widget_id.canonical_span();
             let widget_span = WidgetSpan::new(i32::from(span.cols()), i32::from(span.rows()))
                 .map_err(|e| anyhow::anyhow!(e))?;
@@ -306,8 +306,8 @@ impl WidgetModeProvider {
             cards.push((widget_id, StructuralSurface::new(doc, card_key)));
         }
 
-        let insp_key = StructuralKey::for_inspector(InspectorTab::Alerts);
-        let insp_doc = build_widget_inspector_surface(version, InspectorTab::Alerts);
+        let insp_key = StructuralKey::for_inspector();
+        let insp_doc = build_widget_inspector_surface(version);
         manifest = manifest
             .allow_modal(&insp_doc)
             .map_err(|e| anyhow::anyhow!(e))?;
@@ -489,21 +489,18 @@ impl WidgetModeProvider {
         let snap = self.snapshot();
 
         for (id, surface) in &mut self.cards {
-            let next_key = StructuralKey::for_card(*id, &self.ctx);
-            if let Some(doc) = surface.replace_if_changed(next_key.clone(), false, |ver| {
-                build_widget_card_surface(*id, ver, &next_key)
+            let next_key = StructuralKey::for_card();
+            if let Some(doc) = surface.replace_if_changed(next_key, false, |ver| {
+                build_widget_card_surface(*id, ver)
             }) {
                 out.push(encode_surface_contract_frame(doc)?);
             }
         }
 
-        let active_tab = self.ctx.active_inspector.unwrap_or(InspectorTab::Alerts);
-        let next_insp_key = StructuralKey::for_inspector(active_tab);
+        let next_insp_key = StructuralKey::for_inspector();
         if let Some(doc) = self
             .inspector
-            .replace_if_changed(next_insp_key, false, |ver| {
-                build_widget_inspector_surface(ver, active_tab)
-            })
+            .replace_if_changed(next_insp_key, false, build_widget_inspector_surface)
         {
             out.push(encode_surface_contract_frame(doc)?);
         }
@@ -732,23 +729,20 @@ mod tests {
         let initial = provider.snapshot_frames().unwrap();
         assert_eq!(initial.len(), 18);
 
-        // 1) Window switch (5m -> 1h) updates active window + vector sparklines, bumping version cleanly.
+        // 1) Window switch (5m -> 1h) updates active window + vector sparklines with ZERO 0x02 surface rebuilds.
         let cmd_1h = find_button_cmd(&provider.surface_document().root, "1h").unwrap();
         assert_eq!(cmd_1h, CMD_WINDOW_1H);
         let ws_1h = make_ws_cmd(&provider.surface_key(), provider.version(), cmd_1h, vec![]);
         let d_1h = provider.handle_invocation_frame(&ws_1h).unwrap();
         assert!(matches!(decode_result_frame(&d_1h.reply).outcome(), Outcome::Completed(_)));
-        assert_eq!(provider.version().get(), 2);
+        assert_eq!(provider.version().get(), 1);
         assert_eq!(provider.window(), TimeWindow::H1);
         assert!(!d_1h.broadcasts.is_empty());
-        assert!(matches!(
-            ws::decode(&d_1h.broadcasts[0]).unwrap(),
-            Frame::AdmitContract { schema_name, .. } if schema_name == SurfaceDocument::SCHEMA_NAME
-        ));
         assert!(
-            d_1h.broadcasts[1..]
+            d_1h.broadcasts
                 .iter()
-                .all(|b| matches!(ws::decode(b).unwrap(), Frame::AdmitState { .. }))
+                .all(|b| matches!(ws::decode(b).unwrap(), Frame::AdmitState { .. })),
+            "window switch must emit ONLY 0x03 AdmitState and ZERO 0x02 AdmitContract"
         );
 
         // 2) Stale surface_version is rejected with FailedOutcome.
@@ -780,7 +774,7 @@ mod tests {
             );
         }
 
-        // 4) Hide Traffic -> version 3 + hidden_widgets contains "traffic"
+        // 4) Hide Traffic -> version 2 + hidden_widgets contains "traffic"
         let cmd_hide = find_card_button_cmd(
             &provider.surface_document().root,
             WidgetId::Traffic.title(),
@@ -791,14 +785,14 @@ mod tests {
         let ws_hide = make_ws_cmd(&provider.surface_key(), provider.version(), cmd_hide, vec![]);
         let d_hide = provider.handle_invocation_frame(&ws_hide).unwrap();
         assert!(matches!(decode_result_frame(&d_hide.reply).outcome(), Outcome::Completed(_)));
-        assert_eq!(provider.version().get(), 3);
+        assert_eq!(provider.version().get(), 2);
         assert!(!provider.layout().is_visible(WidgetId::Traffic));
         assert!(matches!(
             ws::decode(&d_hide.broadcasts[0]).unwrap(),
             Frame::AdmitContract { schema_name, .. } if schema_name == SurfaceDocument::SCHEMA_NAME
         ));
 
-        // 5) Show Traffic via Repeat "Show" button with items=["traffic"] -> version 4
+        // 5) Show Traffic via Repeat "Show" button with items=["traffic"] -> version 3
         let cmd_show = find_button_cmd(&provider.surface_document().root, "Show").unwrap();
         assert_eq!(cmd_show, CMD_SHOW);
         let ws_show = make_ws_cmd(
@@ -809,7 +803,7 @@ mod tests {
         );
         let d_show = provider.handle_invocation_frame(&ws_show).unwrap();
         assert!(matches!(decode_result_frame(&d_show.reply).outcome(), Outcome::Completed(_)));
-        assert_eq!(provider.version().get(), 4);
+        assert_eq!(provider.version().get(), 3);
         assert!(provider.layout().is_visible(WidgetId::Traffic));
 
         // 6) Diff-only apply_source: updated source emits changed frames, identical source emits 0.
@@ -975,35 +969,46 @@ mod tests {
         assert_eq!(provider.version().get(), 1);
         assert_eq!(provider.surface.layout_version.get(), 1);
 
-        // SwitchWindow minted at v1 bumps surface version (v1 -> v2) without bumping layout_version.
+        // SwitchWindow minted at v1 emits ONLY 0x03 AdmitState (version stays 1, layout_version stays 1).
         let d_1h = provider.handle_invocation_frame(&ws_1h_v1).unwrap();
         assert!(matches!(
             decode_result_frame(&d_1h.reply).outcome(),
             Outcome::Completed(_)
         ));
         assert_eq!(provider.window(), TimeWindow::H1);
-        assert_eq!(provider.version().get(), 2);
+        assert_eq!(provider.version().get(), 1);
         assert_eq!(provider.surface.layout_version.get(), 1);
+        assert!(
+            d_1h.broadcasts
+                .iter()
+                .all(|b| matches!(ws::decode(b).unwrap(), Frame::AdmitState { .. }))
+        );
 
-        // Forge filter toggle minted at v1 still succeeds at v2 and bumps surface version (v2 -> v3), not layout_version.
+        // Forge filter toggle minted at v1 emits ONLY 0x03 AdmitState (version stays 1, layout_version stays 1).
         let d_raw = provider.handle_invocation_frame(&ws_forge_raw_v1).unwrap();
         assert!(matches!(
             decode_result_frame(&d_raw.reply).outcome(),
             Outcome::Completed(_)
         ));
         assert_eq!(provider.active_forge_filter(), ForgeFilterMode::Raw);
-        assert_eq!(provider.version().get(), 3);
+        assert_eq!(provider.version().get(), 1);
         assert_eq!(provider.surface.layout_version.get(), 1);
+        assert!(
+            d_raw
+                .broadcasts
+                .iter()
+                .all(|b| matches!(ws::decode(b).unwrap(), Frame::AdmitState { .. }))
+        );
 
-        // HideWidget minted at v1 still succeeds at v3 and bumps layout_version!
+        // HideWidget minted at v1 still succeeds and bumps layout_version!
         let d_hide = provider.handle_invocation_frame(&ws_hide_v1).unwrap();
         assert!(matches!(
             decode_result_frame(&d_hide.reply).outcome(),
             Outcome::Completed(_)
         ));
         assert!(!provider.layout().is_visible(WidgetId::Traffic));
-        assert_eq!(provider.version().get(), 4);
-        assert_eq!(provider.surface.layout_version.get(), 4);
+        assert_eq!(provider.version().get(), 2);
+        assert_eq!(provider.surface.layout_version.get(), 2);
     }
 
     #[test]
@@ -1097,13 +1102,16 @@ mod tests {
             Outcome::Completed(_)
         ));
         assert_eq!(provider.active_forge_filter(), ForgeFilterMode::Raw);
-        assert_eq!(provider.version().get(), 2);
+        assert_eq!(provider.version(), v1);
         assert_eq!(provider.surface.layout_version, layout_v1);
         assert!(!d_raw.broadcasts.is_empty());
-        assert!(matches!(
-            ws::decode(&d_raw.broadcasts[0]).unwrap(),
-            Frame::AdmitContract { schema_name, .. } if schema_name == SurfaceDocument::SCHEMA_NAME
-        ));
+        assert!(
+            d_raw
+                .broadcasts
+                .iter()
+                .all(|b| matches!(ws::decode(b).unwrap(), Frame::AdmitState { .. })),
+            "forge_filter toggle must emit ONLY 0x03 AdmitState and ZERO 0x02 AdmitContract"
+        );
 
         let raw_snap = provider.snapshot();
         assert_eq!(raw_snap.forge.filter_mode_label, "Raw");
@@ -1178,7 +1186,7 @@ mod tests {
             Outcome::Failed(_)
         ));
 
-        // 2) SwitchInspectorTab -> updates state & tab highlight WITHOUT bumping layout_version.
+        // 2) SwitchInspectorTab -> updates state & :selected tab WITHOUT any 0x02 surface rebuild.
         let v2 = provider.version();
         let ws_failed_tab = make_ws_cmd(&provider.surface_key(), v2, CMD_TAB_FAILED, vec![]);
         let d_switch = provider.handle_invocation_frame(&ws_failed_tab).unwrap();
@@ -1187,8 +1195,15 @@ mod tests {
             Outcome::Completed(_)
         ));
         assert_eq!(provider.active_inspector(), Some(InspectorTab::Failed));
-        assert_eq!(provider.version().get(), 3);
+        assert_eq!(provider.version().get(), 2);
         assert_eq!(provider.surface.layout_version.get(), 2);
+        assert!(
+            d_switch
+                .broadcasts
+                .iter()
+                .all(|b| matches!(ws::decode(b).unwrap(), Frame::AdmitState { .. })),
+            "inspector tab switch must emit ONLY 0x03 AdmitState and ZERO 0x02 AdmitContract"
+        );
         assert_eq!(provider.snapshot().inspector.rows[0].subject, "mind-self@void.service");
 
         // 3) CloseInspector -> closes overlay AND bumps layout_version.
@@ -1202,8 +1217,8 @@ mod tests {
             Outcome::Completed(_)
         ));
         assert_eq!(provider.active_inspector(), None);
-        assert_eq!(provider.version().get(), 4);
-        assert_eq!(provider.surface.layout_version.get(), 4);
+        assert_eq!(provider.version().get(), 3);
+        assert_eq!(provider.surface.layout_version.get(), 3);
     }
 
     #[test]
@@ -1246,12 +1261,12 @@ mod tests {
             Outcome::Completed(_)
         ));
         assert_eq!(provider.active_inspector(), Some(InspectorTab::Incidents));
-        assert_eq!(provider.version().get(), 3);
+        assert_eq!(provider.version().get(), 2);
         assert_eq!(provider.surface.layout_version.get(), 2);
 
-        let v3 = provider.version();
-        let ws_close_v3 =
-            make_ws_cmd(&provider.surface_key(), v3, CMD_INSPECTOR_CLOSE, vec![]);
+        let v2_after = provider.version();
+        let ws_close_v2 =
+            make_ws_cmd(&provider.surface_key(), v2_after, CMD_INSPECTOR_CLOSE, vec![]);
 
         let mut tick2_src = demo.next_source(1_735_416_004);
         tick2_src.load_series.push(1.05);
@@ -1262,17 +1277,17 @@ mod tests {
                 .iter()
                 .all(|b| matches!(ws::decode(b).unwrap(), Frame::AdmitState { .. }))
         );
-        assert_eq!(provider.version().get(), 3);
+        assert_eq!(provider.version().get(), 2);
         assert_eq!(provider.surface.layout_version.get(), 2);
 
-        let d_close = provider.handle_invocation_frame(&ws_close_v3).unwrap();
+        let d_close = provider.handle_invocation_frame(&ws_close_v2).unwrap();
         assert!(matches!(
             decode_result_frame(&d_close.reply).outcome(),
             Outcome::Completed(_)
         ));
         assert_eq!(provider.active_inspector(), None);
-        assert_eq!(provider.version().get(), 4);
-        assert_eq!(provider.surface.layout_version.get(), 4);
+        assert_eq!(provider.version().get(), 3);
+        assert_eq!(provider.surface.layout_version.get(), 3);
     }
 
     #[test]

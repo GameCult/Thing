@@ -864,7 +864,7 @@ fn e2e_worst_case_starfire_live_values_zero_clipping() {
     assert_eq!(snap.host.cpu_disk_line, "CPU 99% · C:80 D:93 F:97");
     assert_eq!(snap.host.gpu_line, "GTX 1070 · 98% · 82°C");
     assert!(snap.host.top_proc_line.starts_with("14.7G · "));
-    assert!(snap.jobs.rows[0].detail.chars().count() <= 22);
+    assert_eq!(snap.jobs.rows[0].detail, long_note);
 
     let mut store = RecordStore::new();
     let mut core = Core::new(

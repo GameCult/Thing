@@ -441,6 +441,9 @@ impl TelemetrySource {
                 observed_at_s: self.observed_at_s,
                 summary: meta_summary,
                 hidden_widgets,
+                window_is_5m: window == TimeWindow::M5,
+                window_is_1h: window == TimeWindow::H1,
+                window_is_24h: window == TimeWindow::H24,
             },
             traffic: TrafficWidget {
                 headline: traffic_headline,
@@ -502,6 +505,8 @@ impl TelemetrySource {
                 filter_mode_label: forge_filter.as_str().to_string(),
                 anubis_summary,
                 status_color: status_tier_color(&forge_compact),
+                is_filtered: forge_filter == ForgeFilterMode::Filtered,
+                is_raw: forge_filter == ForgeFilterMode::Raw,
             },
             games: GamesWidget {
                 headline: games_headline,
@@ -836,6 +841,9 @@ fn build_inspector_projection(
         has_rows,
         is_empty,
         row_badge_color,
+        is_alerts_tab: tab == InspectorTab::Alerts,
+        is_incidents_tab: tab == InspectorTab::Incidents,
+        is_failed_tab: tab == InspectorTab::Failed,
     }
 }
 

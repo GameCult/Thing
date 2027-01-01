@@ -383,6 +383,12 @@ pub struct DashboardMeta {
     pub summary: String,
     #[cultcache(key = 5)]
     pub hidden_widgets: Vec<HiddenWidgetRow>,
+    #[cultcache(key = 6)]
+    pub window_is_5m: bool,
+    #[cultcache(key = 7)]
+    pub window_is_1h: bool,
+    #[cultcache(key = 8)]
+    pub window_is_24h: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, DatabaseEntry, ThingFields)]
@@ -511,6 +517,10 @@ pub struct ForgeWidget {
     pub anubis_summary: String,
     #[cultcache(key = 17)]
     pub status_color: String,
+    #[cultcache(key = 18)]
+    pub is_filtered: bool,
+    #[cultcache(key = 19)]
+    pub is_raw: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, DatabaseEntry, ThingFields)]
@@ -689,6 +699,12 @@ pub struct InspectorState {
     pub is_empty: bool,
     #[cultcache(key = 13)]
     pub row_badge_color: String,
+    #[cultcache(key = 14)]
+    pub is_alerts_tab: bool,
+    #[cultcache(key = 15)]
+    pub is_incidents_tab: bool,
+    #[cultcache(key = 16)]
+    pub is_failed_tab: bool,
 }
 
 /// Complete typed snapshot published to the 8 state records.

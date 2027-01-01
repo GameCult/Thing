@@ -1198,7 +1198,10 @@ mod tests {
                 _ => {}
             }
         }
-        assert!(seen_inspector_contract, "missing inspector AdmitContract before OpenSurface reply");
+        assert!(
+            !seen_inspector_contract,
+            "inspector OpenSurface must NOT emit redundant 0x02 AdmitContract rebuild"
+        );
         assert!(seen_inspector_state, "missing inspector AdmitState before OpenSurface reply");
         assert!(saw_open_surface_reply, "missing OpenSurface CommandResult");
     }
