@@ -1821,15 +1821,28 @@ impl<'a, 'p> Painter<'a, 'p> {
         }
         let anchor_rect = anchor_placed.rect;
         let clamp_pos = |w: f32, h: f32| -> (f32, f32) {
-            let x = anchor_rect.x.clamp(4.0, (self.input.viewport.0 - w - 4.0).max(4.0));
-            let below_y = anchor_rect.y + anchor_rect.h + 6.0;
-            let max_y = (self.input.viewport.1 - h - 4.0).max(4.0);
-            let y = if below_y + h > self.input.viewport.1 - 4.0 {
-                (anchor_rect.y - h - 6.0).clamp(4.0, max_y)
-            } else {
-                below_y.clamp(4.0, max_y)
-            };
-            (x, y)
+            let pad = 4.0_f32;
+            let gap = 6.0_f32;
+            let (vw, vh) = self.input.viewport;
+            let max_x = (vw - w - pad).max(pad);
+            let max_y = (vh - h - pad).max(pad);
+            let below_y = anchor_rect.y + anchor_rect.h + gap;
+            if below_y + h <= vh - pad {
+                return (anchor_rect.x.clamp(pad, max_x), below_y.clamp(pad, max_y));
+            }
+            let above_y = anchor_rect.y - gap - h;
+            if above_y >= pad {
+                return (anchor_rect.x.clamp(pad, max_x), above_y.clamp(pad, max_y));
+            }
+            let right_x = anchor_rect.x + anchor_rect.w + gap;
+            if right_x >= pad && right_x + w <= vw - pad {
+                return (right_x.clamp(pad, max_x), anchor_rect.y.clamp(pad, max_y));
+            }
+            let left_x = anchor_rect.x - gap - w;
+            if left_x >= pad && left_x + w <= vw - pad {
+                return (left_x.clamp(pad, max_x), anchor_rect.y.clamp(pad, max_y));
+            }
+            (anchor_rect.x.clamp(pad, max_x), above_y.clamp(pad, max_y))
         };
 
         match view {
@@ -1990,22 +2003,24 @@ impl<'a, 'p> Painter<'a, 'p> {
                 let offset = self.input.scroll.of(node);
                 let shift = self.node_shift[i];
                 let padding_logical = self.logical(padding, shift);
+                let thickness = self.input.theme.scrollbar.max(0.0);
                 let geom = scrollbar_geometry(
                     padding_logical,
                     (padding.w, padding.h),
                     max,
                     offset,
-                    self.input.theme.scrollbar.max(0.0),
+                    thickness,
                     self.k,
                 );
                 let thumb = self.named(&node.id, "thing.scrollbar.thumb");
+                let thumb_radii = CornerRadii::uniform(thickness * 0.5);
                 if let Some(bar) = geom.vertical
                     && bar.thumb_rect.w > 0.0
                     && bar.thumb_rect.h > 0.0
                 {
                     self.out.ir.push_op(RenderOp::FillRect {
                         rect: bar.thumb_rect,
-                        radii: CornerRadii::ZERO,
+                        radii: thumb_radii,
                         fill: FillPaint::Solid(thumb),
                         shadow: None,
                     });
@@ -2016,7 +2031,7 @@ impl<'a, 'p> Painter<'a, 'p> {
                 {
                     self.out.ir.push_op(RenderOp::FillRect {
                         rect: bar.thumb_rect,
-                        radii: CornerRadii::ZERO,
+                        radii: thumb_radii,
                         fill: FillPaint::Solid(thumb),
                         shadow: None,
                     });

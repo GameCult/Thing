@@ -2504,3 +2504,43 @@ fn host_hints_wants_keyboard_shortcuts_unfocused_vs_active_and_wants_wheel_scrol
     assert!(host.core.host_hints(None).wants_keyboard);
 }
 
+#[test]
+fn transparent_rgba_zero_alpha_box_background_does_not_claim_pointer_surface() {
+    let transparent_bg = Rgba {
+        r: Channel::try_new(0).unwrap(),
+        g: Channel::try_new(0).unwrap(),
+        b: Channel::try_new(0).unwrap(),
+        a: Channel::try_new(0).unwrap(),
+    };
+    let opaque_bg = Rgba {
+        r: Channel::try_new(30).unwrap(),
+        g: Channel::try_new(40).unwrap(),
+        b: Channel::try_new(50).unwrap(),
+        a: Channel::try_new(255).unwrap(),
+    };
+
+    let mut transparent_box = abs_box("clear_overlay", 0.0, 0.0, 160.0, 120.0, None, HitMode::Auto, None, vec![]);
+    if let Node::Box(ref mut b) = transparent_box {
+        b.paint.background = Some(solid(ColorVal::Rgba(transparent_bg)));
+    }
+
+    let mut opaque_box = abs_box("hud_panel", 200.0, 0.0, 120.0, 120.0, None, HitMode::Auto, None, vec![]);
+    if let Node::Box(ref mut b) = opaque_box {
+        b.paint.background = Some(solid(ColorVal::Rgba(opaque_bg)));
+    }
+
+    let d = doc(1, root_col(vec![transparent_box, opaque_box]), vec![], vec![]);
+    let mut host = Host::new(&d, MODES[0]);
+    host.frame(vec![]);
+
+    // Over bg(rgba(0,0,0,0)) without handlers/border -> passes clicks through to 3D!
+    let clear_hints = host.core.host_hints(Some((40.0, 40.0)));
+    assert!(!clear_hints.over_surface, "rgba(0,0,0,0) box must not claim over_surface");
+    assert!(!clear_hints.wants_pointer, "rgba(0,0,0,0) box must not claim wants_pointer");
+
+    // Contrast: over opaque bg box -> claims surface.
+    let opaque_hints = host.core.host_hints(Some((240.0, 40.0)));
+    assert!(opaque_hints.over_surface, "opaque box must claim over_surface");
+    assert!(opaque_hints.wants_pointer, "opaque box must claim wants_pointer");
+}
+

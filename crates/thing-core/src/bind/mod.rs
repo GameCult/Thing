@@ -25,7 +25,7 @@ use thing_contract::{
 use crate::diagnostic::{Code, Diagnostic};
 use crate::port::{Address, Change, Interest, Ledger, StatePort};
 use crate::resolve::{Limits, ResolvedTree};
-use walk::{Unit, Walker};
+use walk::{SiteFlags, Unit, Walker};
 
 /// Every source site a node can carry. Closed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -437,17 +437,15 @@ impl BoundTree {
 pub struct Applied {
     pub dirty: BTreeMap<String, Vec<String>>,
     pub needs_layout: HashSet<String>,
+    pub tooltip_dirty: bool,
     pub diagnostics: Vec<Diagnostic>,
 }
 
 /// What a surface's unit read and owns, so a unit can be replaced alone.
 struct Owned {
-    values: Vec<(String, Field)>,
-    values_layout: HashSet<(String, Field)>,
-    reactive: Vec<(String, Want, BindKey)>,
-    reactive_layout: HashSet<(String, Want, BindKey)>,
-    repeats: Vec<String>,
-    repeats_layout: HashSet<String>,
+    values: Vec<((String, Field), SiteFlags)>,
+    reactive: Vec<((String, Want, BindKey), SiteFlags)>,
+    repeats: Vec<(String, SiteFlags)>,
     text_overrides: Vec<String>,
     ids: Vec<String>,
     nodes: usize,
@@ -497,11 +495,11 @@ impl Surface {
         port: &mut dyn StatePort,
         ledger: &mut Ledger,
         only: Option<&HashSet<Unit>>,
-    ) -> (Vec<String>, bool, Vec<Diagnostic>) {
+    ) -> (Vec<String>, bool, bool, Vec<Diagnostic>) {
         let before = self.interests();
-        let mut old_values: HashMap<(String, Field), (Bound, bool)> = HashMap::new();
-        let mut old_reactive: HashMap<(String, Want, BindKey), (Bound, bool)> = HashMap::new();
-        let mut old_keys: HashMap<String, (Vec<String>, bool)> = HashMap::new();
+        let mut old_values: HashMap<(String, Field), (Bound, SiteFlags)> = HashMap::new();
+        let mut old_reactive: HashMap<(String, Want, BindKey), (Bound, SiteFlags)> = HashMap::new();
+        let mut old_keys: HashMap<String, (Vec<String>, SiteFlags)> = HashMap::new();
         let mut old_errors: HashMap<String, Code> = HashMap::new();
         let retired: Vec<Unit> = match only {
             None => self.parts.keys().cloned().collect(),
@@ -509,22 +507,19 @@ impl Surface {
         };
         for unit in retired {
             let Some(owned) = self.parts.remove(&unit) else { continue };
-            for key in owned.values {
-                let v_nl = owned.values_layout.contains(&key);
+            for (key, flags) in owned.values {
                 if let Some(bound) = self.bound.values.remove(&key) {
-                    old_values.insert(key, (bound, v_nl));
+                    old_values.insert(key, (bound, flags));
                 }
             }
-            for key in owned.reactive {
-                let r_nl = owned.reactive_layout.contains(&key);
+            for (key, flags) in owned.reactive {
                 if let Some(bound) = self.bound.reactive.remove(&key) {
-                    old_reactive.insert(key, (bound, r_nl));
+                    old_reactive.insert(key, (bound, flags));
                 }
             }
-            for repeat in owned.repeats {
-                let rep_nl = owned.repeats_layout.contains(&repeat);
+            for (repeat, flags) in owned.repeats {
                 if let Some(instances) = self.bound.instances.remove(&repeat) {
-                    old_keys.insert(repeat.clone(), (instances.into_iter().map(|instance| instance.key).collect(), rep_nl));
+                    old_keys.insert(repeat.clone(), (instances.into_iter().map(|instance| instance.key).collect(), flags));
                 }
                 if let Some(error) = self.bound.repeat_errors.remove(&repeat) {
                     old_errors.insert(repeat, error.code);
@@ -548,6 +543,7 @@ impl Surface {
         let mut diagnostics = Vec::new();
         let mut dirty: Vec<String> = Vec::new();
         let mut needs_layout = false;
+        let mut tooltip_dirty = false;
         let mut note = |node: &str, code: Code, detail: &str, was: Option<Code>| {
             if was != Some(code) {
                 diagnostics.push(Diagnostic { code, surface: self.key.clone(), node: Some(node.to_string()), detail: detail.to_string() });
@@ -556,22 +552,22 @@ impl Surface {
         for (unit, part) in parts {
             let mut owned = Owned {
                 values: Vec::new(),
-                values_layout: HashSet::new(),
                 reactive: Vec::new(),
-                reactive_layout: HashSet::new(),
                 repeats: Vec::new(),
-                repeats_layout: HashSet::new(),
                 text_overrides: Vec::new(),
                 ids: part.ids,
                 nodes: part.nodes,
                 interests: part.interests,
             };
-            for (key, bound, v_needs_layout) in part.values {
+            for (key, bound, flags) in part.values {
                 let old = old_values.remove(&key);
                 if old.as_ref().map(|(b, _)| b) != Some(&bound) {
                     dirty.push(key.0.clone());
-                    if v_needs_layout || old.as_ref().is_some_and(|(_, old_nl)| *old_nl) {
+                    if flags.needs_layout || old.as_ref().is_some_and(|(_, f)| f.needs_layout) {
                         needs_layout = true;
+                    }
+                    if flags.in_tooltip || old.as_ref().is_some_and(|(_, f)| f.in_tooltip) {
+                        tooltip_dirty = true;
                     }
                 }
                 if let Bound::Error(error) = &bound {
@@ -580,18 +576,18 @@ impl Surface {
                         _ => None,
                     });
                 }
-                if v_needs_layout {
-                    owned.values_layout.insert(key.clone());
-                }
-                owned.values.push(key.clone());
+                owned.values.push((key.clone(), flags));
                 self.bound.values.insert(key, bound);
             }
-            for (key, bound, r_needs_layout) in part.reactive {
+            for (key, bound, flags) in part.reactive {
                 let old = old_reactive.remove(&key);
                 if old.as_ref().map(|(b, _)| b) != Some(&bound) {
                     dirty.push(key.0.clone());
-                    if r_needs_layout || old.as_ref().is_some_and(|(_, old_nl)| *old_nl) {
+                    if flags.needs_layout || old.as_ref().is_some_and(|(_, f)| f.needs_layout) {
                         needs_layout = true;
+                    }
+                    if flags.in_tooltip || old.as_ref().is_some_and(|(_, f)| f.in_tooltip) {
+                        tooltip_dirty = true;
                     }
                 }
                 if let Bound::Error(error) = &bound {
@@ -600,29 +596,26 @@ impl Surface {
                         _ => None,
                     });
                 }
-                if r_needs_layout {
-                    owned.reactive_layout.insert(key.clone());
-                }
-                owned.reactive.push(key.clone());
+                owned.reactive.push((key.clone(), flags));
                 self.bound.reactive.insert(key, bound);
             }
             for (repeat, error) in part.errors {
                 note(&repeat, error.code, &error.detail, old_errors.get(&repeat).copied());
                 self.bound.repeat_errors.insert(repeat, error);
             }
-            for (repeat, instances, rep_needs_layout) in part.instances {
+            for (repeat, instances, flags) in part.instances {
                 let keys: Vec<String> = instances.iter().map(|instance| instance.key.clone()).collect();
                 let old = old_keys.remove(&repeat);
                 if old.as_ref().map(|(k, _)| k) != Some(&keys) {
                     dirty.push(repeat.clone());
-                    if rep_needs_layout || old.as_ref().is_some_and(|(_, old_nl)| *old_nl) {
+                    if flags.needs_layout || old.as_ref().is_some_and(|(_, f)| f.needs_layout) {
                         needs_layout = true;
                     }
+                    if flags.in_tooltip || old.as_ref().is_some_and(|(_, f)| f.in_tooltip) {
+                        tooltip_dirty = true;
+                    }
                 }
-                if rep_needs_layout {
-                    owned.repeats_layout.insert(repeat.clone());
-                }
-                owned.repeats.push(repeat.clone());
+                owned.repeats.push((repeat.clone(), flags));
                 self.bound.instances.insert(repeat, instances);
             }
             for (node_id, overrides) in part.text_overrides {
@@ -632,22 +625,31 @@ impl Surface {
             self.parts.insert(unit, owned);
         }
         // What the retired units held and the new ones no longer do has vanished.
-        for ((node, _), (_, old_nl)) in old_values {
+        for ((node, _), (_, flags)) in old_values {
             dirty.push(node);
-            if old_nl {
+            if flags.needs_layout {
                 needs_layout = true;
             }
+            if flags.in_tooltip {
+                tooltip_dirty = true;
+            }
         }
-        for (key, (_, old_nl)) in old_reactive {
+        for (key, (_, flags)) in old_reactive {
             dirty.push(key.0);
-            if old_nl {
+            if flags.needs_layout {
                 needs_layout = true;
             }
+            if flags.in_tooltip {
+                tooltip_dirty = true;
+            }
         }
-        for (repeat, (_, old_nl)) in old_keys {
+        for (repeat, (_, flags)) in old_keys {
             dirty.push(repeat);
-            if old_nl {
+            if flags.needs_layout {
                 needs_layout = true;
+            }
+            if flags.in_tooltip {
+                tooltip_dirty = true;
             }
         }
 
@@ -655,7 +657,7 @@ impl Surface {
         let mut seen = HashSet::new();
         dirty.retain(|node| seen.insert(node.clone()));
         dirty.sort();
-        (dirty, needs_layout, diagnostics)
+        (dirty, needs_layout, tooltip_dirty, diagnostics)
     }
 
     fn matching(&self, address: &Address) -> HashSet<Unit> {
@@ -699,7 +701,7 @@ impl Binder {
                 parts: HashMap::new(),
             }),
         };
-        let (dirty, needs_layout_flag, diagnostics) = surface.run(&self.limits, port, ledger, None);
+        let (dirty, needs_layout_flag, tooltip_dirty, diagnostics) = surface.run(&self.limits, port, ledger, None);
         let mut needs_layout = HashSet::new();
         if needs_layout_flag {
             needs_layout.insert(key.clone());
@@ -707,6 +709,7 @@ impl Binder {
         Applied {
             dirty: BTreeMap::from([(key, dirty)]).into_iter().filter(|(_, ids)| !ids.is_empty()).collect(),
             needs_layout,
+            tooltip_dirty,
             diagnostics,
         }
     }
@@ -728,12 +731,15 @@ impl Binder {
             if units.is_empty() {
                 continue;
             }
-            let (dirty, needs_layout_flag, diagnostics) = surface.run(&self.limits, port, ledger, Some(&units));
+            let (dirty, needs_layout_flag, tooltip_dirty, diagnostics) = surface.run(&self.limits, port, ledger, Some(&units));
             if !dirty.is_empty() {
                 applied.dirty.insert(key.clone(), dirty);
             }
             if needs_layout_flag {
                 applied.needs_layout.insert(key);
+            }
+            if tooltip_dirty {
+                applied.tooltip_dirty = true;
             }
             applied.diagnostics.extend(diagnostics);
         }

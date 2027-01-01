@@ -124,7 +124,8 @@ impl<'a> Painter<'a, '_> {
             return;
         };
         let baseline = baseline.unwrap_or(size * 0.8).clamp(0.0, line.height);
-        let thickness = 1.0_f32.min(line.height);
+        let style_size = if fallback_size > 0.0 && fallback_size.is_finite() { fallback_size } else { size };
+        let thickness = (style_size / 16.0).clamp(1.0, 3.0).min(line.height);
         let raw_y = baseline + (size * 0.12).max(1.0);
         let max_y = (line.height - thickness).max(0.0);
         let rel_y = raw_y.clamp(0.0, max_y);

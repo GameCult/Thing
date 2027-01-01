@@ -31,10 +31,12 @@ pub struct ScrollbarGeometry {
     pub horizontal: Option<ScrollbarBar>,
 }
 
+const MIN_THUMB_SPAN: f32 = 20.0;
+
 /// A thumb along one axis: the track starts at `start` and is `track` long, the content reaches
 /// `max` past it, and the view is `offset` in. Returns the thumb's start and length.
 pub fn thumb_span(start: f32, track: f32, max: f32, offset: f32) -> (f32, f32) {
-    let length = track * track / (track + max);
+    let length = (track * track / (track + max)).max(MIN_THUMB_SPAN.min(track));
     (start + (track - length) * offset / max, length)
 }
 
@@ -61,9 +63,7 @@ pub fn scrollbar_geometry(
         return ScrollbarGeometry::default();
     }
     let vertical = (max_scroll.1 > 0.0 && max_scroll.1.is_finite()).then(|| {
-        let (y_rel_dev, h_dev) = thumb_span(0.0, padding_dev_span.1, max_scroll.1, offset_dev.1);
-        let thumb_y = padding_logical.y + y_rel_dev / k;
-        let thumb_h = h_dev / k;
+        let (thumb_y, thumb_h) = thumb_span(padding_logical.y, padding_logical.h, max_scroll.1 / k, offset_dev.1 / k);
         let track_x = padding_logical.x + padding_logical.w - thickness_logical;
         ScrollbarBar {
             vertical: true,
@@ -77,9 +77,7 @@ pub fn scrollbar_geometry(
         }
     });
     let horizontal = (max_scroll.0 > 0.0 && max_scroll.0.is_finite()).then(|| {
-        let (x_rel_dev, w_dev) = thumb_span(0.0, padding_dev_span.0, max_scroll.0, offset_dev.0);
-        let thumb_x = padding_logical.x + x_rel_dev / k;
-        let thumb_w = w_dev / k;
+        let (thumb_x, thumb_w) = thumb_span(padding_logical.x, padding_logical.w, max_scroll.0 / k, offset_dev.0 / k);
         let track_y = padding_logical.y + padding_logical.h - thickness_logical;
         ScrollbarBar {
             vertical: false,

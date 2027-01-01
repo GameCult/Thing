@@ -139,6 +139,22 @@ pub(super) fn in_ignored_subtree(laid: &LaidTree, index: &HashMap<&String, &Node
     false
 }
 
+fn fill_is_visible(fill: &thing_contract::FillPaint) -> bool {
+    !matches!(
+        fill,
+        thing_contract::FillPaint::Solid(solid)
+            if matches!(solid.color, thing_contract::ColorVal::Rgba(rgba) if rgba.a.get() == 0)
+    )
+}
+
+fn static_fill_is_visible(fill: &thing_contract::StaticFillPaint) -> bool {
+    !matches!(
+        fill,
+        thing_contract::StaticFillPaint::Solid(solid)
+            if matches!(solid.color, thing_contract::ColorRef::Rgba(rgba) if rgba.a.get() == 0)
+    )
+}
+
 /// Unified visual/interactive surface-claim predicate shared by `reach()`, `pointer_hit()`, and
 /// idle `HostHints::wants_pointer` / `HostHints::over_surface`.
 pub(super) fn node_claims_surface(
@@ -170,8 +186,10 @@ pub(super) fn node_claims_surface(
         || node_on_wheel(node).is_some()
         || match node {
             Node::Box(b) => {
-                b.paint.background.is_some()
-                    || class_base.is_some_and(|cb| cb.background.is_some() || cb.border.is_some())
+                b.paint.background.as_ref().is_some_and(fill_is_visible)
+                    || class_base.is_some_and(|cb| {
+                        cb.background.as_ref().is_some_and(static_fill_is_visible) || cb.border.is_some()
+                    })
                     || b.paint.border.as_ref().and_then(|border| crate::render::border_stroke(tree, &laid_node.id, border, k)).is_some()
             }
             Node::Image(_) | Node::Plot(_) | Node::Embed(_) | Node::Use(_) => true,

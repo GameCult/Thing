@@ -22,13 +22,19 @@ pub(super) enum UnitKey {
 /// What a surface's values are re-evaluated by: one site, one reactive style/paint/path bind, or one outermost Repeat.
 pub(super) type Unit = (String, UnitKey);
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct SiteFlags {
+    pub(super) needs_layout: bool,
+    pub(super) in_tooltip: bool,
+}
+
 /// What one unit bound: its values, reactive style/paint/path values, its instance lists, its Repeat faults,
 /// the ids and node count its instances take, and the interests it read.
 #[derive(Default)]
 pub(super) struct Part {
-    pub values: Vec<((String, Field), Bound, bool)>,
-    pub reactive: Vec<((String, Want, BindKey), Bound, bool)>,
-    pub instances: Vec<(String, Vec<Instance>, bool)>,
+    pub values: Vec<((String, Field), Bound, SiteFlags)>,
+    pub reactive: Vec<((String, Want, BindKey), Bound, SiteFlags)>,
+    pub instances: Vec<(String, Vec<Instance>, SiteFlags)>,
     pub errors: Vec<(String, BindError)>,
     pub text_overrides: Vec<(String, TextOverrides)>,
     pub ids: Vec<String>,
@@ -716,7 +722,7 @@ impl<'a> Walker<'a> {
                 let unit = (id.clone(), UnitKey::Field(field));
                 if self.selects(&unit) {
                     let value = self.eval(site, None);
-                    self.part.values.push(((id.clone(), field), value, !in_tooltip && field.needs_layout()));
+                    self.part.values.push(((id.clone(), field), value, SiteFlags { needs_layout: !in_tooltip && field.needs_layout(), in_tooltip }));
                     if field == Field::Content
                         && let Node::Text(text_node) = node
                     {
@@ -730,7 +736,7 @@ impl<'a> Walker<'a> {
                 let unit = (id.clone(), UnitKey::Reactive(want, bind_key.clone()));
                 if self.selects(&unit) {
                     let value = self.bind(bind, want, None);
-                    self.part.reactive.push(((id.clone(), want, bind_key), value, !in_tooltip && needs_layout));
+                    self.part.reactive.push(((id.clone(), want, bind_key), value, SiteFlags { needs_layout: !in_tooltip && needs_layout, in_tooltip }));
                     self.end(unit);
                 }
             }
@@ -755,11 +761,11 @@ impl<'a> Walker<'a> {
             let Some(id) = common(node).map(|common| common.id.clone()) else { return };
             for (field, site) in sites(node) {
                 let value = self.eval(site, Some(item));
-                self.part.values.push(((id.clone(), field), value, !in_tooltip && field.needs_layout()));
+                self.part.values.push(((id.clone(), field), value, SiteFlags { needs_layout: !in_tooltip && field.needs_layout(), in_tooltip }));
             }
             for (want, bind, needs_layout) in reactive_binds(node) {
                 let value = self.bind(bind, want, Some(item));
-                self.part.reactive.push(((id.clone(), want, BindKey(bind.clone())), value, !in_tooltip && needs_layout));
+                self.part.reactive.push(((id.clone(), want, BindKey(bind.clone())), value, SiteFlags { needs_layout: !in_tooltip && needs_layout, in_tooltip }));
             }
             if let Node::Text(text_node) = node {
                 self.part.text_overrides.push((id.clone(), convert_text_overrides(text_node)));

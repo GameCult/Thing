@@ -8,7 +8,7 @@ use std::collections::HashSet;
 
 use thing_contract::*;
 
-use super::walk::{Item, Walker, children, common, fault, tooltip_node, walk};
+use super::walk::{Item, SiteFlags, Walker, children, common, fault, tooltip_node, walk};
 use super::{BindError, Instance};
 use crate::diagnostic::Code;
 use crate::port::{Lookup, Prefix, Record, StateValue};
@@ -158,10 +158,10 @@ impl Walker<'_> {
     pub(super) fn repeat(&mut self, repeat: &RepeatNode, outer: Option<&Item>, in_tooltip: bool) {
         let id = repeat.common.id.clone();
         match self.instances(repeat, outer, in_tooltip) {
-            Ok(instances) => self.part.instances.push((id, instances, !in_tooltip)),
+            Ok(instances) => self.part.instances.push((id, instances, SiteFlags { needs_layout: !in_tooltip, in_tooltip })),
             Err(error) => {
                 self.part.errors.push((id.clone(), error));
-                self.part.instances.push((id, Vec::new(), !in_tooltip));
+                self.part.instances.push((id, Vec::new(), SiteFlags { needs_layout: !in_tooltip, in_tooltip }));
             }
         }
     }

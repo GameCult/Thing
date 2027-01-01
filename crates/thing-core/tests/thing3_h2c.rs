@@ -776,3 +776,176 @@ fn tooltip_node_layout_cached_and_invalidated_cleanly() {
     core.frame(frame_at(1200, (640.0, 480.0), 2.0, vec![]), Ports { state: &mut state, ids: &mut ids });
     assert_eq!(core.tooltip_layout_count(), 5);
 }
+
+#[test]
+fn tooltip_layout_cache_skips_unrelated_surface_telemetry_and_invalidates_on_tooltip_change() {
+    let mut state = MemState::new();
+    let hud_addr = inv_addr("hud");
+    let tip_addr = inv_addr("tip_state");
+    state.put_value(
+        hud_addr.clone(),
+        StateValue::Record(vec![("Hp".into(), StateValue::Text("HP 100".into()))]),
+    );
+    state.put_value(
+        tip_addr.clone(),
+        StateValue::Record(vec![("Lore".into(), StateValue::Text("Initial Lore".into()))]),
+    );
+
+    let hud_hp = a::text(ValString::Bind(record_bind(INV_SCHEMA, "hud", "Hp"))).id("hud_hp");
+    let item_btn = a::button("act", a::text("Sword").id("sword_lbl"))
+        .id("sword_btn")
+        .tooltip_node(
+            a::box_()
+                .id("tip_box")
+                .child(a::text(ValString::Bind(record_bind(INV_SCHEMA, "tip_state", "Lore"))).id("tip_lore"))
+                .build(),
+        )
+        .build();
+    let doc = Ui::surface(PROVIDER, "tip_hud_isolation", 1, "HUD Isolation")
+        .command("act", EMPTY_PAYLOAD_SCHEMA, Vec::<String>::new())
+        .root(a::col().id("root").child(hud_hp).child(item_btn))
+        .build();
+    state.put(&doc.provider_id, &doc);
+
+    let mut core = Core::new(Config::new("test.h6b"), Box::new(FixedMeasure::pixels()));
+    core.show(doc.provider_id.clone(), doc.record_key());
+    let mut ids = SeqIds::default();
+
+    core.frame(frame_at(0, vec![]), Ports { state: &mut state, ids: &mut ids });
+    assert_eq!(core.tooltip_layout_count(), 0);
+
+    // Hover sword_btn (row 2, below hud_hp at y~16..34) and pass delay.
+    core.frame(
+        frame_at(100, vec![InputEvent::PointerMove { at: (10.0, 24.0), buttons: 0, modifiers: Modifiers::default() }]),
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    let f_shown = core.frame(frame_at(600, vec![]), Ports { state: &mut state, ids: &mut ids });
+    assert_eq!(core.tooltip_layout_count(), 1);
+    let before_texts = decode_text_ops_after(&f_shown.ir, 0);
+    assert!(before_texts.iter().any(|s| s.contains("Initial Lore")));
+
+    // Tick unrelated surface telemetry (HP) 10 times: main layout_count advances,
+    // yet tooltip_layout_count delta MUST stay == 0!
+    let main_layouts_before = core.layout_count();
+    for i in 1..=10 {
+        state.put_value(
+            hud_addr.clone(),
+            StateValue::Record(vec![("Hp".into(), StateValue::Text(format!("HP {}", 100 - i)))]),
+        );
+        let f_tick = core.frame(frame_at(600 + i * 16, vec![]), Ports { state: &mut state, ids: &mut ids });
+        assert_eq!(core.tooltip_layout_count(), 1, "unrelated HUD telemetry tick #{i} must not re-layout tooltip");
+        let tick_texts = decode_text_ops_after(&f_tick.ir, 0);
+        assert!(tick_texts.iter().any(|s| s.contains("Initial Lore")));
+    }
+    assert!(core.layout_count() > main_layouts_before);
+
+    // Now update a bound field INSIDE tooltip_node: tooltip_layout_count MUST increment and render new text.
+    state.put_value(
+        tip_addr,
+        StateValue::Record(vec![("Lore".into(), StateValue::Text("Updated Lore".into()))]),
+    );
+    let f_updated = core.frame(frame_at(800, vec![]), Ports { state: &mut state, ids: &mut ids });
+    assert_eq!(core.tooltip_layout_count(), 2);
+    let updated_texts = decode_text_ops_after(&f_updated.ir, 0);
+    assert!(updated_texts.iter().any(|s| s.contains("Updated Lore")));
+}
+
+#[test]
+fn rich_tooltip_horizontal_flip_when_neither_below_nor_above_fits() {
+    let bg_left_anchor = Rgba {
+        r: Channel::try_new(21).unwrap(),
+        g: Channel::try_new(42).unwrap(),
+        b: Channel::try_new(63).unwrap(),
+        a: Channel::try_new(255).unwrap(),
+    };
+    let bg_right_anchor = Rgba {
+        r: Channel::try_new(84).unwrap(),
+        g: Channel::try_new(105).unwrap(),
+        b: Channel::try_new(126).unwrap(),
+        a: Channel::try_new(255).unwrap(),
+    };
+
+    let make_tall_tip = |id: &str, bg: Rgba| {
+        a::box_()
+            .id(format!("{id}_card"))
+            .size(180.0, 260.0)
+            .bg(bg)
+            .child(a::text("Tall comparison card").id(format!("{id}_txt")))
+            .build()
+    };
+
+    // Viewport is 800x400; anchors at y=160..220 leave 180px below and 160px above,
+    // so a 260px-tall tooltip fits neither below nor above and must flip horizontally!
+    let left_anchor = a::box_()
+        .id("left_anchor")
+        .position(Position::Absolute)
+        .inset(Some(px(160.0)), None, None, Some(px(100.0)))
+        .size(60.0, 60.0)
+        .bg(hex("#334155"))
+        .tooltip_node(make_tall_tip("left", bg_left_anchor))
+        .build();
+
+    let right_anchor = a::box_()
+        .id("right_anchor")
+        .position(Position::Absolute)
+        .inset(Some(px(160.0)), None, None, Some(px(680.0)))
+        .size(60.0, 60.0)
+        .bg(hex("#334155"))
+        .tooltip_node(make_tall_tip("right", bg_right_anchor))
+        .build();
+
+    let doc = Ui::surface(PROVIDER, "hflip", 1, "Horizontal Flip")
+        .root(
+            a::box_()
+                .id("root")
+                .size(800.0, 400.0)
+                .children([left_anchor, right_anchor]),
+        )
+        .build();
+
+    let mut state = MemState::new();
+    let (mut core, mut ids) = setup_core(&doc, &mut state);
+    core.frame(frame_at_vp(1, (800.0, 400.0), vec![]), Ports { state: &mut state, ids: &mut ids });
+
+    // 1. Hover left_anchor (100..160) -> flips to the RIGHT (x >= 100 + 60 + 6 = 166).
+    core.frame(
+        frame_at_vp(100, (800.0, 400.0), vec![InputEvent::PointerMove { at: (120.0, 180.0), buttons: 0, modifiers: Modifiers::default() }]),
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    let f_left = core.frame(frame_at_vp(600, (800.0, 400.0), vec![]), Ports { state: &mut state, ids: &mut ids });
+    let left_tip_rect = f_left
+        .ir
+        .ops
+        .iter()
+        .find_map(|op| match op {
+            RenderOp::FillRect { rect, fill: FillPaint::Solid(c), .. } if *c == bg_left_anchor => Some(*rect),
+            _ => None,
+        })
+        .expect("left_anchor tall tooltip rendered");
+    assert!(
+        left_tip_rect.x >= 166.0 - 0.01 && left_tip_rect.x + left_tip_rect.w <= 800.0 - 4.0 + 0.01,
+        "expected right-flipped tooltip next to left_anchor (x>=166), got {left_tip_rect:?}"
+    );
+    assert!(left_tip_rect.y >= 4.0 && left_tip_rect.y + left_tip_rect.h <= 400.0 - 4.0 + 0.01);
+
+    // 2. Hover right_anchor (680..740) -> right doesn't fit -> flips to the LEFT (x + w <= 680 - 6 = 674).
+    core.frame(
+        frame_at_vp(700, (800.0, 400.0), vec![InputEvent::PointerMove { at: (700.0, 180.0), buttons: 0, modifiers: Modifiers::default() }]),
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    let f_right = core.frame(frame_at_vp(1200, (800.0, 400.0), vec![]), Ports { state: &mut state, ids: &mut ids });
+    let right_tip_rect = f_right
+        .ir
+        .ops
+        .iter()
+        .find_map(|op| match op {
+            RenderOp::FillRect { rect, fill: FillPaint::Solid(c), .. } if *c == bg_right_anchor => Some(*rect),
+            _ => None,
+        })
+        .expect("right_anchor tall tooltip rendered");
+    assert!(
+        right_tip_rect.x >= 4.0 - 0.01 && right_tip_rect.x + right_tip_rect.w <= 674.0 + 0.01,
+        "expected left-flipped tooltip next to right_anchor (right<=674), got {right_tip_rect:?}"
+    );
+    assert!(right_tip_rect.y >= 4.0 && right_tip_rect.y + right_tip_rect.h <= 400.0 - 4.0 + 0.01);
+}

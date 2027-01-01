@@ -2512,3 +2512,113 @@ fn draggable_scrollbars_vertical_horizontal_track_click_cancel_blur_reconcile_es
     run(&mut core, &mut state, input((200.0, 200.0), 2.0));
     assert!(!core.has_active_press(), "modal opening must cancel Press::Scrollbar in reconcile");
 }
+
+#[test]
+fn min_thumb_span_keeps_tall_pane_thumb_grabbable_and_drags_to_bottom() {
+    let scroller = sized_box(
+        "pane",
+        200.0,
+        300.0,
+        plain_paint(),
+        Overflow::Scroll,
+        vec![sized_box("content", 100.0, 50_000.0, plain_paint(), Overflow::Visible, vec![])],
+    );
+    let doc = inline(1, boxed("root", vec![scroller]));
+    let mut state = MemState::new();
+    state.put(&doc.provider_id, &doc);
+    let mut core = fresh();
+    show(&mut core, &doc);
+
+    let thumb_color = Theme::std().color("thing.scrollbar.thumb").unwrap();
+    let thumbs_of = |out: &FrameOutput| -> Vec<(Rect, thing_core::render::CornerRadii)> {
+        out.ir
+            .ops
+            .iter()
+            .filter_map(|op| match op {
+                RenderOp::FillRect { rect, radii, fill: FillPaint::Solid(c), .. } if *c == thumb_color => {
+                    Some((*rect, *radii))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+
+    let f0 = run(&mut core, &mut state, input((400.0, 400.0), 1.0));
+    let t0 = thumbs_of(&f0);
+    assert_eq!(t0.len(), 1, "expected 1 vertical scrollbar thumb");
+    let (thumb, radii) = t0[0];
+    assert!(thumb.h >= 20.0, "expected MIN_THUMB_SPAN >= 20.0, got {}", thumb.h);
+    assert!((thumb.h - 20.0).abs() < 1e-3, "expected clamped thumb span == 20.0, got {}", thumb.h);
+    assert_eq!(radii, thing_core::render::CornerRadii::uniform(Theme::std().scrollbar * 0.5));
+
+    // Grab near thumb center and drag half-way down, then all the way to the bottom of the 300px track.
+    let grab_x = thumb.x + 2.0;
+    let grab_y = thumb.y + 10.0;
+    run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(1),
+            viewport: (400.0, 400.0),
+            scale: 1.0,
+            events: vec![InputEvent::PointerDown {
+                at: (grab_x, grab_y),
+                button: PointerButton::Primary,
+                modifiers: Modifiers::default(),
+            }],
+        },
+    );
+    assert!(core.has_active_press());
+
+    let travel = 300.0 - thumb.h;
+    let f_mid = run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(2),
+            viewport: (400.0, 400.0),
+            scale: 1.0,
+            events: vec![InputEvent::PointerMove {
+                at: (grab_x, grab_y + travel * 0.5),
+                buttons: 1,
+                modifiers: Modifiers::default(),
+            }],
+        },
+    );
+    let mid_thumb = thumbs_of(&f_mid)[0].0;
+    assert!(
+        (mid_thumb.y - (thumb.y + travel * 0.5)).abs() < 1e-2,
+        "midpoint drag expected y={}, got {}",
+        thumb.y + travel * 0.5,
+        mid_thumb.y
+    );
+
+    let f_end = run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(3),
+            viewport: (400.0, 400.0),
+            scale: 1.0,
+            events: vec![
+                InputEvent::PointerMove {
+                    at: (grab_x, grab_y + travel),
+                    buttons: 1,
+                    modifiers: Modifiers::default(),
+                },
+                InputEvent::PointerUp {
+                    at: (grab_x, grab_y + travel),
+                    button: PointerButton::Primary,
+                    modifiers: Modifiers::default(),
+                },
+            ],
+        },
+    );
+    assert!(!core.has_active_press());
+    let end_thumb = thumbs_of(&f_end)[0].0;
+    let track_bottom = thumb.y + 300.0;
+    assert!(
+        (end_thumb.y + end_thumb.h - track_bottom).abs() < 1e-2,
+        "thumb must reach bottom of 300px pane cleanly (expected bottom {track_bottom}): {end_thumb:?}"
+    );
+}

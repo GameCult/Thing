@@ -3056,6 +3056,47 @@ fn text_style_underline_emits_one_px_fill_rect_per_line() {
     let plain_rendered = render(&tree, &laid, &input(&f, &scroll, &Theme::std()), &mut *measure(&f));
     let plain_fills = plain_rendered.ir.ops.iter().filter(|op| matches!(op, RenderOp::FillRect { .. })).count();
     assert_eq!(plain_fills, 0);
+
+    // 32px heading scales underline thickness to 2.0px.
+    let mut h_theme = Theme::std();
+    h_theme.text.insert(
+        "h_link".into(),
+        TextStyle {
+            color: text_color,
+            font: None,
+            size: 32.0,
+            axes: Vec::new(),
+            features: Vec::new(),
+            palette: None,
+            shadow: None,
+            underline: true,
+        },
+    );
+    let h_root = Node::Text(TextNode {
+        common: common("h"),
+        content: lit_text("Heading"),
+        style_token: "h_link".into(),
+        wrap: false,
+        max_lines: None,
+        selectable: false,
+        axes: vec![],
+        features: vec![],
+        palette: None,
+        ellipsis: None,
+    });
+    let h_tree = bind(&mut MemState::new(), &surface_of(h_root)).expect("resolves");
+    let h_laid = layout(&h_tree, &f, &mut *measure(&f)).unwrap();
+    let h_rendered = render(&h_tree, &h_laid, &input(&f, &scroll, &h_theme), &mut *measure(&f));
+    let h_ul = h_rendered
+        .ir
+        .ops
+        .iter()
+        .find_map(|op| match op {
+            RenderOp::FillRect { rect, fill: FillPaint::Solid(c), .. } if *c == text_color => Some(*rect),
+            _ => None,
+        })
+        .expect("32px heading underline emitted");
+    assert_eq!(h_ul.h, 2.0);
 }
 
 #[test]
