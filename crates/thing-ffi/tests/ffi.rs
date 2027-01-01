@@ -141,7 +141,7 @@ fn resolve_cc_candidate_in(cc: &str, path_var: Option<&std::ffi::OsStr>) -> Path
 
 #[test]
 fn abi_layout_and_c99_header_parity() {
-    assert_eq!(thing_ffi_abi_version(), 4);
+    assert_eq!(thing_ffi_abi_version(), 5);
     assert_eq!(THING_OK, 0);
     assert_eq!(THING_ERR_NULL, -1);
     assert_eq!(THING_ERR_INVALID_ARG, -2);
@@ -466,7 +466,7 @@ fn abi_layout_and_c99_header_parity() {
     assert_eq!(offset_of!(ThingGpuFrameView, _pad), 100);
     assert_eq!(offset_of!(ThingGpuFrameView, atlas_delta), 104);
 
-    assert_eq!(size_of::<ThingHostHints>(), 24);
+    assert_eq!(size_of::<ThingHostHints>(), 32);
     assert_eq!(align_of::<ThingHostHints>(), 4);
     assert_eq!(offset_of!(ThingHostHints, wants_pointer), 0);
     assert_eq!(offset_of!(ThingHostHints, wants_wheel), 4);
@@ -474,8 +474,21 @@ fn abi_layout_and_c99_header_parity() {
     assert_eq!(offset_of!(ThingHostHints, over_surface), 12);
     assert_eq!(offset_of!(ThingHostHints, wants_keyboard), 16);
     assert_eq!(offset_of!(ThingHostHints, cursor_shape), 20);
+    assert_eq!(offset_of!(ThingHostHints, dragging), 24);
+    assert_eq!(offset_of!(ThingHostHints, drag_over_surface), 28);
 
-    assert_eq!(size_of::<ThingFrameView>(), 168);
+    assert_eq!(size_of::<ThingActiveDrag>(), 40);
+    assert_eq!(align_of::<ThingActiveDrag>(), 8);
+    assert_eq!(offset_of!(ThingActiveDrag, payload_ptr), 0);
+    assert_eq!(offset_of!(ThingActiveDrag, source_node_ptr), 8);
+    assert_eq!(offset_of!(ThingActiveDrag, active), 16);
+    assert_eq!(offset_of!(ThingActiveDrag, over_surface), 20);
+    assert_eq!(offset_of!(ThingActiveDrag, payload_len), 24);
+    assert_eq!(offset_of!(ThingActiveDrag, source_node_len), 28);
+    assert_eq!(offset_of!(ThingActiveDrag, x), 32);
+    assert_eq!(offset_of!(ThingActiveDrag, y), 36);
+
+    assert_eq!(size_of::<ThingFrameView>(), 176);
     assert_eq!(align_of::<ThingFrameView>(), 8);
     assert_eq!(offset_of!(ThingFrameView, bytes_ptr), 0);
     assert_eq!(offset_of!(ThingFrameView, outbound_ptr), 8);
@@ -493,11 +506,13 @@ fn abi_layout_and_c99_header_parity() {
     assert_eq!(offset_of!(ThingFrameView, wants_wheel), 76);
     assert_eq!(offset_of!(ThingFrameView, wants_pointer_handler), 80);
     assert_eq!(offset_of!(ThingFrameView, over_surface), 84);
-    assert_eq!(offset_of!(ThingFrameView, wants_keyboard), 88);
-    assert_eq!(offset_of!(ThingFrameView, cursor_shape), 92);
-    assert_eq!(offset_of!(ThingFrameView, is_confirming), 96);
-    assert_eq!(offset_of!(ThingFrameView, ime), 100);
-    assert_eq!(offset_of!(ThingFrameView, _pad), 164);
+    assert_eq!(offset_of!(ThingFrameView, dragging), 88);
+    assert_eq!(offset_of!(ThingFrameView, drag_over_surface), 92);
+    assert_eq!(offset_of!(ThingFrameView, wants_keyboard), 96);
+    assert_eq!(offset_of!(ThingFrameView, cursor_shape), 100);
+    assert_eq!(offset_of!(ThingFrameView, is_confirming), 104);
+    assert_eq!(offset_of!(ThingFrameView, ime), 108);
+    assert_eq!(offset_of!(ThingFrameView, _pad), 172);
 
     assert_eq!(size_of::<ThingCompileError>(), 80);
     assert_eq!(align_of::<ThingCompileError>(), 8);
@@ -534,7 +549,7 @@ fn abi_layout_and_c99_header_parity() {
 #define CHECK_ABI(id, cond) typedef char abi_check_##id[(cond) ? 1 : -1]
 #endif
 
-CHECK_ABI(abi_version, THING_FFI_ABI_VERSION == 4u);
+CHECK_ABI(abi_version, THING_FFI_ABI_VERSION == 5u);
 CHECK_ABI(cursor_consts, THING_CURSOR_DEFAULT == 0u && THING_CURSOR_POINTER == 1u && THING_CURSOR_TEXT == 2u &&
       THING_CURSOR_EW_RESIZE == 3u && THING_CURSOR_NS_RESIZE == 4u && THING_CURSOR_GRAB == 5u &&
       THING_CURSOR_GRABBING == 6u && THING_CURSOR_MOVE == 7u && THING_CURSOR_NOT_ALLOWED == 8u &&
@@ -611,18 +626,26 @@ CHECK_ABI(gpu_frame_view, sizeof(ThingGpuFrameView) == 152 && offsetof(ThingGpuF
       offsetof(ThingGpuFrameView, instances_len) == 76 && offsetof(ThingGpuFrameView, clips_len) == 80 && offsetof(ThingGpuFrameView, stops_len) == 84 &&
       offsetof(ThingGpuFrameView, strings_len) == 88 && offsetof(ThingGpuFrameView, images_len) == 92 && offsetof(ThingGpuFrameView, embeds_len) == 96 &&
       offsetof(ThingGpuFrameView, _pad) == 100 && offsetof(ThingGpuFrameView, atlas_delta) == 104);
-CHECK_ABI(host_hints, sizeof(ThingHostHints) == 24 && offsetof(ThingHostHints, wants_pointer) == 0 &&
+CHECK_ABI(host_hints, sizeof(ThingHostHints) == 32 && offsetof(ThingHostHints, wants_pointer) == 0 &&
       offsetof(ThingHostHints, wants_wheel) == 4 && offsetof(ThingHostHints, wants_pointer_handler) == 8 &&
       offsetof(ThingHostHints, over_surface) == 12 && offsetof(ThingHostHints, wants_keyboard) == 16 &&
-      offsetof(ThingHostHints, cursor_shape) == 20);
-CHECK_ABI(frame_view, sizeof(ThingFrameView) == 168 && offsetof(ThingFrameView, bytes_ptr) == 0 && offsetof(ThingFrameView, outbound_ptr) == 8 &&
+      offsetof(ThingHostHints, cursor_shape) == 20 && offsetof(ThingHostHints, dragging) == 24 &&
+      offsetof(ThingHostHints, drag_over_surface) == 28);
+CHECK_ABI(active_drag, sizeof(ThingActiveDrag) == 40 && offsetof(ThingActiveDrag, payload_ptr) == 0 &&
+      offsetof(ThingActiveDrag, source_node_ptr) == 8 && offsetof(ThingActiveDrag, active) == 16 &&
+      offsetof(ThingActiveDrag, over_surface) == 20 && offsetof(ThingActiveDrag, payload_len) == 24 &&
+      offsetof(ThingActiveDrag, source_node_len) == 28 && offsetof(ThingActiveDrag, x) == 32 &&
+      offsetof(ThingActiveDrag, y) == 36);
+CHECK_ABI(frame_view, sizeof(ThingFrameView) == 176 && offsetof(ThingFrameView, bytes_ptr) == 0 && offsetof(ThingFrameView, outbound_ptr) == 8 &&
       offsetof(ThingFrameView, effects_ptr) == 16 && offsetof(ThingFrameView, diagnostics_ptr) == 24 && offsetof(ThingFrameView, next_wake_ms) == 32 &&
       offsetof(ThingFrameView, bytes_len) == 40 && offsetof(ThingFrameView, outbound_len) == 44 && offsetof(ThingFrameView, effects_len) == 48 &&
       offsetof(ThingFrameView, diagnostics_len) == 52 && offsetof(ThingFrameView, has_next_wake) == 56 && offsetof(ThingFrameView, has_clipboard) == 60 &&
       offsetof(ThingFrameView, clipboard) == 64 && offsetof(ThingFrameView, wants_pointer) == 72 && offsetof(ThingFrameView, wants_wheel) == 76 &&
-      offsetof(ThingFrameView, wants_pointer_handler) == 80 && offsetof(ThingFrameView, over_surface) == 84 && offsetof(ThingFrameView, wants_keyboard) == 88 &&
-      offsetof(ThingFrameView, cursor_shape) == 92 && offsetof(ThingFrameView, is_confirming) == 96 && offsetof(ThingFrameView, ime) == 100 &&
-      offsetof(ThingFrameView, _pad) == 164);
+      offsetof(ThingFrameView, wants_pointer_handler) == 80 && offsetof(ThingFrameView, over_surface) == 84 &&
+      offsetof(ThingFrameView, dragging) == 88 && offsetof(ThingFrameView, drag_over_surface) == 92 &&
+      offsetof(ThingFrameView, wants_keyboard) == 96 && offsetof(ThingFrameView, cursor_shape) == 100 &&
+      offsetof(ThingFrameView, is_confirming) == 104 && offsetof(ThingFrameView, ime) == 108 &&
+      offsetof(ThingFrameView, _pad) == 172);
 CHECK_ABI(compile_err, sizeof(ThingCompileError) == 80 && offsetof(ThingCompileError, retiring_epoch) == 0 &&
       offsetof(ThingCompileError, wait_for_frame_id) == 8 && offsetof(ThingCompileError, frame_id) == 16 &&
       offsetof(ThingCompileError, completed_frame_id) == 24 && offsetof(ThingCompileError, prev_id) == 32 &&
@@ -2122,6 +2145,8 @@ fn host_hints_at_and_frame_view_hints_cover_dnd_wheel_pointer_and_errors() {
         over_surface: 9,
         wants_keyboard: 9,
         cursor_shape: 9,
+        dragging: 9,
+        drag_over_surface: 9,
     };
 
     unsafe {
@@ -2469,6 +2494,7 @@ fn abi_v4_cursor_left_buttons_all_12_cursors_and_simultaneous_path_fill_stroke()
                     active: None,
                     focus: None,
                     disabled: None,
+                    dragging: None,
                 }),
                 ..common("drop-zone")
             },
@@ -3094,6 +3120,253 @@ fn font_fallback_encodes_fallback_glyphs_into_gpu_atlas() {
         );
         assert!(g.atlas_delta.chunks_len >= 2, "atlas_delta must include distinct chunks for primary + fallback glyphs");
         assert!(g.atlas_delta.staging_bytes_len > 0);
+
+        thing_host_destroy(host);
+    }
+}
+
+#[test]
+fn abi_v5_live_drag_active_drag_and_hints() {
+    use thing_contract::{
+        DragConfig, DragPhase, NonNegF64, Opacity, Position, StyleOverride, ValString,
+        ValStringConst, wire,
+    };
+
+    unsafe {
+        let mut drag_probe = ThingActiveDrag {
+            payload_ptr: 1usize as *const u8,
+            source_node_ptr: 1usize as *const u8,
+            active: 9,
+            over_surface: 9,
+            payload_len: 9,
+            source_node_len: 9,
+            x: 9.0,
+            y: 9.0,
+        };
+        assert_eq!(thing_host_active_drag(ptr::null(), &mut drag_probe), THING_ERR_NULL);
+        assert_eq!(drag_probe, ThingActiveDrag::default());
+        assert_eq!(thing_host_active_drag(ptr::null(), ptr::null_mut()), THING_ERR_NULL);
+
+        let mut host = ptr::null_mut();
+        assert_eq!(
+            thing_host_create(&host_cfg("renderer.drag", 5000, default_atlas_cfg()), &mut host),
+            THING_OK
+        );
+        assert_eq!(thing_host_active_drag(host, ptr::null_mut()), THING_ERR_NULL);
+
+        let mut tile_common = common("tile");
+        tile_common.states = Some(InteractionStyles {
+            hover: None,
+            active: Some(StyleOverride {
+                background: None,
+                border: None,
+                radii: None,
+                shadow: None,
+                opacity: Some(Opacity::try_new(0.8).unwrap()),
+                text_color: None,
+                path_fill: None,
+                path_stroke_paint: None,
+                cursor: None,
+            }),
+            focus: None,
+            disabled: None,
+            drag_over: None,
+            dragging: Some(StyleOverride {
+                background: None,
+                border: None,
+                radii: None,
+                shadow: None,
+                opacity: Some(Opacity::try_new(0.4).unwrap()),
+                text_color: None,
+                path_fill: None,
+                path_stroke_paint: None,
+                cursor: Some(CursorIcon::Grabbing),
+            }),
+        });
+        tile_common.drag = Some(DragConfig {
+            payload: ValString::Const(ValStringConst { value: "gem_ruby".into() }),
+            hide_off_surface: true,
+            threshold_px: NonNegF64::try_new(4.0).unwrap(),
+            on_drop: command("inv.drop"),
+            ghost_opacity: Some(Opacity::try_new(0.7).unwrap()),
+            on_drag_start: Some(command("inv.start")),
+            on_cancel: Some(command("inv.cancel")),
+        });
+        let mut tile_style = style();
+        tile_style.margin = edges(px(0.0));
+        tile_style.padding = edges(px(0.0));
+        tile_style.position = Position::Absolute;
+        tile_style.inset = InsetVal { top: Some(px(10.0)), right: None, bottom: None, left: Some(px(10.0)) };
+        tile_style.size = Size2 { width: px(40.0), height: px(40.0) };
+        let tile = Node::Box(BoxNode {
+            common: tile_common,
+            style: tile_style,
+            paint: Paint {
+                background: Some(solid(ColorVal::Rgba(rgba_u8(100, 120, 200, 255)))),
+                ..plain_paint()
+            },
+            role: Role::Group,
+            children: vec![],
+            on_pointer: None,
+            on_wheel: None,
+        });
+
+        let mut drop_common = common("drop_zone");
+        drop_common.hit_mode = thing_contract::HitMode::DropTarget;
+        let mut drop_style = style();
+        drop_style.margin = edges(px(0.0));
+        drop_style.padding = edges(px(0.0));
+        drop_style.position = Position::Absolute;
+        drop_style.inset = InsetVal { top: Some(px(10.0)), right: None, bottom: None, left: Some(px(60.0)) };
+        drop_style.size = Size2 { width: px(50.0), height: px(50.0) };
+        let drop_zone = Node::Box(BoxNode {
+            common: drop_common,
+            style: drop_style,
+            paint: Paint {
+                background: Some(solid(ColorVal::Rgba(rgba_u8(40, 80, 40, 255)))),
+                ..plain_paint()
+            },
+            role: Role::Group,
+            children: vec![],
+            on_pointer: None,
+            on_wheel: None,
+        });
+
+        let mut root_style = style();
+        root_style.margin = edges(px(0.0));
+        root_style.padding = edges(px(0.0));
+        root_style.size = Size2 { width: px(120.0), height: px(120.0) };
+        let root = Node::Box(BoxNode {
+            common: common("root"),
+            style: root_style,
+            paint: plain_paint(),
+            role: Role::Group,
+            children: vec![tile, drop_zone],
+            on_pointer: None,
+            on_wheel: None,
+        });
+
+        let drag_decl = |id: &str| CommandDecl {
+            id: id.into(),
+            payload_schema: thing_contract::DRAG_EVENT_SCHEMA.into(),
+            captures: vec![],
+            confirm: None,
+        };
+        let doc = SurfaceDocument {
+            provider_id: String::from(PROVIDER),
+            label: seg("drag_v5"),
+            version: ver(1),
+            title: "drag_v5".into(),
+            root,
+            commands: vec![drag_decl("inv.start"), drag_decl("inv.drop"), drag_decl("inv.cancel")],
+            shortcuts: vec![],
+        };
+        let doc_bytes = payload(&doc);
+        let skey = doc.record_key();
+        assert_eq!(
+            thing_host_admit_contract(
+                host,
+                PROVIDER.as_ptr(),
+                PROVIDER.len() as u32,
+                SurfaceDocument::SCHEMA_NAME.as_ptr(),
+                SurfaceDocument::SCHEMA_NAME.len() as u32,
+                skey.as_ptr(),
+                skey.len() as u32,
+                doc_bytes.as_ptr(),
+                doc_bytes.len() as u32,
+                PINNED_CLOCK.as_ptr(),
+                PINNED_CLOCK.len() as u32,
+            ),
+            THING_OK
+        );
+        assert_eq!(
+            thing_host_show_surface(host, PROVIDER.as_ptr(), PROVIDER.len() as u32, skey.as_ptr(), skey.len() as u32),
+            THING_OK
+        );
+
+        let mut fv = ptr::null();
+        assert_eq!(thing_host_step(host, 10, 300.0, 200.0, 1.0, &mut fv), THING_OK);
+        assert_eq!((*fv).dragging, 0);
+        assert_eq!((*fv).drag_over_surface, 0);
+        assert_eq!(thing_host_active_drag(host, &mut drag_probe), THING_OK);
+        assert_eq!(drag_probe.active, 0);
+
+        let ptr_ev = |kind: u32, x: f32, y: f32, button: u32, buttons: u32| ThingInput {
+            kind,
+            x,
+            y,
+            button,
+            buttons,
+            ..ThingInput::default()
+        };
+
+        // Press + 2px move (< 4px): stays PendingDrag (dragging == 0).
+        assert_eq!(thing_host_push_input(host, &ptr_ev(THING_INPUT_POINTER_DOWN, 20.0, 20.0, THING_BUTTON_PRIMARY, 1)), THING_OK);
+        assert_eq!(thing_host_push_input(host, &ptr_ev(THING_INPUT_POINTER_MOVE, 22.0, 20.0, 0, 1)), THING_OK);
+        assert_eq!(thing_host_step(host, 11, 300.0, 200.0, 1.0, &mut fv), THING_OK);
+        assert_eq!((*fv).dragging, 0);
+        assert_eq!((*fv).drag_over_surface, 0);
+        let mut hints = ThingHostHints::default();
+        assert_eq!(thing_host_host_hints_at(host, 22.0, 20.0, &mut hints), THING_OK);
+        assert_eq!(hints.dragging, 0);
+        assert_eq!(thing_host_active_drag(host, &mut drag_probe), THING_OK);
+        assert_eq!(drag_probe.active, 0);
+
+        // Move 15px (>= 4px): enters ItemDrag -> inv.start + active_drag populated!
+        assert_eq!(thing_host_push_input(host, &ptr_ev(THING_INPUT_POINTER_MOVE, 35.0, 20.0, 0, 1)), THING_OK);
+        assert_eq!(thing_host_step(host, 12, 300.0, 200.0, 1.0, &mut fv), THING_OK);
+        assert_eq!((*fv).dragging, 1);
+        assert_eq!((*fv).drag_over_surface, 1);
+        assert_eq!((*fv).outbound_len, 1);
+
+        assert_eq!(thing_host_active_drag(host, &mut drag_probe), THING_OK);
+        assert_eq!(drag_probe.active, 1);
+        assert_eq!(drag_probe.over_surface, 1);
+        assert_eq!(drag_probe.x, 35.0);
+        assert_eq!(drag_probe.y, 20.0);
+        let payload_str = std::str::from_utf8(slice::from_raw_parts(drag_probe.payload_ptr, drag_probe.payload_len as usize)).unwrap();
+        let src_str = std::str::from_utf8(slice::from_raw_parts(drag_probe.source_node_ptr, drag_probe.source_node_len as usize)).unwrap();
+        assert_eq!(payload_str, "gem_ruby");
+        assert_eq!(src_str, "tile");
+
+        // Synchronous off-surface probe reports dragging == 1, drag_over_surface == 0, wants_pointer == 1.
+        assert_eq!(thing_host_host_hints_at(host, 250.0, 150.0, &mut hints), THING_OK);
+        assert_eq!(hints.wants_pointer, 1);
+        assert_eq!(hints.dragging, 1);
+        assert_eq!(hints.drag_over_surface, 0);
+        assert_eq!(hints.over_surface, 0);
+
+        // Move off-surface onto 3D scene -> step updates active_drag.over_surface == 0 & coordinates.
+        assert_eq!(thing_host_push_input(host, &ptr_ev(THING_INPUT_POINTER_MOVE, 250.0, 150.0, 0, 1)), THING_OK);
+        assert_eq!(thing_host_step(host, 13, 300.0, 200.0, 1.0, &mut fv), THING_OK);
+        assert_eq!((*fv).dragging, 1);
+        assert_eq!((*fv).drag_over_surface, 0);
+        assert_eq!(thing_host_active_drag(host, &mut drag_probe), THING_OK);
+        assert_eq!(drag_probe.active, 1);
+        assert_eq!(drag_probe.over_surface, 0);
+        assert_eq!(drag_probe.x, 250.0);
+        assert_eq!(drag_probe.y, 150.0);
+
+        // Re-enter over drop_zone and drop -> inv.drop with target == drop_zone, active_drag cleared!
+        assert_eq!(thing_host_push_input(host, &ptr_ev(THING_INPUT_POINTER_MOVE, 80.0, 30.0, 0, 1)), THING_OK);
+        assert_eq!(thing_host_push_input(host, &ptr_ev(THING_INPUT_POINTER_UP, 80.0, 30.0, THING_BUTTON_PRIMARY, 0)), THING_OK);
+        assert_eq!(thing_host_step(host, 14, 300.0, 200.0, 1.0, &mut fv), THING_OK);
+        assert_eq!((*fv).dragging, 0);
+        assert_eq!((*fv).drag_over_surface, 0);
+        assert_eq!((*fv).outbound_len, 1);
+        let bytes = slice::from_raw_parts((*fv).bytes_ptr, (*fv).bytes_len as usize);
+        let spans = slice::from_raw_parts((*fv).outbound_ptr, (*fv).outbound_len as usize);
+        let inv_bytes = &bytes[spans[0].off as usize..(spans[0].off + spans[0].len) as usize];
+        let inv = wire::decode_invocation(inv_bytes).unwrap();
+        assert_eq!(inv.command, "inv.drop");
+        let drop_ev = wire::decode_drag_event(&inv.payload).unwrap();
+        assert_eq!(drop_ev.phase, DragPhase::Drop);
+        assert_eq!(drop_ev.payload, "gem_ruby");
+        assert!(drop_ev.over_surface);
+        assert_eq!(drop_ev.target.unwrap().node, "drop_zone");
+
+        assert_eq!(thing_host_active_drag(host, &mut drag_probe), THING_OK);
+        assert_eq!(drag_probe.active, 0);
 
         thing_host_destroy(host);
     }

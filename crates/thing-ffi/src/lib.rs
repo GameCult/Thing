@@ -26,7 +26,7 @@ use thing_hbgpu::{
 };
 use thing_state::RecordStore;
 
-pub const THING_FFI_ABI_VERSION: u32 = 4;
+pub const THING_FFI_ABI_VERSION: u32 = 5;
 
 pub const THING_OK: i32 = 0;
 pub const THING_ERR_NULL: i32 = -1;
@@ -635,6 +635,36 @@ pub struct ThingHostHints {
     pub over_surface: u32,
     pub wants_keyboard: u32,
     pub cursor_shape: u32,
+    pub dragging: u32,
+    pub drag_over_surface: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ThingActiveDrag {
+    pub payload_ptr: *const u8,
+    pub source_node_ptr: *const u8,
+    pub active: u32,
+    pub over_surface: u32,
+    pub payload_len: u32,
+    pub source_node_len: u32,
+    pub x: f32,
+    pub y: f32,
+}
+
+impl Default for ThingActiveDrag {
+    fn default() -> Self {
+        Self {
+            payload_ptr: ptr::null(),
+            source_node_ptr: ptr::null(),
+            active: 0,
+            over_surface: 0,
+            payload_len: 0,
+            source_node_len: 0,
+            x: 0.0,
+            y: 0.0,
+        }
+    }
 }
 
 #[repr(C)]
@@ -656,6 +686,8 @@ pub struct ThingFrameView {
     pub wants_wheel: u32,
     pub wants_pointer_handler: u32,
     pub over_surface: u32,
+    pub dragging: u32,
+    pub drag_over_surface: u32,
     pub wants_keyboard: u32,
     pub cursor_shape: u32,
     pub is_confirming: u32,
@@ -682,6 +714,8 @@ impl Default for ThingFrameView {
             wants_wheel: 0,
             wants_pointer_handler: 0,
             over_surface: 0,
+            dragging: 0,
+            drag_over_surface: 0,
             wants_keyboard: 0,
             cursor_shape: THING_CURSOR_DEFAULT,
             is_confirming: 0,
@@ -1412,6 +1446,8 @@ impl ThingHost {
             wants_wheel: u32::from(hints.wants_wheel),
             wants_pointer_handler: u32::from(hints.wants_pointer_handler),
             over_surface: u32::from(hints.over_surface),
+            dragging: u32::from(hints.dragging),
+            drag_over_surface: u32::from(hints.drag_over_surface),
             wants_keyboard: u32::from(hints.wants_keyboard),
             cursor_shape: hints.cursor_shape as u32,
             is_confirming: u32::from(self.core.confirming().is_some()),
@@ -2240,6 +2276,8 @@ pub unsafe extern "C" fn thing_host_host_hints_at(
             over_surface: u32::from(hints.over_surface),
             wants_keyboard: u32::from(hints.wants_keyboard),
             cursor_shape: hints.cursor_shape as u32,
+            dragging: u32::from(hints.dragging),
+            drag_over_surface: u32::from(hints.drag_over_surface),
         };
         // SAFETY: Non-null `out_hints` checked above.
         unsafe { *out_hints = packed };
@@ -2284,6 +2322,50 @@ pub unsafe extern "C" fn thing_host_confirming(host: *mut ThingHost, out_confirm
         unsafe { *out_confirming = packed };
         Ok(())
     })
+}
+
+/// # Safety
+/// `host` and `out_drag` must be valid non-null pointers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn thing_host_active_drag(
+    host: *const ThingHost,
+    out_drag: *mut ThingActiveDrag,
+) -> i32 {
+    if !out_drag.is_null() {
+        // SAFETY: Non-null `out_drag` checked above.
+        unsafe { *out_drag = ThingActiveDrag::default() };
+    }
+    if host.is_null() || out_drag.is_null() {
+        return THING_ERR_NULL;
+    }
+    match catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: Non-null pointers checked above.
+        let host = unsafe { &*host };
+        let packed = match host.core.active_drag_ref() {
+            Some((source_node, payload, over_surface, x, y)) => {
+                let (payload_ptr, payload_len) = str_ptr_len(payload)?;
+                let (source_node_ptr, source_node_len) = str_ptr_len(source_node)?;
+                ThingActiveDrag {
+                    payload_ptr,
+                    source_node_ptr,
+                    active: 1,
+                    over_surface: u32::from(over_surface),
+                    payload_len,
+                    source_node_len,
+                    x,
+                    y,
+                }
+            }
+            None => ThingActiveDrag::default(),
+        };
+        // SAFETY: Non-null `out_drag` checked above.
+        unsafe { *out_drag = packed };
+        Ok::<(), FfiError>(())
+    })) {
+        Ok(Ok(())) => THING_OK,
+        Ok(Err(err)) => err.status(),
+        Err(_) => THING_ERR_PANIC,
+    }
 }
 
 /// # Safety

@@ -8,21 +8,21 @@ extern "C" {
 #endif
 
 /*
- * thing-ffi C99/C11 ABI v4.
+ * thing-ffi C99/C11 ABI v5.
  * Platform ABI: 64-bit LP64 / LLP64 only (ILP32 is unsupported).
  *
  * View Lifetime (single-threaded per ThingHost):
  *   Pointers returned in ThingFrameView, ThingGpuFrameView, ThingAtlasDelta
- *   (chunks_ptr, staging_bytes_ptr), thing_host_last_error, and thing_host_confirming
- *   borrow per-host internal arenas and remain valid ONLY until the next
- *   thing_host_* call on that same host (or thing_host_destroy).
+ *   (chunks_ptr, staging_bytes_ptr), thing_host_last_error, thing_host_confirming,
+ *   and thing_host_active_drag borrow per-host internal arenas and remain valid ONLY
+ *   until the next thing_host_* call on that same host (or thing_host_destroy).
  *   thing_host_compile_gpu invalidates any previous ThingGpuFrameView on entry,
  *   even if compilation fails.
  *   thing_ffi_shader_source and thing_ffi_harfbuzz_version return 'static UTF-8
  *   slices valid for the entire process lifetime (out_ptr is NULL when out_len == 0).
  */
 
-#define THING_FFI_ABI_VERSION 4u
+#define THING_FFI_ABI_VERSION 5u
 
 /* Status codes returned by extern "C" entry points. */
 #define THING_OK 0
@@ -489,7 +489,20 @@ typedef struct ThingHostHints {
     uint32_t over_surface;
     uint32_t wants_keyboard;
     uint32_t cursor_shape;
+    uint32_t dragging;
+    uint32_t drag_over_surface;
 } ThingHostHints;
+
+typedef struct ThingActiveDrag {
+    const uint8_t* payload_ptr;
+    const uint8_t* source_node_ptr;
+    uint32_t active;
+    uint32_t over_surface;
+    uint32_t payload_len;
+    uint32_t source_node_len;
+    float x;
+    float y;
+} ThingActiveDrag;
 
 typedef struct ThingFrameView {
     const uint8_t* bytes_ptr;
@@ -508,6 +521,8 @@ typedef struct ThingFrameView {
     uint32_t wants_wheel;
     uint32_t wants_pointer_handler;
     uint32_t over_surface;
+    uint32_t dragging;
+    uint32_t drag_over_surface;
     uint32_t wants_keyboard;
     uint32_t cursor_shape;
     uint32_t is_confirming;
@@ -658,6 +673,8 @@ int32_t thing_host_host_hints_at(
     ThingHostHints* out_hints);
 
 int32_t thing_host_confirming(ThingHost* host, ThingConfirming* out_confirming);
+
+int32_t thing_host_active_drag(const ThingHost* host, ThingActiveDrag* out_drag);
 
 int32_t thing_host_resume(
     ThingHost* host,
