@@ -3420,6 +3420,7 @@ mod tests {
                         placeholder: build::lit_text("type"),
                         initial: build::lit_text(""),
                         submit: build::command("run"),
+                        on_change: None,
                     }),
                     Node::Button(ButtonNode {
                         common: build::common(&build::nid("go")),
@@ -4109,6 +4110,7 @@ mod tests {
                             placeholder: build::lit_text("type"),
                             initial: build::lit_text("hi"),
                             submit: build::command("run"),
+                            on_change: None,
                         })],
                         on_pointer: None,
                         on_wheel: None,

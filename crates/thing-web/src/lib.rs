@@ -2139,6 +2139,7 @@ mod tests {
             placeholder: build::lit_text(""),
             initial: build::lit_text("a😀"),
             submit: build::command("ask"),
+            on_change: None,
         });
         let doc = SurfaceDocument {
             provider_id: String::from("ygg.dash"),

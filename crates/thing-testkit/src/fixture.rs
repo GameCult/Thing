@@ -531,6 +531,7 @@ fn text_input(id: &str, kind: InputKind, initial: &str, submit: CommandRef) -> N
         placeholder: lit_text(id),
         initial: lit_text(initial),
         submit,
+        on_change: None,
     })
 }
 
@@ -662,6 +663,7 @@ fn form() -> FixtureSet {
         step: non_neg(0.05),
         value: ValFiniteF64::Bind(record_member(provider, "settings", "current", &["Volume"])),
         commit: command("save"),
+        on_scrub: None,
     });
     let select = Node::Select(SelectNode {
         common: common("theme"),

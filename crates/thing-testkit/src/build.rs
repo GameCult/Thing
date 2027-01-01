@@ -93,6 +93,8 @@ pub fn common(id: &str) -> NodeCommon {
         hit_mode: HitMode::Auto,
         cursor: CursorIcon::Default,
         states: None,
+        translate: None,
+        z_order: None,
     }
 }
 

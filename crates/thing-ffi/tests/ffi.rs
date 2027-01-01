@@ -1414,6 +1414,7 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
                         initial: lit_text("hello"),
                         multiline: false,
                         submit: command("submit_text"),
+                        on_change: None,
                     }),
                     Node::Select(SelectNode {
                         common: common("sel"),

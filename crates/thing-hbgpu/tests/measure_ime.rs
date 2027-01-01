@@ -63,6 +63,7 @@ fn single_input_doc(id: &str, initial: &str, multiline: bool) -> SurfaceDocument
         placeholder: lit_text(""),
         initial: lit_text(initial),
         submit: command("go"),
+        on_change: None,
     });
     let mut root = BoxNode {
         common: common("root"),

@@ -598,6 +598,7 @@ fn controls_and_text_never_clip_under_device_rounding() {
                     placeholder: lit_text("placeholder"),
                     initial: lit_text("Single"),
                     submit: command("go"),
+                    on_change: None,
                 }),
                 Node::TextInput(TextInputNode {
                     common: common("multi-in"),
@@ -606,6 +607,7 @@ fn controls_and_text_never_clip_under_device_rounding() {
                     placeholder: lit_text("placeholder"),
                     initial: lit_text("L1\nL2\nL3"),
                     submit: command("go"),
+                    on_change: None,
                 }),
                 Node::Select(SelectNode {
                     common: common("pick"),
@@ -929,6 +931,7 @@ fn matrix_button_content_box_max_lines_and_controls_never_overflow_or_clip() {
                     placeholder: lit_text("placeholder"),
                     initial: lit_text("Single"),
                     submit: command("go"),
+                    on_change: None,
                 }),
                 Node::TextInput(TextInputNode {
                     common: common("multi-in"),
@@ -937,6 +940,7 @@ fn matrix_button_content_box_max_lines_and_controls_never_overflow_or_clip() {
                     placeholder: lit_text("placeholder"),
                     initial: lit_text("L1\nL2\nL3"),
                     submit: command("go"),
+                    on_change: None,
                 }),
                 Node::Select(SelectNode {
                     common: common("pick"),
@@ -1195,6 +1199,7 @@ fn textinput_height_respects_larger_placeholder_style() {
                     placeholder: lit_text("Placeholder"),
                     initial: lit_text(""),
                     submit: command("go"),
+                    on_change: None,
                 }),
                 Node::TextInput(TextInputNode {
                     common: common("multi-ph"),
@@ -1203,6 +1208,7 @@ fn textinput_height_respects_larger_placeholder_style() {
                     placeholder: lit_text("P1\nP2\nP3"),
                     initial: lit_text(""),
                     submit: command("go"),
+                    on_change: None,
                 }),
             ],
         ),
@@ -2677,6 +2683,7 @@ fn non_variable_fallback_axes_empty_not_clobbered_in_text_and_text_input() {
                 placeholder: lit_text(""),
                 initial: lit_text("a b"),
                 submit: command("go"),
+                on_change: None,
             })],
         ),
         commands: vec![CommandDecl {
