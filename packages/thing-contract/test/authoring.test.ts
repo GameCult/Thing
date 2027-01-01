@@ -832,7 +832,7 @@ function rawHttpUpgradeStatus(port: number, headers: string): Promise<string> {
     const key = crypto.randomBytes(16).toString("base64");
     s.on("connect", () => {
       s.write(
-        `GET / HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n${headers}\r\n`,
+        `GET /ws HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n${headers}\r\n`,
       );
     });
     s.once("data", (d) => {
@@ -951,7 +951,7 @@ function rawUpgradeThenClose(port: number, mode: "fin" | "destroy"): Promise<str
     }, 4000);
     s.on("connect", () => {
       s.write(
-        `GET / HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n\r\n`,
+        `GET /ws HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n\r\n`,
       );
     });
     s.on("data", (d) => {
@@ -1816,14 +1816,14 @@ test("serveWidget H5b: RFC 6455 upgrade headers, runtime FieldType validation, a
     const key = crypto.randomBytes(16).toString("base64");
     const missingVer = await rawHttpUpgradeResponse(
       server.port,
-      `GET / HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\n\r\n`,
+      `GET /ws HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\n\r\n`,
     );
     assert.match(missingVer, /^HTTP\/1\.1 426 Upgrade Required/);
     assert.match(missingVer, /Sec-WebSocket-Version: 13/i);
 
     const wrongVer = await rawHttpUpgradeResponse(
       server.port,
-      `GET / HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 8\r\n\r\n`,
+      `GET /ws HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 8\r\n\r\n`,
     );
     assert.match(wrongVer, /^HTTP\/1\.1 426 Upgrade Required/);
     assert.match(wrongVer, /Sec-WebSocket-Version: 13/i);
@@ -1831,20 +1831,20 @@ test("serveWidget H5b: RFC 6455 upgrade headers, runtime FieldType validation, a
     // Missing Connection: Upgrade -> 400 Bad Request; keep-alive, Upgrade -> 101
     const missingConn = await rawHttpUpgradeResponse(
       server.port,
-      `GET / HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\nUpgrade: websocket\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n\r\n`,
+      `GET /ws HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\nUpgrade: websocket\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n\r\n`,
     );
     assert.match(missingConn, /^HTTP\/1\.1 400 Bad Request/);
 
     const multiConn = await rawHttpUpgradeResponse(
       server.port,
-      `GET / HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\nUpgrade: websocket\r\nConnection: keep-alive, Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n\r\n`,
+      `GET /ws HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\nUpgrade: websocket\r\nConnection: keep-alive, Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n\r\n`,
     );
     assert.match(multiConn, /^HTTP\/1\.1 101 Switching Protocols/);
 
     // Duplicate Origin & userinfo Origin -> 403 Forbidden
     const dupOrigin = await rawHttpUpgradeResponse(
       server.port,
-      `GET / HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\nOrigin: http://localhost:3000\r\nOrigin: http://localhost:3000\r\n\r\n`,
+      `GET /ws HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\nOrigin: http://localhost:3000\r\nOrigin: http://localhost:3000\r\n\r\n`,
     );
     assert.match(dupOrigin, /^HTTP\/1\.1 403 Forbidden/);
 
@@ -1861,13 +1861,13 @@ test("serveWidget H5b: RFC 6455 upgrade headers, runtime FieldType validation, a
     ]) {
       const resp = await rawHttpUpgradeResponse(
         server.port,
-        `GET / HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\nOrigin: ${badOrigin}\r\n\r\n`,
+        `GET /ws HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\nOrigin: ${badOrigin}\r\n\r\n`,
       );
       assert.match(resp, /^HTTP\/1\.1 403 Forbidden/, `expected 403 for Origin: ${badOrigin}`);
     }
 
-    // 3. Backpressure guard: single > 4 MiB frame on idle reader succeeds; queued > 4 MiB
-    //    (writableLength > 0 && writableLength + frame.length > MAX_WRITE_BUFFER_BYTES) destroys client & frees slot.
+    // 3. Backpressure guard: single > 4 MiB frame on idle reader succeeds; queued > 16 MiB
+    //    (writableLength + bytes.length > MAX_WRITE_BUFFER_BYTES) drops client & frees slot.
     const bpServer = await serveWidget({
       providerId: "demo.h5b",
       bind: { host: "127.0.0.1", port: 0 },
@@ -1892,12 +1892,11 @@ test("serveWidget H5b: RFC 6455 upgrade headers, runtime FieldType validation, a
       // While client is connected (maxClients: 1), another client gets 503
       const capped = await rawHttpUpgradeResponse(
         bpServer.port,
-        `GET / HTTP/1.1\r\nHost: 127.0.0.1:${bpServer.port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n\r\n`,
+        `GET /ws HTTP/1.1\r\nHost: 127.0.0.1:${bpServer.port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n\r\n`,
       );
       assert.match(capped, /^HTTP\/1\.1 503 Service Unavailable/);
 
-      // Synchronous 3.5 MiB burst fills the OS kernel loopback window so writableLength > 0,
-      // then the next frame (> 4 MiB combined) trips MAX_WRITE_BUFFER_BYTES -> drops socket & frees slot.
+      // Synchronous 3.5 MiB burst fills the OS kernel loopback window & trips 16 MiB MAX_WRITE_BUFFER_BYTES -> drops socket & frees slot.
       const closed = new Promise<void>((resolve) => {
         ws.addEventListener("close", () => resolve(), { once: true });
         ws.addEventListener("error", () => resolve(), { once: true });
@@ -1917,7 +1916,7 @@ test("serveWidget H5b: RFC 6455 upgrade headers, runtime FieldType validation, a
       // Slot is freed immediately after cleanup
       const recovered = await rawHttpUpgradeResponse(
         bpServer.port,
-        `GET / HTTP/1.1\r\nHost: 127.0.0.1:${bpServer.port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n\r\n`,
+        `GET /ws HTTP/1.1\r\nHost: 127.0.0.1:${bpServer.port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n\r\n`,
       );
       assert.match(recovered, /^HTTP\/1\.1 101 Switching Protocols/);
     } finally {
@@ -2105,7 +2104,7 @@ test("serveWidget H6a: atomic emit cache, startup pre-encode, 1011 provider erro
       }),
     );
     assert.equal(
-      await rawWsConnectExpectCloseCode(errServer.port, "/", [
+      await rawWsConnectExpectCloseCode(errServer.port, "/ws", [
         buildMaskedClientWsFrame(
           0x82,
           encodeWsFrame({ kind: "CommandInvocation", providerId: "demo.h6a", payload: validInvBytes }),
@@ -2114,7 +2113,7 @@ test("serveWidget H6a: atomic emit cache, startup pre-encode, 1011 provider erro
       1011,
     );
     assert.equal(
-      await rawWsConnectExpectCloseCode(errServer.port, "/", [
+      await rawWsConnectExpectCloseCode(errServer.port, "/ws", [
         buildMaskedClientWsFrame(
           0x82,
           encodeWsFrame({ kind: "CommandInvocation", providerId: "demo.h6a", payload: Uint8Array.of(0xc0) }),
@@ -2197,7 +2196,7 @@ test("serveWidget H6a: atomic emit cache, startup pre-encode, 1011 provider erro
     const floodFrames = Array.from({ length: 17 }, (_, i) =>
       buildMaskedClientWsFrame(0x82, mkInvFrame(`inv-flood-${i}`)),
     );
-    const floodCode = await rawWsConnectExpectCloseCode(concServer.port, "/", floodFrames);
+    const floodCode = await rawWsConnectExpectCloseCode(concServer.port, "/ws", floodFrames);
     gateResolve();
     assert.equal(floodCode, 1008);
   } finally {
@@ -2520,4 +2519,205 @@ test("H8d richText spans cross-language parity matches Rust and C#", () => {
   const expectedH8dParityHex =
     "98a87967672e64617368aa6838645f70617269747901aa483864205061726974799200989da26e30920091c3920091cb3ff0000000000000c0c0920090920090c0c0c0c0c0c0dc001a92009092019092009092920091920091cb0000000000000000920091920091cb000000000000000094920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb000000000000000094920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb000000000000000092920390920390929203909203909292039092039092009094c0c0c0c0920090920490920090920090920190cb0000000000000000cb3ff00000000000009203909090920090920390920390010194c0c094920091cb0000000000000000920091cb0000000000000000920091cb0000000000000000920091cb0000000000000000c09200909192019b9da26e31920091c3920091cb3ff0000000000000c0c0920090920090c0c0c0c0c0c0920091a0a4626f6479c303c29090c0c39496920091a448503a20aa626f64792e6d75746564c0c2c2c296920091a3313030c0920194ccffcca500ccffc3c0c396920091a3202f20c0c0c0c3c096920194920093a87967672e64617368ab7967672e686f73742e7631a9686f73743a6d61696e9191920091ab5374617475734c6162656cc0c0ab626f64792e616363656e74920294920093a87967672e64617368ab7967672e686f73742e7631a9686f73743a6d61696e9191920091a6426172486578c0c0c0c0c0c0c0c09090c0";
   assert.equal(actualHex, expectedH8dParityHex);
+});
+
+function rawHttpUpgradeFullResponse(port: number, rawRequest: string): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    const s = net.connect(port, "127.0.0.1");
+    const chunks: Buffer[] = [];
+    s.on("connect", () => {
+      s.write(rawRequest);
+    });
+    s.on("data", (d) => chunks.push(d));
+    s.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+    s.on("error", reject);
+  });
+}
+
+test("serveWidget H9a: default /ws path, clean HTTP rejection flush, MAX_QUEUED_FRAMES=256, ping/pong keepalive, and DNS rebinding Host validation", async () => {
+  const tickRef = ui.state<{ Tick: number }>("demo.h9a.v1", "tick:1", {
+    provider: "demo.h9a",
+    fields: { Tick: "i64" },
+  });
+  const surface = ui.surface({
+    providerId: "demo.h9a",
+    label: "main",
+    version: 1,
+    title: "H9a",
+    root: ui.col([ui.text("ok")]),
+  });
+
+  // 1. Default wsPath is /ws; clean HTTP 404/403 status delivery completes before EOF without RST;
+  //    DNS rebinding (Host: evil.com:PORT + Origin: http://evil.com:PORT) rejected with 403.
+  const server = await serveWidget({
+    providerId: "demo.h9a",
+    bind: { host: "127.0.0.1", port: 0 },
+    maxClients: 2,
+    allowedOrigins: ["https://trusted.example"],
+    surface,
+    states: [{ ref: tickRef, initial: { Tick: 0 } }],
+  });
+
+  try {
+    assert.ok(server.url.endsWith("/ws"), `expected /ws suffix, got ${server.url}`);
+    const key = crypto.randomBytes(16).toString("base64");
+
+    const root404 = await rawHttpUpgradeFullResponse(
+      server.port,
+      `GET / HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n\r\n`,
+    );
+    assert.equal(root404, "HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
+
+    const rebind403 = await rawHttpUpgradeFullResponse(
+      server.port,
+      `GET /ws HTTP/1.1\r\nHost: evil.com:${server.port}\r\nOrigin: http://evil.com:${server.port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n\r\n`,
+    );
+    assert.equal(rebind403, "HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+
+    const rebindNoOrigin403 = await rawHttpUpgradeFullResponse(
+      server.port,
+      `GET /ws HTTP/1.1\r\nHost: evil.com:${server.port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n\r\n`,
+    );
+    assert.equal(rebindNoOrigin403, "HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+
+    assert.match(
+      await rawHttpUpgradeResponse(
+        server.port,
+        `GET /ws HTTP/1.1\r\nHost: localhost:${server.port}\r\nOrigin: http://localhost:${server.port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n\r\n`,
+      ),
+      /^HTTP\/1\.1 101 Switching Protocols/,
+    );
+    assert.match(
+      await rawHttpUpgradeResponse(
+        server.port,
+        `GET /ws HTTP/1.1\r\nHost: [::1]:${server.port}\r\nOrigin: http://[::1]:${server.port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n\r\n`,
+      ),
+      /^HTTP\/1\.1 101 Switching Protocols/,
+    );
+    assert.match(
+      await rawHttpUpgradeResponse(
+        server.port,
+        `GET /ws HTTP/1.1\r\nHost: trusted.example\r\nOrigin: https://trusted.example\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n\r\n`,
+      ),
+      /^HTTP\/1\.1 101 Switching Protocols/,
+    );
+
+    // 2. MAX_QUEUED_FRAMES = 256 trips 1008 Slow consumer and frees maxClients slot.
+    const queueServer = await serveWidget({
+      providerId: "demo.h9a",
+      bind: { host: "127.0.0.1", port: 0 },
+      maxClients: 1,
+      surface,
+      states: [{ ref: tickRef, initial: { Tick: 0 } }],
+    });
+    try {
+      const slowWs = new WebSocket(queueServer.url);
+      const closeCodePromise = new Promise<number>((resolve) => {
+        slowWs.addEventListener("close", (ev) => resolve(ev.code), { once: true });
+      });
+      await new Promise<void>((res, rej) => {
+        slowWs.addEventListener("open", () => res(), { once: true });
+        slowWs.addEventListener("error", rej, { once: true });
+      });
+
+      for (let i = 1; i <= 260; i++) {
+        queueServer.emit(tickRef, { Tick: i });
+      }
+      const closeCode = await closeCodePromise;
+      assert.equal(closeCode, 1008);
+
+      const recovered = await rawHttpUpgradeResponse(
+        queueServer.port,
+        `GET /ws HTTP/1.1\r\nHost: 127.0.0.1:${queueServer.port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n\r\n`,
+      );
+      assert.match(recovered, /^HTTP\/1\.1 101 Switching Protocols/);
+    } finally {
+      await queueServer.close();
+    }
+  } finally {
+    await server.close();
+  }
+
+  // 3. Ping/pong keepalive evicts silent/half-open peer and frees maxClients slot, while live WS stays open.
+  const keepaliveServer = await serveWidget({
+    providerId: "demo.h9a",
+    bind: { host: "127.0.0.1", port: 0 },
+    maxClients: 1,
+    pingIntervalMs: 40,
+    pongTimeoutMs: 120,
+    surface,
+    states: [{ ref: tickRef, initial: { Tick: 0 } }],
+  });
+  try {
+    // Silent raw TCP peer ignores server 0x09 Pings -> evicted & frees maxClients=1 slot
+    const silentResult = await new Promise<{ sawPing: boolean; closed: boolean }>((resolve, reject) => {
+      const s = net.connect(keepaliveServer.port, "127.0.0.1");
+      const key = crypto.randomBytes(16).toString("base64");
+      let upgraded = false;
+      let sawPing = false;
+      let rx = Buffer.alloc(0);
+      const timer = setTimeout(() => {
+        s.destroy();
+        reject(new Error("Timed out waiting for keepalive eviction"));
+      }, 3000);
+      s.on("connect", () => {
+        s.write(
+          `GET /ws HTTP/1.1\r\nHost: 127.0.0.1:${keepaliveServer.port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n\r\n`,
+        );
+      });
+      s.on("data", (d) => {
+        rx = Buffer.concat([rx, d]);
+        if (!upgraded) {
+          const end = rx.indexOf("\r\n\r\n");
+          if (end < 0) return;
+          upgraded = true;
+          rx = rx.subarray(end + 4);
+        }
+        while (rx.length >= 2) {
+          const op = rx[0] & 0x0f;
+          let len = rx[1] & 0x7f;
+          let off = 2;
+          if (len === 126) {
+            if (rx.length < 4) return;
+            len = rx.readUInt16BE(2);
+            off = 4;
+          } else if (len === 127) {
+            if (rx.length < 10) return;
+            len = Number(rx.readBigUInt64BE(2));
+            off = 10;
+          }
+          if (rx.length < off + len) return;
+          rx = rx.subarray(off + len);
+          if (op === 0x09) sawPing = true;
+        }
+      });
+      s.on("close", () => {
+        clearTimeout(timer);
+        resolve({ sawPing, closed: true });
+      });
+      s.on("error", (err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+    });
+    assert.equal(silentResult.sawPing, true);
+    assert.equal(silentResult.closed, true);
+
+    // Live WebSocket auto-pongs and occupies the freed slot past pongTimeoutMs
+    const liveWs = new WebSocket(keepaliveServer.url);
+    const nextLive = createFrameQueue(liveWs);
+    await new Promise<void>((res, rej) => {
+      liveWs.addEventListener("open", () => res(), { once: true });
+      liveWs.addEventListener("error", rej, { once: true });
+    });
+    for (let i = 0; i < 4; i++) await nextLive();
+    await new Promise((r) => setTimeout(r, 250));
+    assert.equal(liveWs.readyState, WebSocket.OPEN);
+    keepaliveServer.emit(tickRef, { Tick: 99 });
+    const liveFrame = await nextLive();
+    assert.equal(liveFrame.kind, "AdmitState");
+    liveWs.close();
+  } finally {
+    await keepaliveServer.close();
+  }
 });
