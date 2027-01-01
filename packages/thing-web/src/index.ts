@@ -249,6 +249,7 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
             }
           }
           ime.reset();
+          lastWantsKeyboard = false;
           host.reset_store();
           if (hasHostFocus) {
             host.push_focus(true);

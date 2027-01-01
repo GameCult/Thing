@@ -1265,3 +1265,99 @@ test("mountThingWeb skips keydown preventDefault when wants_keyboard is false an
     (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = prevRO;
   }
 });
+
+test("mountThingWeb ws.onReset clears lastWantsKeyboard immediately before next frame", () => {
+  const prevRO = globalThis.ResizeObserver;
+  const prevWS = globalThis.WebSocket;
+  FakeWs.instances = [];
+  (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = class {
+    observe(): void {}
+    disconnect(): void {}
+  };
+  (globalThis as unknown as { WebSocket: unknown }).WebSocket = FakeWs;
+
+  try {
+    const win = new FakeWindow();
+    const doc = new FakeDomDocument();
+    doc.defaultView = win;
+    const container = doc.createElement("div");
+
+    let wantsKb = true;
+    const host: ThingWebLike = {
+      font_upem: () => 1000,
+      glyph_outline: () => undefined,
+      register_font: () => 0,
+      set_theme: () => {},
+      apply_ws_frame: () => false,
+      reset_store: () => {},
+      show_surface_key: () => {},
+      clear_surface: () => {},
+      push_key: () => {},
+      push_text: () => {},
+      push_compose: () => {},
+      push_pointer_down: () => {},
+      push_pointer_move: () => {},
+      push_pointer_up: () => {},
+      push_pointer_cancel: () => {},
+      push_cursor_left: () => {},
+      push_wheel: () => {},
+      push_focus: () => {},
+      confirm: () => {},
+      confirming: () => undefined,
+      resume: () => {},
+      frame: () => ({
+        ...emptyFrame(),
+        wants_keyboard: () => wantsKb,
+      }),
+    };
+
+    const mounted = mountThingWeb({
+      container: container as unknown as HTMLElement,
+      host,
+      wsUrl: "ws://127.0.0.1:9999/ws",
+    });
+    const canvas = mounted.canvas as unknown as FakeDomElement;
+    win.flushRaf();
+
+    // Verify wants_keyboard() === true prevents default before reconnect.
+    let preventedBefore = false;
+    canvas.dispatch("keydown", {
+      key: "w",
+      isComposing: false,
+      keyCode: 87,
+      repeat: false,
+      shiftKey: false,
+      ctrlKey: false,
+      altKey: false,
+      metaKey: false,
+      preventDefault: () => {
+        preventedBefore = true;
+      },
+    });
+    assert.equal(preventedBefore, true);
+
+    // WS reconnect triggers onReset: lastWantsKeyboard resets immediately even before flushRaf!
+    wantsKb = false;
+    FakeWs.instances[0].triggerOpen();
+    let preventedAfterReset = false;
+    canvas.dispatch("keydown", {
+      key: "w",
+      isComposing: false,
+      keyCode: 87,
+      repeat: false,
+      shiftKey: false,
+      ctrlKey: false,
+      altKey: false,
+      metaKey: false,
+      preventDefault: () => {
+        preventedAfterReset = true;
+      },
+    });
+    assert.equal(preventedAfterReset, false, "ws.onReset must clear lastWantsKeyboard before next frame");
+
+    mounted.dispose();
+  } finally {
+    (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = prevRO;
+    (globalThis as unknown as { WebSocket: unknown }).WebSocket = prevWS;
+  }
+});

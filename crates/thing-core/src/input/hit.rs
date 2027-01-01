@@ -186,10 +186,12 @@ pub(super) fn node_claims_surface(
         || node_on_wheel(node).is_some()
         || match node {
             Node::Box(b) => {
-                b.paint.background.as_ref().is_some_and(fill_is_visible)
-                    || class_base.is_some_and(|cb| {
-                        cb.background.as_ref().is_some_and(static_fill_is_visible) || cb.border.is_some()
-                    })
+                let bg_visible = match b.paint.background.as_ref() {
+                    Some(fill) => fill_is_visible(fill),
+                    None => class_base.is_some_and(|cb| cb.background.as_ref().is_some_and(static_fill_is_visible)),
+                };
+                bg_visible
+                    || class_base.is_some_and(|cb| cb.border.is_some())
                     || b.paint.border.as_ref().and_then(|border| crate::render::border_stroke(tree, &laid_node.id, border, k)).is_some()
             }
             Node::Image(_) | Node::Plot(_) | Node::Embed(_) | Node::Use(_) => true,
