@@ -1624,7 +1624,7 @@ impl ThingHost {
         }));
         for b in &frame.batches {
             let clip_id = b.clip_id.map_or(-1, |id| id as i32);
-            let start = b.start as usize;
+            let start = (b.start as usize).min(self.gpu_instances.len());
             let end = start.saturating_add(b.count as usize).min(self.gpu_instances.len());
             for inst in &mut self.gpu_instances[start..end] {
                 inst.clip_id = clip_id;

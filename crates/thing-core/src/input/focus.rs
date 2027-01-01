@@ -2,7 +2,7 @@
 //! Every focus change passes through `Focus::set`. Focus is keyed by laid `NodeId`, never stored on
 //! a node, and cleared on surface switch.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use thing_contract::Node;
 
@@ -145,10 +145,16 @@ impl Focus {
     /// Reconcile focus after layout and before render: rebuild the scoped traversal order, handle
     /// trap entry/exit, fall back if the focused id vanished, and reveal the focused rect.
     /// Returns the previously focused node if focus moved or dropped so active composition ends.
-    pub(crate) fn reconcile(&mut self, tree: &BoundTree, laid: &LaidTree, scroll: &mut ScrollOffsets) -> Option<String> {
+    pub(crate) fn reconcile(
+        &mut self,
+        tree: &BoundTree,
+        laid: &LaidTree,
+        scroll: &mut ScrollOffsets,
+        hidden_by_host: &HashSet<String>,
+    ) -> Option<String> {
         let before = self.node.clone();
         let index = tree.index();
-        let floor = hit::modal_floor(laid, &index);
+        let floor = hit::modal_floor(laid, &index, hidden_by_host);
         let trap = floor.checked_sub(1).map(|m| laid.nodes[m].id.clone());
         self.order = compute_order(tree, laid, &index, floor);
 

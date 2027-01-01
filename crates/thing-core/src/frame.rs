@@ -302,14 +302,14 @@ impl Core {
             return Err("scroll coordinates must be finite");
         }
         let active_key = self
-            .shown
+            .wanted
             .as_ref()
-            .or(self.wanted.as_ref())
+            .or(self.shown.as_ref())
             .map(|addr| addr.key.as_str());
         if active_key != Some(surface_key) {
             return Err("surface_key does not match active surface");
         }
-        if !self.last_drawn {
+        if self.shown.as_ref().map(|addr| addr.key.as_str()) != Some(surface_key) || !self.last_drawn {
             return Ok(false);
         }
         let Some((_, laid, _)) = &self.last else {
@@ -658,14 +658,20 @@ impl Core {
             measure: self.measure.as_mut(),
             clipboard: &mut clipboard,
         };
-        let block_modal_or_session = self.input.session().is_some()
-            || hit::modal_floor(laid, &tree.index()) > 0;
+        let floor = hit::modal_floor(laid, &tree.index(), &rendered.hidden_by_host);
+        let session_visible = self.input.session().is_some_and(|s| {
+            !rendered.hidden_by_host.contains(&s.owner)
+                && !rendered.hidden_by_host.contains(&s.overlay_id())
+        });
+        let session_hidden = self.input.session().is_some() && !session_visible;
+        let block_modal_or_session = session_visible || floor > 0;
         for event in events {
             let focus_hidden = !block_modal_or_session
-                && self
-                    .input
-                    .focus_view()
-                    .is_some_and(|fv| rendered.hidden_by_host.contains(fv.node));
+                && (session_hidden
+                    || self
+                        .input
+                        .focus_view()
+                        .is_some_and(|fv| rendered.hidden_by_host.contains(fv.node)));
             if focus_hidden
                 && matches!(
                     event,
@@ -756,6 +762,10 @@ impl Core {
         {
             self.input.clear_session();
         }
+        let surface_key = address.key.as_str();
+        let active_host_transforms = (self.host_transforms_surface.as_deref() == Some(surface_key)
+            && !self.host_transforms.is_empty())
+        .then_some(&self.host_transforms);
         let session_changed = self.input.session() != self.last_session.as_ref();
         let need_layout = self.layout_dirty
             || !self.last_drawn
@@ -792,7 +802,19 @@ impl Core {
                 self.layout_count += 1;
                 match layout(candidate, &frame, self.measure.as_mut()) {
                     Ok(laid) => {
-                        self.input.reconcile(candidate, &laid, &mut self.scroll, &mut self.drafts, &mut self.commands);
+                        let hidden_set = crate::render::compute_hidden_by_host_set(
+                            &laid,
+                            candidate,
+                            active_host_transforms,
+                        );
+                        self.input.reconcile(
+                            candidate,
+                            &laid,
+                            &mut self.scroll,
+                            &mut self.drafts,
+                            &mut self.commands,
+                            &hidden_set,
+                        );
                         if spliced.is_some() && self.input.session().is_none() {
                             spliced = None;
                             continue;
@@ -834,7 +856,19 @@ impl Core {
             }
             if self.reconcile_dirty || self.input.needs_reconcile() {
                 let candidate = drawn_tree.as_ref().unwrap_or(bound);
-                self.input.reconcile(candidate, &laid, &mut self.scroll, &mut self.drafts, &mut self.commands);
+                let hidden_set = crate::render::compute_hidden_by_host_set(
+                    &laid,
+                    candidate,
+                    active_host_transforms,
+                );
+                self.input.reconcile(
+                    candidate,
+                    &laid,
+                    &mut self.scroll,
+                    &mut self.drafts,
+                    &mut self.commands,
+                    &hidden_set,
+                );
             }
             (drawn_tree, laid)
         };
@@ -842,7 +876,6 @@ impl Core {
         let active = drawn_tree.as_ref().unwrap_or(bound);
         let states = self.commands.view(address.key.as_str());
         let mut tooltip = self.input.active_tooltip(active, now);
-        let surface_key = address.key.as_str();
         if let Some(TooltipView::Node { anchor, node }) = tooltip {
             let cache_hit = self.tooltip_cache.as_ref().is_some_and(|c| {
                 c.surface_key == surface_key
@@ -883,9 +916,6 @@ impl Core {
         } else {
             None
         };
-        let active_host_transforms = (self.host_transforms_surface.as_deref() == Some(surface_key)
-            && !self.host_transforms.is_empty())
-        .then_some(&self.host_transforms);
         macro_rules! build_session {
             () => {
                 Session::new(&self.drafts, &states)
@@ -954,7 +984,7 @@ mod tests {
     use thing_testkit::build::*;
 
     use super::*;
-    use crate::input::{InputEvent, PointerButton, SessionOverlay};
+    use crate::input::{InputEvent, Key, PointerButton, SessionOverlay};
     use crate::layout::{Constraint, Leaf, TextLayout, TextRequest};
     use crate::port::{Entry, Prefix, Record, StateValue, SubscriptionId};
 
@@ -1562,5 +1592,368 @@ mod tests {
         core.show(PROVIDER.into(), doc_b.record_key());
         let _ = core.frame(frame_in(200), Ports { state: &mut port, ids: &mut ids });
         assert!(core.host_transforms.is_empty(), "switching surface must clear host_transforms");
+    }
+
+    #[test]
+    fn host_hiding_modal_overlay_and_anchor_passes_through_and_suppresses_keyboard() {
+        let mut s_btn = style();
+        s_btn.size = size2(px(80.0), px(30.0));
+        s_btn.padding = edges(px(0.0));
+        s_btn.margin = edges(px(0.0));
+        let bg_btn = Node::Box(BoxNode {
+            common: common("bg-wrap"),
+            style: s_btn,
+            paint: plain_paint(),
+            role: Role::Group,
+            children: vec![button("bg-btn", "bg")],
+            on_pointer: None,
+            on_wheel: None,
+            tooltip_node: None,
+        });
+        let ti = Node::TextInput(TextInputNode {
+            common: common("modal-input"),
+            input_kind: InputKind::Text,
+            placeholder: lit_text(""),
+            initial: lit_text("abc"),
+            multiline: false,
+            submit: command("submit"),
+            on_change: None,
+        });
+        let modal_vp = Node::Overlay(OverlayNode {
+            common: common("modal-vp"),
+            anchor: Anchor::Viewport,
+            modal: true,
+            dismiss: command("dismiss"),
+            children: vec![ti],
+        });
+        let mut s_root = style();
+        s_root.size = size2(px(200.0), px(200.0));
+        s_root.padding = edges(px(0.0));
+        s_root.margin = edges(px(0.0));
+        s_root.justify_content = ContentAlign::Start;
+        let doc_a = doc(
+            "modal-vp-surf",
+            1,
+            Node::Box(BoxNode {
+                common: common("root"),
+                style: s_root.clone(),
+                paint: plain_paint(),
+                role: Role::Group,
+                children: vec![bg_btn, modal_vp],
+                on_pointer: None,
+                on_wheel: None,
+                tooltip_node: None,
+            }),
+            vec![decl("bg"), decl("dismiss"), decl("submit")],
+        );
+
+        let mut port = Port::default();
+        port.put_surface(&doc_a);
+        let mut ids = Counter::default();
+        let mut core = Core::new(Config::new("test"), Box::new(StubMeasure));
+        core.show(PROVIDER.into(), doc_a.record_key());
+
+        let frame_in = |ms: i64, events: Vec<InputEvent>| FrameInput {
+            now: Timestamp(ms),
+            viewport: (200.0, 200.0),
+            scale: 1.0,
+            events,
+        };
+        let _ = core.frame(frame_in(10, vec![]), Ports { state: &mut port, ids: &mut ids });
+        let hints_vis = core.host_hints(Some((180.0, 180.0)));
+        assert!(hints_vis.over_surface, "visible modal scrim covers empty space");
+        assert!(hints_vis.wants_keyboard);
+        assert_eq!(core.input.focus_view().map(|fv| fv.node.as_str()), Some("modal-input"));
+
+        // Hide viewport-anchored modal via host_transforms:
+        core.set_node_transforms(
+            &doc_a.record_key(),
+            &[("modal-vp", NodeTransformOverride { visible: Some(false), ..Default::default() })],
+        )
+        .unwrap();
+        let out_hidden = core.frame(frame_in(20, vec![]), Ports { state: &mut port, ids: &mut ids });
+        assert!(out_hidden.ime.is_none());
+        let hints_hid = core.host_hints(Some((180.0, 180.0)));
+        assert!(!hints_hid.over_surface, "hidden modal must NOT create an invisible scrim click trap");
+        assert!(!hints_hid.wants_pointer);
+        assert!(!hints_hid.wants_keyboard, "hidden modal must NOT force wants_keyboard");
+
+        let bg_rect = core
+            .last
+            .as_ref()
+            .unwrap()
+            .2
+            .placed
+            .iter()
+            .find(|p| p.id == "bg-btn")
+            .expect("bg-btn placed")
+            .rect;
+        let bg_pt = (bg_rect.x + bg_rect.w * 0.5, bg_rect.y + bg_rect.h * 0.5);
+
+        // Key + Text while modal is hidden must NOT mutate modal-input, and clicking bg-btn passes through!
+        let out_act = core.frame(
+            frame_in(
+                30,
+                vec![
+                    InputEvent::Key { key: Key::Backspace, modifiers: Default::default(), repeat: false },
+                    InputEvent::Text("Z".into()),
+                    InputEvent::PointerDown { at: bg_pt, button: PointerButton::Primary, modifiers: Default::default() },
+                    InputEvent::PointerUp { at: bg_pt, button: PointerButton::Primary, modifiers: Default::default() },
+                ],
+            ),
+            Ports { state: &mut port, ids: &mut ids },
+        );
+        assert_eq!(out_act.outbound.len(), 1);
+        assert_eq!(out_act.outbound[0].command, "bg");
+        assert_eq!(core.drafts.get(&doc_a.record_key(), "modal-input"), None);
+
+        // Case B: Node-anchored modal whose Anchor::Node ancestor is hidden via host_transforms:
+        let anchor_child = Node::Box(BoxNode {
+            common: common("anchor-box"),
+            style: s_root.clone(),
+            paint: plain_paint(),
+            role: Role::Group,
+            children: vec![],
+            on_pointer: None,
+            on_wheel: None,
+            tooltip_node: None,
+        });
+        let anchor_wrap = Node::Box(BoxNode {
+            common: common("anchor-wrap"),
+            style: s_root.clone(),
+            paint: plain_paint(),
+            role: Role::Group,
+            children: vec![anchor_child],
+            on_pointer: None,
+            on_wheel: None,
+            tooltip_node: None,
+        });
+        let modal_anchored = Node::Overlay(OverlayNode {
+            common: common("modal-anchored"),
+            anchor: Anchor::Node(AnchorNode { node: "anchor-box".into() }),
+            modal: true,
+            dismiss: command("dismiss"),
+            children: vec![button("m-btn", "bg")],
+        });
+        let doc_b = doc(
+            "modal-anchor-surf",
+            1,
+            Node::Box(BoxNode {
+                common: common("root-b"),
+                style: s_root,
+                paint: plain_paint(),
+                role: Role::Group,
+                children: vec![anchor_wrap, modal_anchored],
+                on_pointer: None,
+                on_wheel: None,
+                tooltip_node: None,
+            }),
+            vec![decl("bg"), decl("dismiss")],
+        );
+        port.put_surface(&doc_b);
+        core.show(PROVIDER.into(), doc_b.record_key());
+        core.set_node_transforms(
+            &doc_b.record_key(),
+            &[("anchor-wrap", NodeTransformOverride { visible: Some(false), ..Default::default() })],
+        )
+        .unwrap();
+        let _ = core.frame(frame_in(40, vec![]), Ports { state: &mut port, ids: &mut ids });
+        let hints_b = core.host_hints(Some((180.0, 180.0)));
+        assert!(!hints_b.over_surface, "modal whose anchor ancestor is host-hidden must not trap scrim");
+        assert!(!hints_b.wants_keyboard);
+    }
+
+    #[test]
+    fn host_hiding_open_select_session_suppresses_keyboard_and_blocks_commit() {
+        let doc_a = doc(
+            "select-hide-surf",
+            1,
+            boxed("root", vec![select_node("pick", lit_bool(true))]),
+            vec![decl("choose")],
+        );
+        let mut port = Port::default();
+        port.put_surface(&doc_a);
+        let mut ids = Counter::default();
+        let mut core = Core::new(Config::new("test"), Box::new(StubMeasure));
+        core.show(PROVIDER.into(), doc_a.record_key());
+
+        let frame_in = |ms: i64, events: Vec<InputEvent>| FrameInput {
+            now: Timestamp(ms),
+            viewport: (200.0, 200.0),
+            scale: 1.0,
+            events,
+        };
+        let _ = core.frame(frame_in(10, vec![]), Ports { state: &mut port, ids: &mut ids });
+        core.input.open_session(SessionOverlay::select(
+            nid("pick"),
+            vec![("a".into(), "Alpha".into()), ("b".into(), "Beta".into())],
+        ));
+        let _ = core.frame(frame_in(20, vec![]), Ports { state: &mut port, ids: &mut ids });
+        assert!(core.host_hints(Some((190.0, 190.0))).wants_keyboard);
+
+        core.set_node_transforms(
+            &doc_a.record_key(),
+            &[("pick", NodeTransformOverride { visible: Some(false), ..Default::default() })],
+        )
+        .unwrap();
+        let _ = core.frame(frame_in(30, vec![]), Ports { state: &mut port, ids: &mut ids });
+        let hints = core.host_hints(Some((190.0, 190.0)));
+        assert!(!hints.wants_keyboard, "hidden open Select session must suppress wants_keyboard");
+        assert!(!hints.wants_pointer, "hidden open Select session must not claim pointer over empty space");
+
+        let out = core.frame(
+            frame_in(
+                40,
+                vec![
+                    InputEvent::Key { key: Key::Down, modifiers: Default::default(), repeat: false },
+                    InputEvent::Key { key: Key::Enter, modifiers: Default::default(), repeat: false },
+                ],
+            ),
+            Ports { state: &mut port, ids: &mut ids },
+        );
+        assert!(out.outbound.is_empty(), "keys must not commit hidden Select session");
+        assert!(core.input.session().is_some(), "hidden Select session must remain intact until unhidden");
+    }
+
+    #[test]
+    fn drag_ghost_omits_host_hidden_child() {
+        let mut s_child = style();
+        s_child.size = size2(px(30.0), px(20.0));
+        s_child.padding = edges(px(0.0));
+        s_child.margin = edges(px(0.0));
+        let vis_child = Node::Box(BoxNode {
+            common: common("vis-child"),
+            style: s_child.clone(),
+            paint: Paint {
+                background: Some(solid(ColorVal::Rgba(rgba_u8(200, 10, 10, 255)))),
+                ..plain_paint()
+            },
+            role: Role::Group,
+            children: vec![],
+            on_pointer: None,
+            on_wheel: None,
+            tooltip_node: None,
+        });
+        let hid_child = Node::Box(BoxNode {
+            common: common("hid-child"),
+            style: s_child,
+            paint: Paint {
+                background: Some(solid(ColorVal::Rgba(rgba_u8(10, 20, 210, 255)))),
+                ..plain_paint()
+            },
+            role: Role::Group,
+            children: vec![],
+            on_pointer: None,
+            on_wheel: None,
+            tooltip_node: None,
+        });
+
+        let mut card_common = common("card");
+        card_common.drag = Some(DragConfig {
+            payload: lit_text("item-1"),
+            hide_off_surface: false,
+            threshold_px: non_neg(4.0),
+            on_drop: command("drop"),
+            ghost_opacity: None,
+            on_drag_start: None,
+            on_cancel: None,
+        });
+        let mut s_card = style();
+        s_card.size = size2(px(80.0), px(60.0));
+        s_card.padding = edges(px(0.0));
+        s_card.margin = edges(px(0.0));
+        s_card.justify_content = ContentAlign::Start;
+        let card = Node::Box(BoxNode {
+            common: card_common,
+            style: s_card,
+            paint: plain_paint(),
+            role: Role::Group,
+            children: vec![vis_child, hid_child],
+            on_pointer: None,
+            on_wheel: None,
+            tooltip_node: None,
+        });
+        let mut s_root = style();
+        s_root.size = size2(px(200.0), px(200.0));
+        s_root.padding = edges(px(0.0));
+        s_root.margin = edges(px(0.0));
+        s_root.justify_content = ContentAlign::Start;
+        let doc_a = doc(
+            "drag-ghost-hide",
+            1,
+            Node::Box(BoxNode {
+                common: common("root"),
+                style: s_root,
+                paint: plain_paint(),
+                role: Role::Group,
+                children: vec![card],
+                on_pointer: None,
+                on_wheel: None,
+                tooltip_node: None,
+            }),
+            vec![CommandDecl {
+                id: "drop".into(),
+                payload_schema: DragEventPayload::SCHEMA_NAME.into(),
+                captures: vec![],
+                confirm: None,
+            }],
+        );
+
+        let mut port = Port::default();
+        port.put_surface(&doc_a);
+        let mut ids = Counter::default();
+        let mut core = Core::new(Config::new("test"), Box::new(StubMeasure));
+        core.show(PROVIDER.into(), doc_a.record_key());
+        core.set_node_transforms(
+            &doc_a.record_key(),
+            &[("hid-child", NodeTransformOverride { visible: Some(false), ..Default::default() })],
+        )
+        .unwrap();
+
+        let frame_in = |ms: i64, events: Vec<InputEvent>| FrameInput {
+            now: Timestamp(ms),
+            viewport: (200.0, 200.0),
+            scale: 1.0,
+            events,
+        };
+        let _ = core.frame(frame_in(10, vec![]), Ports { state: &mut port, ids: &mut ids });
+        let vis_rect = core
+            .last
+            .as_ref()
+            .unwrap()
+            .2
+            .placed
+            .iter()
+            .find(|p| p.id == "vis-child")
+            .expect("vis-child placed")
+            .rect;
+        let down_pt = (vis_rect.x + 5.0, vis_rect.y + 5.0);
+
+        // Start dragging `card` past threshold:
+        let out = core.frame(
+            frame_in(
+                20,
+                vec![
+                    InputEvent::PointerDown { at: down_pt, button: PointerButton::Primary, modifiers: Default::default() },
+                    InputEvent::PointerMove { at: (down_pt.0 + 30.0, down_pt.1 + 30.0), buttons: 1, modifiers: Default::default() },
+                ],
+            ),
+            Ports { state: &mut port, ids: &mut ids },
+        );
+        assert!(core.active_drag().is_some());
+        let red_count = out
+            .ir
+            .ops
+            .iter()
+            .filter(|op| matches!(op, crate::render::RenderOp::FillRect { fill: crate::render::FillPaint::Solid(c), .. } if c.r.get() == 200))
+            .count();
+        let blue_count = out
+            .ir
+            .ops
+            .iter()
+            .filter(|op| matches!(op, crate::render::RenderOp::FillRect { fill: crate::render::FillPaint::Solid(c), .. } if c.b.get() == 210))
+            .count();
+        assert_eq!(red_count, 2, "visible child should render once in tree + once in drag ghost");
+        assert_eq!(blue_count, 0, "host-hidden child must be omitted from both tree and drag ghost");
     }
 }

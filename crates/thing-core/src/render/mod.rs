@@ -1724,6 +1724,10 @@ impl<'a, 'p> Painter<'a, 'p> {
             self.close_ghost(top);
         }
         self.pushed[i] = (false, false, false);
+        if self.hidden_idx.get(i).copied().unwrap_or(false) {
+            self.stack.push(i);
+            return;
+        }
         let node = self.nodes.get(&laid.id).copied();
         let shift = (
             safe_shift_add(self.node_shift[i].0, delta.0).0,
@@ -2084,6 +2088,30 @@ fn compute_hidden_by_host(
         }
     }
     hidden
+}
+
+pub(crate) fn compute_hidden_by_host_set(
+    laid: &LaidTree,
+    tree: &BoundTree,
+    host_transforms: Option<&HashMap<String, NodeTransformOverride>>,
+) -> HashSet<String> {
+    let Some(ht) = host_transforms else {
+        return HashSet::new();
+    };
+    if ht.is_empty() {
+        return HashSet::new();
+    }
+    let nodes = tree.index();
+    let mut ids = HashMap::with_capacity(laid.nodes.len());
+    for (i, node) in laid.nodes.iter().enumerate() {
+        ids.entry(&node.id).or_insert(i);
+    }
+    let hidden = compute_hidden_by_host(laid, &nodes, &ids, Some(ht));
+    laid.nodes
+        .iter()
+        .enumerate()
+        .filter_map(|(i, n)| hidden[i].then(|| n.id.clone()))
+        .collect()
 }
 
 fn control_ring_radius(node: &Node, rect: Rect) -> CornerRadii {
