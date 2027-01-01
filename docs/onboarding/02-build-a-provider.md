@@ -170,7 +170,7 @@ fn main() -> anyhow::Result<()> {
 }
 ```
 
-`serve_widget` and `serve_widget_with_state` refuse non-loopback addresses unless you call `.with_guard(|peer| ...)` on `ServeConfig`. Calling `server.push_state("main", &value)` (or `state.push_state(...)` inside the command handler) emits `0x03 AdmitState` only when the serialized bytes differ from the previous send.
+`serve_widget` and `serve_widget_with_state` refuse non-loopback addresses unless you call `.with_guard(|peer| ...)` on `ServeConfig`. Built-in protections cap concurrent connections at `MAX_CLIENTS` (`64`) and enforce CSWSH `Origin` checks on upgrade: absent `Origin` headers (native clients) and loopback origins (`localhost`, `127.x.x.x`, `[::1]`) are allowed, `.allowed_origins(vec![...])` permits additional exact `http://` / `https://` origins, and all other or duplicate `Origin` headers are rejected with `403 Forbidden`. Calling `server.push_state("main", &value)` (or `state.push_state(...)` inside the command handler) emits `0x03 AdmitState` only when the serialized bytes differ from the previous send.
 
 ## C# (`netstandard2.1`, `GameCult.Thing.Contract`)
 
@@ -266,7 +266,7 @@ public static class Program
 }
 ```
 
-`ThingProvider.ServeAsync(string httpPrefix, CancellationToken)` accepts only explicit loopback `HttpListener` prefixes (such as `http://127.0.0.1:18890/ws/`). If you host WebSockets inside ASP.NET Core or another custom server, pass the accepted `WebSocket` directly to `provider.ServeAsync(ws, ct)`.
+`ThingProvider.ServeAsync(string httpPrefix, CancellationToken, IReadOnlyCollection<string>? allowedOrigins = null, int? maxClients = null)` accepts only explicit loopback `HttpListener` prefixes (such as `http://127.0.0.1:18890/ws/`). Configure `provider.MaxClients` (default `64`; excess upgrades receive `503 Service Unavailable`) and `provider.AllowedOrigins` (absent or loopback `http`/`https` origins are allowed, plus exact `AllowedOrigins` matches; others or duplicates receive `403 Forbidden`) either as properties or via the optional `ServeAsync` parameters. If you host WebSockets inside ASP.NET Core or another custom server, pass the accepted `WebSocket` directly to `provider.ServeAsync(ws, ct)`.
 
 ## TypeScript (`@gamecult/thing-contract`)
 
@@ -337,32 +337,37 @@ const manifest = ui.manifest({
   cards: [{ surface, span: [2, 1] }],
 });
 
-const server = await serveWidget({
-  providerId: "demo.provider",
-  bind: { host: "127.0.0.1", port: 18890 },
-  path: "/ws",
-  maxClients: 64,
-  surface,
-  manifest,
-  states: [
-    { ref: metrics, initial: { CpuPct: 24.5, StatusLabel: "healthy" } },
-  ],
-  onCommand: (inv) =>
-    inv.command === "restart"
-      ? CommandResult.completed(inv, 1, surface.version, false, null)
-      : CommandResult.denied(inv, 1, "unknown command", null),
-  poll: {
-    intervalMs: 2000,
-    tick: (emit) => {
-      emit(metrics, { CpuPct: 68.0, StatusLabel: "busy" });
+async function main() {
+  const server = await serveWidget({
+    providerId: "demo.provider",
+    bind: { host: "127.0.0.1", port: 18890 },
+    path: "/ws",
+    maxClients: 64,
+    allowedOrigins: ["http://localhost:5173"],
+    surface,
+    manifest,
+    states: [
+      { ref: metrics, initial: { CpuPct: 24.5, StatusLabel: "healthy" } },
+    ],
+    onCommand: (inv) =>
+      inv.command === "restart"
+        ? CommandResult.completed(inv, 1, surface.version, false, null)
+        : CommandResult.denied(inv, 1, "unknown command", null),
+    poll: {
+      intervalMs: 2000,
+      tick: (emit) => {
+        emit(metrics, { CpuPct: 68.0, StatusLabel: "busy" });
+      },
     },
-  },
-});
+  });
 
-console.log(`Serving Thing 3 provider on ${server.url}`);
+  console.log(`Serving Thing 3 provider on ${server.url}`);
+}
+
+main().catch(console.error);
 ```
 
-By default, `serveWidget` refuses non-loopback hosts unless `allowNonLoopback: true` is set explicitly, caps concurrent WebSockets at `maxClients` (default `64`), and allows only loopback `Origin` headers unless `allowedOrigins` is specified.
+By default, `serveWidget` refuses non-loopback hosts unless `allowNonLoopback: true` is set explicitly, caps concurrent WebSockets at `maxClients` (default `64`, returning `503 Service Unavailable` when full), enforces RFC 6455 upgrade headers (`Sec-WebSocket-Version: 13` and `Connection: Upgrade`), and allows only absent or loopback `Origin` headers unless `allowedOrigins` is specified (returning `403 Forbidden` otherwise).
 
 ## Game UI patterns: live input, floating markers, and 0 ms drag-to-3D
 
@@ -390,9 +395,9 @@ struct HudState {
 fn hud_surface(hud: &StateRef<HudState>) -> thing_contract::SurfaceDocument {
     Ui::surface("demo.hud", "hud", 1, "Game HUD")
         .command("live_filter", EMPTY_PAYLOAD_SCHEMA, Vec::<String>::new())
-        .command("submit_filter", EMPTY_PAYLOAD_SCHEMA, Vec::<String>::new())
+        .command("submit_filter", EMPTY_PAYLOAD_SCHEMA, vec!["inv-search".into()])
         .command("preview_fov", EMPTY_PAYLOAD_SCHEMA, Vec::<String>::new())
-        .command("commit_fov", EMPTY_PAYLOAD_SCHEMA, Vec::<String>::new())
+        .command("commit_fov", EMPTY_PAYLOAD_SCHEMA, vec!["fov-slider".into()])
         .command("drag_start", DRAG_EVENT_SCHEMA, Vec::<String>::new())
         .command("drop_item", DRAG_EVENT_SCHEMA, Vec::<String>::new())
         .root(
@@ -403,11 +408,13 @@ fn hud_surface(hud: &StateRef<HudState>) -> thing_contract::SurfaceDocument {
                         .gap(px(6.0))
                         .child(
                             text_input("", "submit_filter")
+                                .id("inv-search")
                                 .placeholder("Search inventory...")
                                 .on_change("live_filter"),
                         )
                         .child(
                             slider(60.0, 110.0, 1.0, hud.field(HudState::FOV), "commit_fov")
+                                .id("fov-slider")
                                 .on_scrub("preview_fov"),
                         )
                         .child(

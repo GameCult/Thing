@@ -23,7 +23,7 @@ This produces `target/release/thing_ffi.dll` on Windows, `target/release/libthin
 ### 1. Lifecycle, starter config, and font setup
 
 1. **Verify ABI version:** Check `thing_ffi_abi_version() == THING_FFI_ABI_VERSION` (`5u`).
-2. **Create a host:** Fill `ThingHostConfig` (setting `client_ptr`/`client_len`, `timeout_ms` where `0` uses `15000` ms, and `ThingAtlasConfig`) and call `thing_host_create(&cfg, &host)`. When finished, free it with `thing_host_destroy(host)`.
+2. **Create a host:** Fill `ThingHostConfig` (setting `client_ptr`/`client_len`, `timeout_ms` where `0` uses `15000` ms, and `ThingAtlasConfig`) and call `thing_host_create(&cfg, &host)`. When finished, free it with `thing_host_destroy(host)`. Note that `ThingHostConfig` currently configures `invocation_timeout_ms` only (`stream_timeout_ms = 500` ms and `text_change_debounce_ms = 0` ms use `thing_core::Config` defaults).
 3. **Register fonts:** Call `thing_host_register_face(host, bytes_ptr, bytes_len, face_index, &face_id, &font_id)` for each TTF/OTF face. Optionally configure fallback chains with `thing_host_set_font_fallback` (multi-face GPU glyph encoding works end-to-end across both text measurement and GPU atlas compilation) and custom tokens with `thing_host_set_theme`.
 4. **Register schemas and admit records:** Call `thing_host_register_schema` (`ThingStateMember[]`) before `thing_host_admit_state`. Pass `SurfaceDocument`, `CompositionDocument`, `AssetCatalog`, and `CommandResult` payloads through `thing_host_admit_contract`. Call `thing_host_show_surface(host, provider_ptr, provider_len, surface_key_ptr, surface_key_len)` with the full `"thing:surface:<provider>.<label>"` key.
 
@@ -33,7 +33,7 @@ Full input, button, modifier, key, and cursor enum values (`THING_INPUT_*`, `THI
 
 - **Button mask (`ThingInput.buttons`):** On `THING_INPUT_POINTER_MOVE`, populate `buttons` with `THING_BUTTON_MASK_PRIMARY` (`1`), `THING_BUTTON_MASK_SECONDARY` (`2`), and `THING_BUTTON_MASK_MIDDLE` (`4`) so `:drag_over` (`HitMode::DropTarget`) activates while dragging.
 - **Pointer exit (`THING_INPUT_CURSOR_LEFT` = `9`):** Send `THING_INPUT_CURSOR_LEFT` whenever the cursor leaves the host viewport so `:hover`, `:drag_over`, and tooltip timers clear immediately.
-- **Cursor and routing probes:** `ThingFrameView.cursor_shape` and `ThingHostHints.cursor_shape` return values in `0..=11` (`THING_CURSOR_DEFAULT` through `THING_CURSOR_NWSE_RESIZE`). Both `ThingFrameView` (176 bytes) and `ThingHostHints` (32 bytes) include `dragging` and `drag_over_surface` alongside `wants_pointer`, `wants_wheel`, `wants_pointer_handler`, `over_surface`, and `wants_keyboard`. Call `thing_host_host_hints_at(host, x, y, &hints)` before routing an OS event when you need to inspect those flags at `(x, y)`.
+- **Cursor and routing probes:** `ThingFrameView.cursor_shape` and `ThingHostHints.cursor_shape` return values in `0..=11` (`THING_CURSOR_DEFAULT` through `THING_CURSOR_NWSE_RESIZE`). Both `ThingFrameView` (176 bytes) and `ThingHostHints` (32 bytes) include `dragging` and `drag_over_surface` alongside `wants_pointer`, `wants_wheel`, `wants_pointer_handler`, `over_surface`, and `wants_keyboard`. Call `thing_host_host_hints_at(host, x, y, &hints)` before routing an OS event when you need to inspect those flags at `(x, y)`. Note that `wants_keyboard` is `true` when an active select session, modal overlay, non-empty `document.shortcuts`, focused `TextInput`, or visible focus ring is active, and `wants_wheel` is `true` when an ancestor above `modal_floor` declares an `on_wheel` handler (plain `Overflow::Scroll` containers still scroll on wheel inside `Core::frame`, while `wants_wheel` specifically tracks `on_wheel` handlers).
 - **Active drag inspection (`thing_host_active_drag`):** Call `thing_host_active_drag(host, &active_drag)` to populate a `ThingActiveDrag` (40 bytes: `active`, `over_surface`, `payload_ptr`/`payload_len`, `source_node_ptr`/`source_node_len`, `x`, `y`). When `active != 0` and `over_surface == 0` (with `hide_off_surface` hiding the 2D ghost), a 3D engine host can render a world-space drag preview using `payload_ptr` and `(x, y)`.
 
 ### 3. Stepping frames, `next_wake_ms`, atlas uploads, and pointer lifetimes
@@ -152,11 +152,10 @@ async function start(container: HTMLElement, fontUrl: string, wsUrl: string) {
       }
     },
     onConfirmChange: (confirming) => {
-      if (confirming && window.confirm(confirming.text)) {
-        mounted.confirm(true);
-      } else if (confirming) {
-        mounted.confirm(false);
-      }
+      if (!confirming) return;
+      setTimeout(() => {
+        mounted.confirm(window.confirm(confirming.text));
+      }, 0);
     },
     onDiagnostic: (diag) => console.warn("Thing diagnostic:", diag),
     onConnectionChange: (status) => console.log("WS status:", status),
@@ -174,7 +173,9 @@ async function start(container: HTMLElement, fontUrl: string, wsUrl: string) {
 - Scheduling `setTimeout` wakeups from `frame.next_wake_ms()` for 450 ms tooltips and command timeouts
 - Connecting `ThingWsClient` to `wsUrl`, resetting the store on reconnect (`host.reset_store()`), feeding binary `0x01..0x05` frames to `host.apply_ws_frame(bytes)`, and sending `0x10` outbound frames
 
-When integrating `ThingWeb` into an interactive web canvas or 3D WebGL/WebGPU scene, use `readHostHintsAt(host, x, y)` from `@gamecult/thing-web` to read `HostHints` (`wantsPointer`, `wantsWheel`, `wantsPointerHandler`, `overSurface`, `wantsKeyboard`, `cursorShape`, `dragging`, `dragOverSurface`), and read `host.active_drag_payload?.()` (or `frame.active_drag_payload?.()`) to forward the active drag payload when `dragging && !dragOverSurface`.
+`new ThingWeb(client, timeout_ms)` configures `invocation_timeout_ms` (`15_000` ms when `0`); `stream_timeout_ms` (`500` ms) and `text_change_debounce_ms` (`0` ms) are currently fixed to `thing_core::Config` defaults in the WASM wrapper.
+
+When integrating `ThingWeb` into an interactive web canvas or 3D WebGL/WebGPU scene, use `readHostHintsAt(host, x, y)` from `@gamecult/thing-web` to read `HostHints` (`wantsPointer`, `wantsWheel`, `wantsPointerHandler`, `overSurface`, `wantsKeyboard`, `cursorShape`, `dragging`, `dragOverSurface`), and read `host.active_drag_payload?.()` (or `frame.active_drag_payload?.()`) to forward the active drag payload when `dragging && !dragOverSurface`. As in native hosts, `wantsKeyboard` is `true` for active select sessions, modals, `document.shortcuts`, focused `TextInput`s, or visible focus rings, and `wantsWheel` reflects `on_wheel` handlers (while plain `Overflow::Scroll` containers still scroll inside WASM `ThingWeb`).
 
 ## Path C: `thing-native`, `ansuz`, and minimal `Core::frame` loop in Rust
 
@@ -217,7 +218,10 @@ impl IdSource for SeqIds {
 pub fn create_core(font_bytes: &[u8]) -> anyhow::Result<Core> {
     let mut measure = HbGpuMeasure::new();
     measure.register_face_font(font_bytes, 0)?;
-    Ok(Core::new(Config::new("my-rust-host"), Box::new(measure)))
+    let mut cfg = Config::new("my-rust-host");
+    cfg.stream_timeout_ms = 500;       // coalesced PointerMove / Wheel stream timeout
+    cfg.text_change_debounce_ms = 0;   // debounce ms for TextInputNode.on_change (0 = coalescing only)
+    Ok(Core::new(cfg, Box::new(measure)))
 }
 
 pub fn tick(
