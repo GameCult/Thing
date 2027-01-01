@@ -33,9 +33,7 @@ use thing_yggdrasil_dash::collect::demo::DemoGenerator;
 use thing_yggdrasil_dash::collect::systemd::{FORGE_RUNNER_UNIT, FailedUnitDetail};
 use thing_yggdrasil_dash::model::{InspectorTab, WidgetId};
 use thing_yggdrasil_dash::provider::{DashboardProvider, WidgetModeProvider};
-use thing_yggdrasil_dash::surface::{
-    CMD_OPEN_ALERTS, CMD_OPEN_FAILED, CMD_OPEN_INCIDENTS, CMD_TAB_FAILED, CMD_TAB_INCIDENTS,
-};
+use thing_yggdrasil_dash::surface::{CMD_OPEN_INSPECTOR, CMD_SET_TAB};
 
 static UBUNTU_SANS: &[u8] = include_bytes!("../../../Resources/Fonts/UbuntuSans[wdth,wght].ttf");
 
@@ -167,12 +165,16 @@ fn collect_rich_text_nodes<'a>(node: &'a Node, out: &mut Vec<&'a thing_contract:
     }
 }
 
-fn find_button_cmd(node: &Node, label: &str) -> Option<String> {
+fn find_button_cmd(node: &Node, label: &str) -> Option<(String, Option<String>)> {
     match node {
         Node::Button(b) => {
             if contains_literal(node, label) {
                 if let CommandRef::Id(id_ref) = &b.on_activate {
-                    return Some(id_ref.id.clone());
+                    let arg = match &b.arg {
+                        Some(ValString::Const(c)) => Some(c.value.clone()),
+                        _ => None,
+                    };
+                    return Some((id_ref.id.clone(), arg));
                 }
             }
             None
@@ -219,7 +221,7 @@ fn find_literal_id(node: &Node, text: &str) -> Option<String> {
     }
 }
 
-fn find_card_button_cmd(node: &Node, card_title: &str, label: &str) -> Option<String> {
+fn find_card_button_cmd(node: &Node, card_title: &str, label: &str) -> Option<(String, Option<String>)> {
     find_card_box(node, card_title).and_then(|card| find_button_cmd(card, label))
 }
 
@@ -228,6 +230,7 @@ fn invoke_cmd(
     store: &mut RecordStore,
     core: &mut Core,
     cmd: String,
+    arg: Option<String>,
     items: Vec<String>,
     seq: usize,
 ) {
@@ -246,6 +249,7 @@ fn invoke_cmd(
         delegation: None,
         source: "src".to_string(),
         items,
+        arg,
     };
     let (_, payload) = wire::encode_invocation(&inv).unwrap();
     let ws_inv = ws::encode(&Frame::CommandInvocation {
@@ -740,6 +744,72 @@ fn new_hb_measure() -> HbGpuMeasure {
     measure
 }
 
+#[inline(never)]
+fn resolve_bind_layout(
+    provider: &DashboardProvider,
+    store: &mut RecordStore,
+    viewport: (f32, f32),
+) -> (thing_core::bind::BoundTree, thing_core::layout::LaidTree) {
+    let limits = thing_core::resolve::Limits::default();
+    let resolution = thing_core::resolve::resolve(provider.surface_document(), store, &limits);
+    let resolved = resolution.tree.expect("resolve surface");
+    let mut binder = thing_core::bind::Binder::new(limits);
+    let mut ledger = thing_core::port::Ledger::new();
+    binder.bind(resolved, store, &mut ledger);
+    let bound = binder.tree(&provider.surface_key()).expect("bound").clone();
+    let mut layout_measure = new_hb_measure();
+    let laid = thing_core::layout::layout(
+        &bound,
+        &thing_core::layout::LayoutFrame {
+            viewport,
+            scale: 1.0,
+        },
+        &mut layout_measure,
+    )
+    .expect("layout");
+    (bound, laid)
+}
+
+#[inline(never)]
+fn run_core_frame(
+    core: &mut Core,
+    store: &mut RecordStore,
+    ids: &mut SeqIds,
+    viewport: (f32, f32),
+) -> thing_core::FrameOutput {
+    core.frame(
+        FrameInput {
+            now: Timestamp(1_735_416_000_000),
+            viewport,
+            scale: 1.0,
+            events: vec![],
+        },
+        Ports { state: store, ids },
+    )
+}
+
+#[inline(never)]
+fn compile_hbgpu_frame(ir: &thing_core::render::RenderIr, viewport: (f32, f32), label: &str) {
+    let mut gpu_measure = new_hb_measure();
+    let mut enc = HbGpuEncoder::new().expect("HbGpuEncoder");
+    let mut atlas = HbGpuAtlas::new(AtlasConfig {
+        total_texels: 262_144,
+        persistent_texels: 131_072,
+        reset_watermark_texels: 114_688,
+        layout: AtlasLayout::Linear,
+        texel_format: AtlasTexelFormat::Rgba32I,
+    })
+    .expect("HbGpuAtlas");
+    let mut compiler = GpuFrameCompiler::new();
+    let compiled = compiler
+        .compile(ir, &mut gpu_measure, &mut enc, &mut atlas, 1, 0)
+        .unwrap_or_else(|e| panic!("{label} ({viewport:?}): GpuFrameCompiler failed: {e}"));
+    assert!(
+        !compiled.frame.instances.is_empty(),
+        "{label} ({viewport:?}): GpuFrame emitted zero instances"
+    );
+}
+
 fn run_hbgpu_frame(
     provider: &DashboardProvider,
     viewport: (f32, f32),
@@ -762,24 +832,7 @@ fn run_hbgpu_frame(
         apply_ws_frame(&mut store, &mut core, &bytes);
     }
 
-    let limits = thing_core::resolve::Limits::default();
-    let resolution = thing_core::resolve::resolve(provider.surface_document(), &store, &limits);
-    let resolved = resolution.tree.expect("resolve surface");
-    let mut binder = thing_core::bind::Binder::new(limits);
-    let mut ledger = thing_core::port::Ledger::new();
-    binder.bind(resolved, &mut store, &mut ledger);
-    let bound = binder.tree(&provider.surface_key()).expect("bound").clone();
-    let mut layout_measure = new_hb_measure();
-
-    let laid = thing_core::layout::layout(
-        &bound,
-        &thing_core::layout::LayoutFrame {
-            viewport,
-            scale: 1.0,
-        },
-        &mut layout_measure,
-    )
-    .expect("layout");
+    let (bound, laid) = resolve_bind_layout(provider, &mut store, viewport);
 
     if require_within_viewport_y {
         for node in &laid.nodes {
@@ -796,38 +849,10 @@ fn run_hbgpu_frame(
         );
     }
 
-    let out = core.frame(
-        FrameInput {
-            now: Timestamp(1_735_416_000_000),
-            viewport,
-            scale: 1.0,
-            events: vec![],
-        },
-        Ports {
-            state: &mut store,
-            ids: &mut ids,
-        },
-    );
+    let out = run_core_frame(&mut core, &mut store, &mut ids, viewport);
 
     // Compile RenderIr via GpuFrameCompiler to verify stroked PathNode lowering and zero atlas errors.
-    let mut gpu_measure = new_hb_measure();
-    let mut enc = HbGpuEncoder::new().expect("HbGpuEncoder");
-    let mut atlas = HbGpuAtlas::new(AtlasConfig {
-        total_texels: 262_144,
-        persistent_texels: 131_072,
-        reset_watermark_texels: 114_688,
-        layout: AtlasLayout::Linear,
-        texel_format: AtlasTexelFormat::Rgba32I,
-    })
-    .expect("HbGpuAtlas");
-    let mut compiler = GpuFrameCompiler::new();
-    let compiled = compiler
-        .compile(&out.ir, &mut gpu_measure, &mut enc, &mut atlas, 1, 0)
-        .unwrap_or_else(|e| panic!("{label} ({viewport:?}): GpuFrameCompiler failed: {e}"));
-    assert!(
-        !compiled.frame.instances.is_empty(),
-        "{label} ({viewport:?}): GpuFrame emitted zero instances"
-    );
+    compile_hbgpu_frame(&out.ir, viewport, label);
 
     let (card_rects, visible_runs) =
         assert_zero_text_overlap(&out, viewport, require_within_viewport_y, label);
@@ -871,13 +896,13 @@ fn e2e_wire_ws_responsive_5col_and_hide_show() {
     }
 
     // Live Hide -> Show wire commands (0x10) on Website Traffic.
-    let hide_cmd = find_card_button_cmd(
+    let (hide_cmd, hide_arg) = find_card_button_cmd(
         &provider.surface_document().root,
         WidgetId::Traffic.title(),
         "Hide",
     )
     .expect("Hide button on Website Traffic");
-    invoke_cmd(&mut provider, &mut store, &mut core, hide_cmd, vec![], 1);
+    invoke_cmd(&mut provider, &mut store, &mut core, hide_cmd, hide_arg, vec![], 1);
     assert_eq!(provider.version(), Version::try_new(2).unwrap());
     assert!(!provider.layout().is_visible(WidgetId::Traffic));
 
@@ -889,14 +914,15 @@ fn e2e_wire_ws_responsive_5col_and_hide_show() {
         "expected 5 visible cards after hiding Traffic"
     );
 
-    let show_cmd =
+    let (show_cmd, _) =
         find_button_cmd(&provider.surface_document().root, "Show").expect("Show button in header");
     invoke_cmd(
         &mut provider,
         &mut store,
         &mut core,
         show_cmd,
-        vec!["traffic".to_string()],
+        Some("traffic".to_string()),
+        vec![],
         2,
     );
     assert_eq!(provider.version(), Version::try_new(3).unwrap());
@@ -1585,21 +1611,21 @@ fn e2e_hbgpu_hide_two_widgets_header_single_line_1280x760() {
         })
         .expect("baseline header bar rect");
 
-    let hide_host = find_card_button_cmd(
+    let (hide_host, hide_host_arg) = find_card_button_cmd(
         &provider.surface_document().root,
         WidgetId::Host.title(),
         "Hide",
     )
     .expect("Hide Host");
-    invoke_cmd(&mut provider, &mut store, &mut core, hide_host, vec![], 1);
+    invoke_cmd(&mut provider, &mut store, &mut core, hide_host, hide_host_arg, vec![], 1);
 
-    let hide_origins = find_card_button_cmd(
+    let (hide_origins, hide_origins_arg) = find_card_button_cmd(
         &provider.surface_document().root,
         WidgetId::Origins.title(),
         "Hide",
     )
     .expect("Hide Origins");
-    invoke_cmd(&mut provider, &mut store, &mut core, hide_origins, vec![], 2);
+    invoke_cmd(&mut provider, &mut store, &mut core, hide_origins, hide_origins_arg, vec![], 2);
 
     let snap = provider.snapshot();
     let hidden_titles: Vec<&str> = snap
@@ -1931,13 +1957,13 @@ fn e2e_hbgpu_forge_filtered_and_raw_toggle_single_line_zero_overlap() {
     }
 
     // 2. Toggle to Raw view via 0x10 CommandInvocation
-    let cmd_raw = find_card_button_cmd(
+    let (cmd_raw, arg_raw) = find_card_button_cmd(
         &provider.surface_document().root,
         WidgetId::Forge.title(),
         "Raw",
     )
     .expect("Raw button in Forge card");
-    invoke_cmd(&mut provider, &mut store, &mut core, cmd_raw, vec![], 1);
+    invoke_cmd(&mut provider, &mut store, &mut core, cmd_raw, arg_raw, vec![], 1);
     assert_eq!(provider.snapshot().forge.filter_mode_label, "Raw");
     assert!(provider.snapshot().forge.is_scraper_heavy);
 
@@ -2200,7 +2226,8 @@ fn e2e_hbgpu_inspector_overlay_all_tabs_zero_clip_and_escape() {
         &mut provider,
         &mut store,
         &mut core,
-        CMD_OPEN_ALERTS.to_string(),
+        CMD_OPEN_INSPECTOR.to_string(),
+        Some("alerts".to_string()),
         vec![],
         1,
     );
@@ -2237,7 +2264,8 @@ fn e2e_hbgpu_inspector_overlay_all_tabs_zero_clip_and_escape() {
         &mut provider,
         &mut store,
         &mut core,
-        CMD_TAB_INCIDENTS.to_string(),
+        CMD_SET_TAB.to_string(),
+        Some("incidents".to_string()),
         vec![],
         2,
     );
@@ -2264,7 +2292,8 @@ fn e2e_hbgpu_inspector_overlay_all_tabs_zero_clip_and_escape() {
         &mut provider,
         &mut store,
         &mut core,
-        CMD_TAB_FAILED.to_string(),
+        CMD_SET_TAB.to_string(),
+        Some("failed".to_string()),
         vec![],
         3,
     );
@@ -2332,7 +2361,8 @@ fn e2e_hbgpu_inspector_overlay_all_tabs_zero_clip_and_escape() {
         &mut provider,
         &mut store,
         &mut core,
-        CMD_OPEN_FAILED.to_string(),
+        CMD_OPEN_INSPECTOR.to_string(),
+        Some("failed".to_string()),
         vec![],
         4,
     );
@@ -2398,7 +2428,8 @@ fn e2e_hbgpu_inspector_overlay_all_tabs_zero_clip_and_escape() {
         &mut provider,
         &mut store,
         &mut core,
-        CMD_OPEN_ALERTS.to_string(),
+        CMD_OPEN_INSPECTOR.to_string(),
+        Some("alerts".to_string()),
         vec![],
         5,
     );
@@ -2406,7 +2437,8 @@ fn e2e_hbgpu_inspector_overlay_all_tabs_zero_clip_and_escape() {
         &mut provider,
         &mut store,
         &mut core,
-        CMD_TAB_INCIDENTS.to_string(),
+        CMD_SET_TAB.to_string(),
+        Some("incidents".to_string()),
         vec![],
         6,
     );
@@ -2435,7 +2467,8 @@ fn e2e_hbgpu_inspector_overlay_all_tabs_zero_clip_and_escape() {
         &mut provider,
         &mut store,
         &mut core,
-        CMD_TAB_FAILED.to_string(),
+        CMD_SET_TAB.to_string(),
+        Some("failed".to_string()),
         vec![],
         7,
     );
@@ -2540,7 +2573,7 @@ fn e2e_hbgpu_widget_mode_all_cards_and_inspector_modal() {
 
     // Invoke "1h" on Website Traffic card and Incidents pill on Game Lobbies card -> OpenSurface modal.
     let traffic_surf = provider.card_surface(WidgetId::Traffic);
-    let cmd_1h = find_button_cmd(&traffic_surf.root, "1h").expect("1h button on Traffic card");
+    let (cmd_1h, arg_1h) = find_button_cmd(&traffic_surf.root, "1h").expect("1h button on Traffic card");
     let inv_1h = CommandInvocation {
         invocation_id: "00000000-0000-4000-8000-000000000101".to_string(),
         surface_key: traffic_surf.record_key(),
@@ -2556,6 +2589,7 @@ fn e2e_hbgpu_widget_mode_all_cards_and_inspector_modal() {
         delegation: None,
         source: "src".to_string(),
         items: vec![],
+        arg: arg_1h,
     };
     let (_, p1) = wire::encode_invocation(&inv_1h).unwrap();
     let d1 = provider
@@ -2577,7 +2611,7 @@ fn e2e_hbgpu_widget_mode_all_cards_and_inspector_modal() {
         invocation_id: "00000000-0000-4000-8000-000000000102".to_string(),
         surface_key: games_surf.record_key(),
         surface_version: games_surf.version,
-        command: CMD_OPEN_INCIDENTS.to_string(),
+        command: CMD_OPEN_INSPECTOR.to_string(),
         payload: RecordPayload {
             schema: EMPTY_PAYLOAD_SCHEMA.to_string(),
             bytes: vec![0x90],
@@ -2588,6 +2622,7 @@ fn e2e_hbgpu_widget_mode_all_cards_and_inspector_modal() {
         delegation: None,
         source: "src".to_string(),
         items: vec![],
+        arg: Some("incidents".to_string()),
     };
     let (_, p2) = wire::encode_invocation(&inv_inc).unwrap();
     let d2 = provider

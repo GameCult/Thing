@@ -608,9 +608,8 @@ mod tests {
     use crate::collect::demo::DemoGenerator;
     use crate::model::{CardSpan, WidgetId};
     use crate::surface::{
-        CMD_FORGE_FILTERED, CMD_FORGE_RAW, CMD_HIDE_HOST, CMD_HIDE_MIND, CMD_HIDE_TRAFFIC,
-        CMD_INSPECTOR_CLOSE, CMD_OPEN_ALERTS, CMD_OPEN_INCIDENTS, CMD_SHOW, CMD_TAB_FAILED,
-        CMD_TAB_INCIDENTS, CMD_WINDOW_1H, CMD_WINDOW_24H,
+        CMD_FORGE_FILTER, CMD_HIDE_WIDGET, CMD_INSPECTOR_CLOSE, CMD_OPEN_INSPECTOR, CMD_SET_TAB,
+        CMD_SHOW_WIDGETS, CMD_WINDOW,
     };
     use thing_contract::{
         CommandInvocation, CommandRef, EMPTY_PAYLOAD_SCHEMA, Node, Outcome, RecordPayload,
@@ -628,12 +627,16 @@ mod tests {
         }
     }
 
-    fn find_button_cmd(node: &Node, wanted_label: &str) -> Option<String> {
+    fn find_button_cmd(node: &Node, wanted_label: &str) -> Option<(String, Option<String>)> {
         match node {
             Node::Button(b) => {
                 if contains_literal(node, wanted_label) {
                     if let CommandRef::Id(id_ref) = &b.on_activate {
-                        return Some(id_ref.id.clone());
+                        let arg = match &b.arg {
+                            Some(ValString::Const(c)) => Some(c.value.clone()),
+                            _ => None,
+                        };
+                        return Some((id_ref.id.clone(), arg));
                     }
                 }
                 None
@@ -645,7 +648,11 @@ mod tests {
         }
     }
 
-    fn find_card_button_cmd(node: &Node, card_title: &str, wanted_label: &str) -> Option<String> {
+    fn find_card_button_cmd(
+        node: &Node,
+        card_title: &str,
+        wanted_label: &str,
+    ) -> Option<(String, Option<String>)> {
         match node {
             Node::Box(b) => {
                 if b.style.display == thing_contract::Display::Grid
@@ -673,6 +680,7 @@ mod tests {
         surface_key: &str,
         version: Version,
         command: impl Into<String>,
+        arg: Option<&str>,
         items: Vec<String>,
     ) -> Vec<u8> {
         let inv = CommandInvocation {
@@ -690,6 +698,7 @@ mod tests {
             delegation: None,
             source: "src".to_string(),
             items,
+            arg: arg.map(str::to_string),
         };
         let (_, payload) = wire::encode_invocation(&inv).unwrap();
         ws::encode(&Frame::CommandInvocation {
@@ -730,9 +739,10 @@ mod tests {
         assert_eq!(initial.len(), 18);
 
         // 1) Window switch (5m -> 1h) updates active window + vector sparklines with ZERO 0x02 surface rebuilds.
-        let cmd_1h = find_button_cmd(&provider.surface_document().root, "1h").unwrap();
-        assert_eq!(cmd_1h, CMD_WINDOW_1H);
-        let ws_1h = make_ws_cmd(&provider.surface_key(), provider.version(), cmd_1h, vec![]);
+        let (cmd_1h, arg_1h) = find_button_cmd(&provider.surface_document().root, "1h").unwrap();
+        assert_eq!(cmd_1h, CMD_WINDOW);
+        assert_eq!(arg_1h.as_deref(), Some("1h"));
+        let ws_1h = make_ws_cmd(&provider.surface_key(), provider.version(), cmd_1h, arg_1h.as_deref(), vec![]);
         let d_1h = provider.handle_invocation_frame(&ws_1h).unwrap();
         assert!(matches!(decode_result_frame(&d_1h.reply).outcome(), Outcome::Completed(_)));
         assert_eq!(provider.version().get(), 1);
@@ -746,12 +756,14 @@ mod tests {
         );
 
         // 2) Stale surface_version is rejected with FailedOutcome.
-        let cmd_24h = find_button_cmd(&provider.surface_document().root, "24h").unwrap();
-        assert_eq!(cmd_24h, CMD_WINDOW_24H);
+        let (cmd_24h, arg_24h) = find_button_cmd(&provider.surface_document().root, "24h").unwrap();
+        assert_eq!(cmd_24h, CMD_WINDOW);
+        assert_eq!(arg_24h.as_deref(), Some("24h"));
         let stale_ws = make_ws_cmd(
             &provider.surface_key(),
             Version::try_new(99).unwrap(),
             cmd_24h,
+            arg_24h.as_deref(),
             vec![],
         );
         let d_stale = provider.handle_invocation_frame(&stale_ws).unwrap();
@@ -775,14 +787,15 @@ mod tests {
         }
 
         // 4) Hide Traffic -> version 2 + hidden_widgets contains "traffic"
-        let cmd_hide = find_card_button_cmd(
+        let (cmd_hide, arg_hide) = find_card_button_cmd(
             &provider.surface_document().root,
             WidgetId::Traffic.title(),
             "Hide",
         )
         .unwrap();
-        assert_eq!(cmd_hide, CMD_HIDE_TRAFFIC);
-        let ws_hide = make_ws_cmd(&provider.surface_key(), provider.version(), cmd_hide, vec![]);
+        assert_eq!(cmd_hide, CMD_HIDE_WIDGET);
+        assert_eq!(arg_hide.as_deref(), Some("traffic"));
+        let ws_hide = make_ws_cmd(&provider.surface_key(), provider.version(), cmd_hide, arg_hide.as_deref(), vec![]);
         let d_hide = provider.handle_invocation_frame(&ws_hide).unwrap();
         assert!(matches!(decode_result_frame(&d_hide.reply).outcome(), Outcome::Completed(_)));
         assert_eq!(provider.version().get(), 2);
@@ -792,14 +805,15 @@ mod tests {
             Frame::AdmitContract { schema_name, .. } if schema_name == SurfaceDocument::SCHEMA_NAME
         ));
 
-        // 5) Show Traffic via Repeat "Show" button with items=["traffic"] -> version 3
-        let cmd_show = find_button_cmd(&provider.surface_document().root, "Show").unwrap();
-        assert_eq!(cmd_show, CMD_SHOW);
+        // 5) Show Traffic via Repeat "Show" button with arg="traffic" -> version 3
+        let (cmd_show, _) = find_button_cmd(&provider.surface_document().root, "Show").unwrap();
+        assert_eq!(cmd_show, CMD_SHOW_WIDGETS);
         let ws_show = make_ws_cmd(
             &provider.surface_key(),
             provider.version(),
             cmd_show,
-            vec!["traffic".to_string()],
+            Some("traffic"),
+            vec![],
         );
         let d_show = provider.handle_invocation_frame(&ws_show).unwrap();
         assert!(matches!(decode_result_frame(&d_show.reply).outcome(), Outcome::Completed(_)));
@@ -868,9 +882,7 @@ mod tests {
         assert!((snap1.traffic.human_pct - 85.0).abs() < 1e-6);
         assert!((snap1.host.ram_pct - 82.4).abs() < 1e-6);
         assert!((snap1.host.disk_pct - 93.7).abs() < 1e-6);
-        assert_eq!(snap1.host.ram_color_hi, "#FBBF24FF");
-        assert_eq!(snap1.host.disk_color_hi, "#FB7185FF");
-        assert!(!snap1.host.has_failed_units);
+        assert_eq!(snap1.host.failed_count, 0);
         assert!(!snap1.mind.has_alert);
         assert!(!snap1.games.has_incidents);
 
@@ -891,7 +903,8 @@ mod tests {
         let ws_open = make_ws_cmd(
             &std_provider.surface_key(),
             std_provider.version(),
-            CMD_OPEN_ALERTS,
+            CMD_OPEN_INSPECTOR,
+            Some("alerts"),
             vec![],
         );
         let _ = std_provider.handle_invocation_frame(&ws_open).unwrap();
@@ -952,9 +965,9 @@ mod tests {
         assert_eq!(provider.surface.layout_version.get(), 1);
 
         // Mint clicks at v1.
-        let ws_1h_v1 = make_ws_cmd(&provider.surface_key(), v1, CMD_WINDOW_1H, vec![]);
-        let ws_forge_raw_v1 = make_ws_cmd(&provider.surface_key(), v1, CMD_FORGE_RAW, vec![]);
-        let ws_hide_v1 = make_ws_cmd(&provider.surface_key(), v1, CMD_HIDE_TRAFFIC, vec![]);
+        let ws_1h_v1 = make_ws_cmd(&provider.surface_key(), v1, CMD_WINDOW, Some("1h"), vec![]);
+        let ws_forge_raw_v1 = make_ws_cmd(&provider.surface_key(), v1, CMD_FORGE_FILTER, Some("Raw"), vec![]);
+        let ws_hide_v1 = make_ws_cmd(&provider.surface_key(), v1, CMD_HIDE_WIDGET, Some("traffic"), vec![]);
 
         // Sparkline-changing apply_source emits ZERO 0x02 rebuilds (version stays 1).
         let mut s2 = demo.next_source(1_735_416_002);
@@ -1018,12 +1031,12 @@ mod tests {
         let v1 = provider.version();
 
         // Mint clicks at v1.
-        let ws_24h_v1 = make_ws_cmd(&provider.surface_key(), v1, CMD_WINDOW_24H, vec![]);
-        let ws_hide_host_v1 = make_ws_cmd(&provider.surface_key(), v1, CMD_HIDE_HOST, vec![]);
+        let ws_24h_v1 = make_ws_cmd(&provider.surface_key(), v1, CMD_WINDOW, Some("24h"), vec![]);
+        let ws_hide_host_v1 = make_ws_cmd(&provider.surface_key(), v1, CMD_HIDE_WIDGET, Some("host"), vec![]);
 
         // Structural HideWidget bumps both surface.version() and layout_version (v1 -> v2).
         let ws_hide_traffic =
-            make_ws_cmd(&provider.surface_key(), v1, CMD_HIDE_TRAFFIC, vec![]);
+            make_ws_cmd(&provider.surface_key(), v1, CMD_HIDE_WIDGET, Some("traffic"), vec![]);
         let d_hide = provider.handle_invocation_frame(&ws_hide_traffic).unwrap();
         assert!(matches!(
             decode_result_frame(&d_hide.reply).outcome(),
@@ -1050,12 +1063,13 @@ mod tests {
 
         // Mint a click at v2, then ShowWidget bumps layout_version (v2 -> v3); v2 click must fail as stale.
         let v2 = provider.version();
-        let ws_1h_v2 = make_ws_cmd(&provider.surface_key(), v2, CMD_WINDOW_1H, vec![]);
+        let ws_1h_v2 = make_ws_cmd(&provider.surface_key(), v2, CMD_WINDOW, Some("1h"), vec![]);
         let ws_show = make_ws_cmd(
             &provider.surface_key(),
             v2,
-            CMD_SHOW,
-            vec!["traffic".to_string()],
+            CMD_SHOW_WIDGETS,
+            Some("traffic"),
+            vec![],
         );
         let d_show = provider.handle_invocation_frame(&ws_show).unwrap();
         assert!(matches!(
@@ -1086,15 +1100,16 @@ mod tests {
         assert_eq!(filtered_snap.forge.scraper_pct_kpi, "0%");
         assert!(filtered_snap.forge.anubis_summary.starts_with("Anubis "));
 
-        let cmd_raw = find_card_button_cmd(
+        let (cmd_raw, arg_raw) = find_card_button_cmd(
             &provider.surface_document().root,
             WidgetId::Forge.title(),
             "Raw",
         )
         .expect("Raw button in Forge card");
-        assert_eq!(cmd_raw, CMD_FORGE_RAW);
-        let ws_raw_v1 = make_ws_cmd(&provider.surface_key(), v1, cmd_raw, vec![]);
-        let ws_1h_v1 = make_ws_cmd(&provider.surface_key(), v1, CMD_WINDOW_1H, vec![]);
+        assert_eq!(cmd_raw, CMD_FORGE_FILTER);
+        assert_eq!(arg_raw.as_deref(), Some("Raw"));
+        let ws_raw_v1 = make_ws_cmd(&provider.surface_key(), v1, cmd_raw, arg_raw.as_deref(), vec![]);
+        let ws_1h_v1 = make_ws_cmd(&provider.surface_key(), v1, CMD_WINDOW, Some("1h"), vec![]);
 
         let d_raw = provider.handle_invocation_frame(&ws_raw_v1).unwrap();
         assert!(matches!(
@@ -1130,15 +1145,16 @@ mod tests {
         assert_eq!(provider.surface.layout_version, layout_v1);
 
         // Toggle Raw -> Filtered cleanly.
-        let cmd_filtered = find_card_button_cmd(
+        let (cmd_filtered, arg_filtered) = find_card_button_cmd(
             &provider.surface_document().root,
             WidgetId::Forge.title(),
             "Filtered",
         )
         .expect("Filtered button in Forge card");
-        assert_eq!(cmd_filtered, CMD_FORGE_FILTERED);
+        assert_eq!(cmd_filtered, CMD_FORGE_FILTER);
+        assert_eq!(arg_filtered.as_deref(), Some("Filtered"));
         let ws_filtered =
-            make_ws_cmd(&provider.surface_key(), provider.version(), cmd_filtered, vec![]);
+            make_ws_cmd(&provider.surface_key(), provider.version(), cmd_filtered, arg_filtered.as_deref(), vec![]);
         let d_filt = provider.handle_invocation_frame(&ws_filtered).unwrap();
         assert!(matches!(
             decode_result_frame(&d_filt.reply).outcome(),
@@ -1156,10 +1172,10 @@ mod tests {
         assert_eq!(provider.active_inspector(), None);
         let v1 = provider.version();
 
-        let ws_1h_v1 = make_ws_cmd(&provider.surface_key(), v1, CMD_WINDOW_1H, vec![]);
+        let ws_1h_v1 = make_ws_cmd(&provider.surface_key(), v1, CMD_WINDOW, Some("1h"), vec![]);
 
         // 1) Click Incidents pill -> opens overlay on Incidents tab and bumps layout_version.
-        let ws_inc = make_ws_cmd(&provider.surface_key(), v1, CMD_OPEN_INCIDENTS, vec![]);
+        let ws_inc = make_ws_cmd(&provider.surface_key(), v1, CMD_OPEN_INSPECTOR, Some("incidents"), vec![]);
         let d_open = provider.handle_invocation_frame(&ws_inc).unwrap();
         assert!(matches!(
             decode_result_frame(&d_open.reply).outcome(),
@@ -1188,7 +1204,7 @@ mod tests {
 
         // 2) SwitchInspectorTab -> updates state & :selected tab WITHOUT any 0x02 surface rebuild.
         let v2 = provider.version();
-        let ws_failed_tab = make_ws_cmd(&provider.surface_key(), v2, CMD_TAB_FAILED, vec![]);
+        let ws_failed_tab = make_ws_cmd(&provider.surface_key(), v2, CMD_SET_TAB, Some("failed"), vec![]);
         let d_switch = provider.handle_invocation_frame(&ws_failed_tab).unwrap();
         assert!(matches!(
             decode_result_frame(&d_switch.reply).outcome(),
@@ -1207,10 +1223,11 @@ mod tests {
         assert_eq!(provider.snapshot().inspector.rows[0].subject, "mind-self@void.service");
 
         // 3) CloseInspector -> closes overlay AND bumps layout_version.
-        let cmd_close = find_button_cmd(&provider.surface_document().root, "Close").unwrap();
+        let (cmd_close, arg_close) = find_button_cmd(&provider.surface_document().root, "Close").unwrap();
         assert_eq!(cmd_close, CMD_INSPECTOR_CLOSE);
+        assert_eq!(arg_close, None);
         let ws_close =
-            make_ws_cmd(&provider.surface_key(), provider.version(), cmd_close, vec![]);
+            make_ws_cmd(&provider.surface_key(), provider.version(), cmd_close, arg_close.as_deref(), vec![]);
         let d_close = provider.handle_invocation_frame(&ws_close).unwrap();
         assert!(matches!(
             decode_result_frame(&d_close.reply).outcome(),
@@ -1229,7 +1246,8 @@ mod tests {
         let ws_open = make_ws_cmd(
             &provider.surface_key(),
             provider.version(),
-            CMD_OPEN_ALERTS,
+            CMD_OPEN_INSPECTOR,
+            Some("alerts"),
             vec![],
         );
         let d_open = provider.handle_invocation_frame(&ws_open).unwrap();
@@ -1241,7 +1259,7 @@ mod tests {
         assert_eq!(provider.surface.layout_version.get(), 2);
 
         let v2 = provider.version();
-        let ws_switch_v2 = make_ws_cmd(&provider.surface_key(), v2, CMD_TAB_INCIDENTS, vec![]);
+        let ws_switch_v2 = make_ws_cmd(&provider.surface_key(), v2, CMD_SET_TAB, Some("incidents"), vec![]);
 
         let mut tick1_src = demo.next_source(1_735_416_002);
         tick1_src.load_series.push(0.95);
@@ -1266,7 +1284,7 @@ mod tests {
 
         let v2_after = provider.version();
         let ws_close_v2 =
-            make_ws_cmd(&provider.surface_key(), v2_after, CMD_INSPECTOR_CLOSE, vec![]);
+            make_ws_cmd(&provider.surface_key(), v2_after, CMD_INSPECTOR_CLOSE, None, vec![]);
 
         let mut tick2_src = demo.next_source(1_735_416_004);
         tick2_src.load_series.push(1.05);
@@ -1298,14 +1316,15 @@ mod tests {
         assert_eq!(provider.snapshot().inspector.alerts_count, 1);
         let v1 = provider.version();
 
-        let cmd_hide_mind = find_card_button_cmd(
+        let (cmd_hide_mind, arg_hide_mind) = find_card_button_cmd(
             &provider.surface_document().root,
             WidgetId::Mind.title(),
             "Hide",
         )
         .unwrap();
-        assert_eq!(cmd_hide_mind, CMD_HIDE_MIND);
-        let ws_hide_mind_v1 = make_ws_cmd(&provider.surface_key(), v1, cmd_hide_mind, vec![]);
+        assert_eq!(cmd_hide_mind, CMD_HIDE_WIDGET);
+        assert_eq!(arg_hide_mind.as_deref(), Some("mind"));
+        let ws_hide_mind_v1 = make_ws_cmd(&provider.surface_key(), v1, cmd_hide_mind, arg_hide_mind.as_deref(), vec![]);
 
         // Clearing the Mind alert emits ONLY 0x03 AdmitState (zero 0x02 rebuilds) and keeps Mind's Hide intact.
         let mut cleared = base_src;
@@ -1432,11 +1451,12 @@ mod tests {
 
         // 4) Clicking 1h on Traffic card updates window across all 6 cards!
         let traffic_surface = provider.card_surface(WidgetId::Traffic);
-        let cmd_1h = find_button_cmd(&traffic_surface.root, "1h").unwrap();
+        let (cmd_1h, arg_1h) = find_button_cmd(&traffic_surface.root, "1h").unwrap();
         let ws_1h = make_ws_cmd(
             &traffic_surface.record_key(),
             traffic_surface.version,
             cmd_1h,
+            arg_1h.as_deref(),
             vec![],
         );
         let d_1h = provider.handle_invocation_frame(&ws_1h).unwrap();
@@ -1457,7 +1477,8 @@ mod tests {
         let ws_inc = make_ws_cmd(
             &games_surface.record_key(),
             games_surface.version,
-            CMD_OPEN_INCIDENTS,
+            CMD_OPEN_INSPECTOR,
+            Some("incidents"),
             vec![],
         );
         let d_inc = provider.handle_invocation_frame(&ws_inc).unwrap();
@@ -1481,7 +1502,8 @@ mod tests {
         let ws_failed = make_ws_cmd(
             &insp_surface.record_key(),
             insp_surface.version,
-            CMD_TAB_FAILED,
+            CMD_SET_TAB,
+            Some("failed"),
             vec![],
         );
         let d_failed = provider.handle_invocation_frame(&ws_failed).unwrap();

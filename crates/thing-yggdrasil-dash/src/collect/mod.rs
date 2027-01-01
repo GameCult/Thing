@@ -14,7 +14,6 @@ pub mod nginx;
 pub mod systemd;
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::f64::consts::{FRAC_PI_2, TAU};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -371,11 +370,6 @@ impl TelemetrySource {
         } else {
             Vec::new()
         };
-        let failed_pill_label = if has_failed_units {
-            format!("{} FAILED \u{203A}", self.failed_units.len())
-        } else {
-            String::new()
-        };
         let ram_pct = if self.ram_pct.is_finite() {
             self.ram_pct.clamp(0.0, 100.0)
         } else {
@@ -386,31 +380,9 @@ impl TelemetrySource {
         } else {
             0.0
         };
-        let (ram_color_hi, ram_color_lo, ram_glow_color) = three_tier_ram_colors(ram_pct);
-        let (disk_color_hi, disk_color_lo, disk_glow_color) = three_tier_disk_colors(disk_pct);
         let geoip_compact = compact_status_token(&self.geoip_status);
         let forge_compact = compact_status_token(&self.forge_status);
         let host_compact = compact_status_token(&self.host_status);
-        let (accent_hi_color, accent_lo_color, spark_crest_color, spark_area_top_color, spark_area_bot_color, spark_glow_color) =
-            if has_failed_units {
-                (
-                    "#FB7185FF".to_string(),
-                    "#E11D48FF".to_string(),
-                    "#FB7185FF".to_string(),
-                    "#FB71858C".to_string(),
-                    "#E11D480A".to_string(),
-                    "#FB718591".to_string(),
-                )
-            } else {
-                (
-                    "#34D399FF".to_string(),
-                    "#10B981FF".to_string(),
-                    "#34D399FF".to_string(),
-                    "#34D3998C".to_string(),
-                    "#10B9810A".to_string(),
-                    "#34D39991".to_string(),
-                )
-            };
 
         let hidden_widgets = layout.hidden_rows();
         let meta_summary = format!(
@@ -441,9 +413,6 @@ impl TelemetrySource {
                 observed_at_s: self.observed_at_s,
                 summary: meta_summary,
                 hidden_widgets,
-                window_is_5m: window == TimeWindow::M5,
-                window_is_1h: window == TimeWindow::H1,
-                window_is_24h: window == TimeWindow::H24,
             },
             traffic: TrafficWidget {
                 headline: traffic_headline,
@@ -505,8 +474,6 @@ impl TelemetrySource {
                 filter_mode_label: forge_filter.as_str().to_string(),
                 anubis_summary,
                 status_color: status_tier_color(&forge_compact),
-                is_filtered: forge_filter == ForgeFilterMode::Filtered,
-                is_raw: forge_filter == ForgeFilterMode::Raw,
             },
             games: GamesWidget {
                 headline: games_headline,
@@ -531,47 +498,18 @@ impl TelemetrySource {
             mind: mind_proj,
             host: HostWidget {
                 hostname: self.hostname.clone(),
-                headline: self.host_headline.clone(),
                 status: host_compact.clone(),
+                status_color: status_tier_color(&host_compact),
                 load_kpi: self.load_kpi.clone(),
-                ram_kpi: self.ram_kpi.clone(),
+                ram_pct,
                 ram_bar: self.ram_bar.clone(),
-                disk_kpi: self.disk_kpi.clone(),
+                disk_pct,
                 disk_bar: self.disk_bar.clone(),
                 uptime_kpi: self.uptime_kpi.clone(),
                 failed_kpi,
-                has_failed_units,
+                failed_count: self.failed_units.len() as u64,
                 load_series: self.load_series.clone(),
                 failed_units: self.failed_units.clone(),
-                collectors: self.collectors.clone(),
-                failed_badges: if has_failed_units {
-                    vec![BadgeRow {
-                        key: "failed-units".to_string(),
-                        text: format!("{} FAILED", self.failed_units.len()),
-                    }]
-                } else {
-                    Vec::new()
-                },
-                ram_pct,
-                ram_arc_end_rad: gauge_end_rad(ram_pct),
-                has_ram_arc: ram_pct > 0.0,
-                ram_color_hi,
-                ram_color_lo,
-                ram_glow_color,
-                disk_pct,
-                disk_arc_end_rad: gauge_end_rad(disk_pct),
-                has_disk_arc: disk_pct > 0.0,
-                disk_color_hi,
-                disk_color_lo,
-                disk_glow_color,
-                status_color: status_tier_color(&host_compact),
-                accent_hi_color,
-                accent_lo_color,
-                spark_crest_color,
-                spark_area_top_color,
-                spark_area_bot_color,
-                spark_glow_color,
-                failed_pill_label,
             },
             inspector,
         }
@@ -841,33 +779,6 @@ fn build_inspector_projection(
         has_rows,
         is_empty,
         row_badge_color,
-        is_alerts_tab: tab == InspectorTab::Alerts,
-        is_incidents_tab: tab == InspectorTab::Incidents,
-        is_failed_tab: tab == InspectorTab::Failed,
-    }
-}
-
-fn gauge_end_rad(pct: f64) -> f64 {
-    -FRAC_PI_2 + (pct.clamp(0.0, 100.0) / 100.0) * TAU
-}
-
-fn three_tier_ram_colors(pct: f64) -> (String, String, String) {
-    if pct >= 90.0 {
-        ("#FB7185FF".into(), "#E11D48FF".into(), "#FB71858C".into())
-    } else if pct >= 75.0 {
-        ("#FBBF24FF".into(), "#F59E0BFF".into(), "#FBBF248C".into())
-    } else {
-        ("#38BDF8FF".into(), "#3B82F6FF".into(), "#38BDF88C".into())
-    }
-}
-
-fn three_tier_disk_colors(pct: f64) -> (String, String, String) {
-    if pct >= 90.0 {
-        ("#FB7185FF".into(), "#E11D48FF".into(), "#FB71858C".into())
-    } else if pct >= 75.0 {
-        ("#FBBF24FF".into(), "#F59E0BFF".into(), "#FBBF248C".into())
-    } else {
-        ("#34D399FF".into(), "#10B981FF".into(), "#34D3998C".into())
     }
 }
 

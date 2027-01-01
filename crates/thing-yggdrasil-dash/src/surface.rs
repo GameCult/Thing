@@ -34,24 +34,12 @@ use crate::{PROVIDER_ID, SURFACE_LABEL};
 pub const WIDGET_INSPECTOR_SURFACE_KEY: &str = "thing:surface:yggdrasil.dash.inspector";
 
 // Explicit Thing 3 command IDs.
-pub const CMD_WINDOW_5M: &str = "window.5m";
-pub const CMD_WINDOW_1H: &str = "window.1h";
-pub const CMD_WINDOW_24H: &str = "window.24h";
-pub const CMD_FORGE_FILTERED: &str = "forge_filter.filtered";
-pub const CMD_FORGE_RAW: &str = "forge_filter.raw";
-pub const CMD_HIDE_TRAFFIC: &str = "hide.traffic";
-pub const CMD_HIDE_MIND: &str = "hide.mind";
-pub const CMD_HIDE_ORIGINS: &str = "hide.origins";
-pub const CMD_HIDE_FORGE: &str = "hide.forge";
-pub const CMD_HIDE_GAMES: &str = "hide.games";
-pub const CMD_HIDE_HOST: &str = "hide.host";
-pub const CMD_SHOW: &str = "show";
-pub const CMD_OPEN_ALERTS: &str = "inspector.open.alerts";
-pub const CMD_OPEN_INCIDENTS: &str = "inspector.open.incidents";
-pub const CMD_OPEN_FAILED: &str = "inspector.open.failed";
-pub const CMD_TAB_ALERTS: &str = "inspector.tab.alerts";
-pub const CMD_TAB_INCIDENTS: &str = "inspector.tab.incidents";
-pub const CMD_TAB_FAILED: &str = "inspector.tab.failed";
+pub const CMD_WINDOW: &str = "window";
+pub const CMD_FORGE_FILTER: &str = "forge_filter";
+pub const CMD_HIDE_WIDGET: &str = "hide_widget";
+pub const CMD_SHOW_WIDGETS: &str = "show_widgets";
+pub const CMD_OPEN_INSPECTOR: &str = "open_inspector";
+pub const CMD_SET_TAB: &str = "set_tab";
 pub const CMD_INSPECTOR_CLOSE: &str = "inspector.close";
 
 // Deterministic static cache keys ONLY for static paths (never on reactive Val::Bind paths).
@@ -144,81 +132,61 @@ impl DashCtx {
     }
 }
 
-pub const fn hide_command_for(id: WidgetId) -> &'static str {
-    match id {
-        WidgetId::Traffic => CMD_HIDE_TRAFFIC,
-        WidgetId::Mind => CMD_HIDE_MIND,
-        WidgetId::Origins => CMD_HIDE_ORIGINS,
-        WidgetId::Forge => CMD_HIDE_FORGE,
-        WidgetId::Games => CMD_HIDE_GAMES,
-        WidgetId::Host => CMD_HIDE_HOST,
-    }
-}
-
 pub fn dispatch_command(ctx: &mut DashCtx, inv: &CommandInvocation) -> CommandResult {
-    let set_window = |ctx: &mut DashCtx, w: TimeWindow| {
-        if ctx.window != w {
-            ctx.window = w;
-            ctx.window_changed = true;
-        }
-        CommandResult::completed(inv, Seq::first(), None, false, None)
-    };
-    let set_filter = |ctx: &mut DashCtx, m: ForgeFilterMode| {
-        if ctx.forge_filter != m {
-            ctx.forge_filter = m;
-            ctx.forge_filter_changed = true;
-        }
-        CommandResult::completed(inv, Seq::first(), None, false, None)
-    };
-    let hide_widget = |ctx: &mut DashCtx, id: WidgetId| {
-        if ctx.layout.hide(id) {
-            ctx.needs_rebuild = true;
-        }
-        CommandResult::completed(inv, Seq::first(), None, false, None)
-    };
-    let open_inspector = |ctx: &mut DashCtx, tab: InspectorTab| {
-        if ctx.widget_mode {
-            if ctx.active_inspector != Some(tab) {
-                ctx.active_inspector = Some(tab);
-                ctx.inspector_changed = true;
-            }
-            CommandResult::completed(
-                inv,
-                Seq::first(),
-                None,
-                false,
-                Some(Effect::OpenSurface(OpenSurfaceEffect {
-                    key: WIDGET_INSPECTOR_SURFACE_KEY.to_string(),
-                })),
-            )
-        } else {
-            let was_open = ctx.active_inspector.is_some();
-            if ctx.active_inspector != Some(tab) {
-                ctx.active_inspector = Some(tab);
-                ctx.inspector_changed = true;
-            }
-            if !was_open {
-                ctx.needs_rebuild = true;
-            }
-            CommandResult::completed(inv, Seq::first(), None, false, None)
+    let parse_tab = |arg: Option<&str>| -> Option<InspectorTab> {
+        match arg {
+            Some("alerts") => Some(InspectorTab::Alerts),
+            Some("incidents") => Some(InspectorTab::Incidents),
+            Some("failed") => Some(InspectorTab::Failed),
+            _ => None,
         }
     };
 
     match inv.command.as_str() {
-        CMD_WINDOW_5M => set_window(ctx, TimeWindow::M5),
-        CMD_WINDOW_1H => set_window(ctx, TimeWindow::H1),
-        CMD_WINDOW_24H => set_window(ctx, TimeWindow::H24),
-        CMD_FORGE_FILTERED => set_filter(ctx, ForgeFilterMode::Filtered),
-        CMD_FORGE_RAW => set_filter(ctx, ForgeFilterMode::Raw),
-        CMD_HIDE_TRAFFIC => hide_widget(ctx, WidgetId::Traffic),
-        CMD_HIDE_MIND => hide_widget(ctx, WidgetId::Mind),
-        CMD_HIDE_ORIGINS => hide_widget(ctx, WidgetId::Origins),
-        CMD_HIDE_FORGE => hide_widget(ctx, WidgetId::Forge),
-        CMD_HIDE_GAMES => hide_widget(ctx, WidgetId::Games),
-        CMD_HIDE_HOST => hide_widget(ctx, WidgetId::Host),
-        CMD_SHOW => {
-            let Some(key) = inv.items.first().map(String::as_str) else {
-                return CommandResult::failed(inv, Seq::first(), "show requires widget key in items");
+        CMD_WINDOW => {
+            let w = match inv.arg.as_deref() {
+                Some("5m") => TimeWindow::M5,
+                Some("1h") => TimeWindow::H1,
+                Some("24h") => TimeWindow::H24,
+                other => {
+                    return CommandResult::failed(inv, Seq::first(), format!("invalid window arg {other:?}"));
+                }
+            };
+            if ctx.window != w {
+                ctx.window = w;
+                ctx.window_changed = true;
+            }
+            CommandResult::completed(inv, Seq::first(), None, false, None)
+        }
+        CMD_FORGE_FILTER => {
+            let m = match inv.arg.as_deref() {
+                Some("filtered" | "Filtered") => ForgeFilterMode::Filtered,
+                Some("raw" | "Raw") => ForgeFilterMode::Raw,
+                other => {
+                    return CommandResult::failed(inv, Seq::first(), format!("invalid forge_filter arg {other:?}"));
+                }
+            };
+            if ctx.forge_filter != m {
+                ctx.forge_filter = m;
+                ctx.forge_filter_changed = true;
+            }
+            CommandResult::completed(inv, Seq::first(), None, false, None)
+        }
+        CMD_HIDE_WIDGET => {
+            let Some(key) = inv.arg.as_deref() else {
+                return CommandResult::failed(inv, Seq::first(), "hide_widget requires widget key in arg");
+            };
+            let Some(id) = WidgetId::from_key(key) else {
+                return CommandResult::failed(inv, Seq::first(), format!("unknown widget key {key:?}"));
+            };
+            if ctx.layout.hide(id) {
+                ctx.needs_rebuild = true;
+            }
+            CommandResult::completed(inv, Seq::first(), None, false, None)
+        }
+        CMD_SHOW_WIDGETS => {
+            let Some(key) = inv.arg.as_deref().or_else(|| inv.items.first().map(String::as_str)) else {
+                return CommandResult::failed(inv, Seq::first(), "show_widgets requires widget key in arg or items");
             };
             let Some(id) = WidgetId::from_key(key) else {
                 return CommandResult::failed(inv, Seq::first(), format!("unknown widget key {key:?}"));
@@ -228,26 +196,50 @@ pub fn dispatch_command(ctx: &mut DashCtx, inv: &CommandInvocation) -> CommandRe
             }
             CommandResult::completed(inv, Seq::first(), None, false, None)
         }
-        CMD_OPEN_ALERTS => open_inspector(ctx, InspectorTab::Alerts),
-        CMD_OPEN_INCIDENTS => open_inspector(ctx, InspectorTab::Incidents),
-        CMD_OPEN_FAILED => open_inspector(ctx, InspectorTab::Failed),
-        CMD_TAB_ALERTS => {
-            if ctx.active_inspector != Some(InspectorTab::Alerts) {
-                ctx.active_inspector = Some(InspectorTab::Alerts);
-                ctx.inspector_changed = true;
+        CMD_OPEN_INSPECTOR => {
+            let Some(tab) = parse_tab(inv.arg.as_deref()) else {
+                return CommandResult::failed(
+                    inv,
+                    Seq::first(),
+                    format!("invalid open_inspector arg {:?}", inv.arg),
+                );
+            };
+            if ctx.widget_mode {
+                if ctx.active_inspector != Some(tab) {
+                    ctx.active_inspector = Some(tab);
+                    ctx.inspector_changed = true;
+                }
+                CommandResult::completed(
+                    inv,
+                    Seq::first(),
+                    None,
+                    false,
+                    Some(Effect::OpenSurface(OpenSurfaceEffect {
+                        key: WIDGET_INSPECTOR_SURFACE_KEY.to_string(),
+                    })),
+                )
+            } else {
+                let was_open = ctx.active_inspector.is_some();
+                if ctx.active_inspector != Some(tab) {
+                    ctx.active_inspector = Some(tab);
+                    ctx.inspector_changed = true;
+                }
+                if !was_open {
+                    ctx.needs_rebuild = true;
+                }
+                CommandResult::completed(inv, Seq::first(), None, false, None)
             }
-            CommandResult::completed(inv, Seq::first(), None, false, None)
         }
-        CMD_TAB_INCIDENTS => {
-            if ctx.active_inspector != Some(InspectorTab::Incidents) {
-                ctx.active_inspector = Some(InspectorTab::Incidents);
-                ctx.inspector_changed = true;
-            }
-            CommandResult::completed(inv, Seq::first(), None, false, None)
-        }
-        CMD_TAB_FAILED => {
-            if ctx.active_inspector != Some(InspectorTab::Failed) {
-                ctx.active_inspector = Some(InspectorTab::Failed);
+        CMD_SET_TAB => {
+            let Some(tab) = parse_tab(inv.arg.as_deref()) else {
+                return CommandResult::failed(
+                    inv,
+                    Seq::first(),
+                    format!("invalid set_tab arg {:?}", inv.arg),
+                );
+            };
+            if ctx.active_inspector != Some(tab) {
+                ctx.active_inspector = Some(tab);
                 ctx.inspector_changed = true;
             }
             CommandResult::completed(inv, Seq::first(), None, false, None)
@@ -268,6 +260,7 @@ pub fn dispatch_command(ctx: &mut DashCtx, inv: &CommandInvocation) -> CommandRe
 // Obsidian / Ice-Cyan / Cobalt / Indigo Material Palette
 // ---------------------------------------------------------------------------
 
+#[inline(never)]
 fn apply_obsidian_glass(b: BoxBuilder) -> BoxBuilder {
     b.bg(linear_grad(
         0.0,
@@ -323,6 +316,7 @@ fn static_linear_grad(
     })
 }
 
+#[inline(never)]
 fn with_dashboard_styles(sb: SurfaceBuilder) -> SurfaceBuilder {
     sb.style_class("kpi-well", |c| {
         c.bg(rgba(6, 9, 19, 185))
@@ -437,17 +431,8 @@ fn declare_commands(mut sb: SurfaceBuilder, cmds: &[&str]) -> SurfaceBuilder {
     sb
 }
 
-pub fn build_surface(version: Version, key: &StructuralKey) -> SurfaceDocument {
-    let meta = StateRef::<DashboardMeta>::new(KEY_META);
-    let inspector = StateRef::<InspectorState>::new(KEY_INSPECTOR);
-
-    let mut root = col()
-        .size(pct(100.0), pct(100.0))
-        .overflow(Overflow::Clip)
-        .padding(px(12.0))
-        .gap_xy(0.0, 10.0)
-        .child(build_header(&meta));
-
+#[inline(never)]
+fn build_bento_grid(key: &StructuralKey) -> Node {
     let mut bento = grid()
         .grid_columns(vec![fr(1.0), fr(1.0), fr(1.0), fr(1.0), fr(1.0)])
         .grid_auto_rows(px(214.0))
@@ -461,38 +446,47 @@ pub fn build_surface(version: Version, key: &StructuralKey) -> SurfaceDocument {
         }
         bento = bento.child(build_card_by_id(widget_id, true, true, false));
     }
-    root = root.child(bento);
+    bento.build()
+}
 
+#[inline(never)]
+fn build_root_node(key: &StructuralKey) -> Node {
+    let meta = StateRef::<DashboardMeta>::new(KEY_META);
+    let inspector = StateRef::<InspectorState>::new(KEY_INSPECTOR);
+
+    let header = build_header(&meta);
+    let bento = build_bento_grid(key);
+    let mut children = vec![header, bento];
     if key.inspector_open {
-        root = root.child(build_inspector_overlay(&inspector));
+        children.push(build_inspector_overlay(&inspector));
     }
 
+    col()
+        .size(pct(100.0), pct(100.0))
+        .overflow(Overflow::Clip)
+        .padding(px(12.0))
+        .gap_xy(0.0, 10.0)
+        .children(children)
+        .build()
+}
+
+pub fn build_surface(version: Version, key: &StructuralKey) -> SurfaceDocument {
+    let root = build_root_node(key);
+    let surf = with_dashboard_styles(Ui::surface(
+        PROVIDER_ID,
+        SURFACE_LABEL,
+        version,
+        "Ansuz — Yggdrasil Live Dashboard",
+    ));
     declare_commands(
-        with_dashboard_styles(Ui::surface(
-            PROVIDER_ID,
-            SURFACE_LABEL,
-            version,
-            "Ansuz — Yggdrasil Live Dashboard",
-        )),
+        surf,
         &[
-            CMD_WINDOW_5M,
-            CMD_WINDOW_1H,
-            CMD_WINDOW_24H,
-            CMD_FORGE_FILTERED,
-            CMD_FORGE_RAW,
-            CMD_HIDE_TRAFFIC,
-            CMD_HIDE_MIND,
-            CMD_HIDE_ORIGINS,
-            CMD_HIDE_FORGE,
-            CMD_HIDE_GAMES,
-            CMD_HIDE_HOST,
-            CMD_SHOW,
-            CMD_OPEN_ALERTS,
-            CMD_OPEN_INCIDENTS,
-            CMD_OPEN_FAILED,
-            CMD_TAB_ALERTS,
-            CMD_TAB_INCIDENTS,
-            CMD_TAB_FAILED,
+            CMD_WINDOW,
+            CMD_FORGE_FILTER,
+            CMD_HIDE_WIDGET,
+            CMD_SHOW_WIDGETS,
+            CMD_OPEN_INSPECTOR,
+            CMD_SET_TAB,
             CMD_INSPECTOR_CLOSE,
         ],
     )
@@ -505,12 +499,10 @@ pub fn build_widget_card_surface(
     version: Version,
 ) -> SurfaceDocument {
     let cmds: &[&str] = match widget_id {
-        WidgetId::Traffic => &[CMD_WINDOW_5M, CMD_WINDOW_1H, CMD_WINDOW_24H],
-        WidgetId::Mind => &[CMD_OPEN_ALERTS],
+        WidgetId::Traffic => &[CMD_WINDOW],
+        WidgetId::Mind | WidgetId::Games | WidgetId::Host => &[CMD_OPEN_INSPECTOR],
         WidgetId::Origins => &[],
-        WidgetId::Forge => &[CMD_FORGE_FILTERED, CMD_FORGE_RAW],
-        WidgetId::Games => &[CMD_OPEN_INCIDENTS],
-        WidgetId::Host => &[CMD_OPEN_FAILED],
+        WidgetId::Forge => &[CMD_FORGE_FILTER],
     };
 
     declare_commands(
@@ -531,12 +523,13 @@ pub fn build_widget_inspector_surface(version: Version) -> SurfaceDocument {
 
     declare_commands(
         with_dashboard_styles(Ui::surface(PROVIDER_ID, "inspector", version, "System Inspector")),
-        &[CMD_TAB_ALERTS, CMD_TAB_INCIDENTS, CMD_TAB_FAILED],
+        &[CMD_SET_TAB],
     )
     .root(build_inspector_panel_card(&inspector, outer, false))
     .build()
 }
 
+#[inline(never)]
 fn build_card_by_id(
     widget_id: WidgetId,
     apply_grid_span: bool,
@@ -553,18 +546,15 @@ fn build_card_by_id(
             if widget_mode {
                 actions.push(window_button(
                     "5m",
-                    CMD_WINDOW_5M,
-                    meta.field(DashboardMeta::WINDOW_IS_5M),
+                    meta.field(DashboardMeta::WINDOW).eq_str("5m"),
                 ));
                 actions.push(window_button(
                     "1h",
-                    CMD_WINDOW_1H,
-                    meta.field(DashboardMeta::WINDOW_IS_1H),
+                    meta.field(DashboardMeta::WINDOW).eq_str("1h"),
                 ));
                 actions.push(window_button(
                     "24h",
-                    CMD_WINDOW_24H,
-                    meta.field(DashboardMeta::WINDOW_IS_24H),
+                    meta.field(DashboardMeta::WINDOW).eq_str("24h"),
                 ));
             }
             build_glass_card(
@@ -592,7 +582,7 @@ fn build_card_by_id(
                 vec![inspector_pill_button(
                     mind.field(MindWidget::ALERT_PILL_LABEL),
                     mind.field(MindWidget::HAS_ALERT),
-                    CMD_OPEN_ALERTS,
+                    InspectorTab::Alerts.as_str(),
                     crimson(),
                     rgba(251, 113, 133, 210),
                     "Inspect active Mind & Face alerts",
@@ -629,14 +619,14 @@ fn build_card_by_id(
                 Vec::new(),
                 vec![
                     forge_filter_button(
-                        "Filtered",
-                        CMD_FORGE_FILTERED,
-                        forge.field(ForgeWidget::IS_FILTERED),
+                        ForgeFilterMode::Filtered.as_str(),
+                        forge.field(ForgeWidget::FILTER_MODE_LABEL)
+                            .eq_str(ForgeFilterMode::Filtered.as_str()),
                     ),
                     forge_filter_button(
-                        "Raw",
-                        CMD_FORGE_RAW,
-                        forge.field(ForgeWidget::IS_RAW),
+                        ForgeFilterMode::Raw.as_str(),
+                        forge.field(ForgeWidget::FILTER_MODE_LABEL)
+                            .eq_str(ForgeFilterMode::Raw.as_str()),
                     ),
                 ],
                 build_forge_body(&forge),
@@ -655,7 +645,7 @@ fn build_card_by_id(
                 vec![inspector_pill_button(
                     games.field(GamesWidget::INCIDENT_PILL_LABEL),
                     games.field(GamesWidget::HAS_INCIDENTS),
-                    CMD_OPEN_INCIDENTS,
+                    InspectorTab::Incidents.as_str(),
                     amber(),
                     rgba(251, 191, 36, 210),
                     "Inspect Idunn operator incidents",
@@ -669,8 +659,10 @@ fn build_card_by_id(
             build_glass_card(
                 widget_id,
                 span,
-                host.field(HostWidget::ACCENT_HI_COLOR),
-                host.field(HostWidget::ACCENT_LO_COLOR),
+                host.field(HostWidget::FAILED_COUNT)
+                    .threshold_color(hex("#34D399FF"), &[(1.0, hex("#FB7185FF"))]),
+                host.field(HostWidget::FAILED_COUNT)
+                    .threshold_color(hex("#10B981FF"), &[(1.0, hex("#E11D48FF"))]),
                 apply_grid_span,
                 show_hide_button,
                 Vec::new(),
@@ -948,27 +940,16 @@ fn ansuz_rune_badge() -> Node {
         .build()
 }
 
+#[inline(never)]
 fn build_header(meta: &StateRef<DashboardMeta>) -> Node {
     let window_group = row()
         .gap_xy(4.0, 0.0)
         .align_items(ItemAlign::Center)
         .shrink(0.0)
         .overflow(Overflow::Clip)
-        .child(window_button(
-            "5m",
-            CMD_WINDOW_5M,
-            meta.field(DashboardMeta::WINDOW_IS_5M),
-        ))
-        .child(window_button(
-            "1h",
-            CMD_WINDOW_1H,
-            meta.field(DashboardMeta::WINDOW_IS_1H),
-        ))
-        .child(window_button(
-            "24h",
-            CMD_WINDOW_24H,
-            meta.field(DashboardMeta::WINDOW_IS_24H),
-        ));
+        .child(window_button("5m", meta.field(DashboardMeta::WINDOW).eq_str("5m")))
+        .child(window_button("1h", meta.field(DashboardMeta::WINDOW).eq_str("1h")))
+        .child(window_button("24h", meta.field(DashboardMeta::WINDOW).eq_str("24h")));
 
     let hidden_repeat = repeat(
         meta.field(DashboardMeta::HIDDEN_WIDGETS),
@@ -991,12 +972,13 @@ fn build_header(meta: &StateRef<DashboardMeta>) -> Node {
             )
             .child(
                 button(
-                    CMD_SHOW,
+                    CMD_SHOW_WIDGETS,
                     text("Show")
                         .style_token("thing.text")
                         .wrap(false)
                         .max_lines(1),
                 )
+                .arg(item(HiddenWidgetRow::KEY))
                 .cursor(CursorIcon::Pointer)
                 .tooltip("Restore hidden card to bento grid")
                 .hover(|s| s.bg(hex("#1f3b5c")).border(1.0, hex("#7dd3fc99")))
@@ -1039,27 +1021,29 @@ fn build_header(meta: &StateRef<DashboardMeta>) -> Node {
     .build()
 }
 
-fn window_button(label: &'static str, cmd: &'static str, selected: FieldBind<bool>) -> Node {
+fn window_button(label: &'static str, selected: FieldBind<bool>) -> Node {
     button(
-        cmd,
+        CMD_WINDOW,
         text(label)
             .style_token("thing.text")
             .wrap(false)
             .max_lines(1),
     )
+    .arg(label)
     .style_class("window-btn")
     .selected(selected)
     .build()
 }
 
-fn forge_filter_button(label: &'static str, cmd: &'static str, selected: FieldBind<bool>) -> Node {
+fn forge_filter_button(label: &'static str, selected: FieldBind<bool>) -> Node {
     button(
-        cmd,
+        CMD_FORGE_FILTER,
         text(label)
             .style_token("thing.text")
             .wrap(false)
             .max_lines(1),
     )
+    .arg(label)
     .style_class("forge-filter-btn")
     .selected(selected)
     .build()
@@ -1087,12 +1071,13 @@ fn build_card_header(
     if show_hide_button {
         right = right.child(
             button(
-                hide_command_for(id),
+                CMD_HIDE_WIDGET,
                 text("Hide")
                     .style_token("thing.text")
                     .wrap(false)
                     .max_lines(1),
             )
+            .arg(id.key())
             .cursor(CursorIcon::Pointer)
             .tooltip("Hide card (restore from header bar)")
             .hover(|s| s.bg(hex("#1f3b5c")).border(1.0, hex("#7dd3fc99")))
@@ -1471,11 +1456,10 @@ fn radial_arc_gauge(
     host: &StateRef<HostWidget>,
     label: &'static str,
     bar_field: FieldRef<HostWidget, String>,
-    end_rad_field: FieldRef<HostWidget, f64>,
-    has_arc_field: FieldRef<HostWidget, bool>,
-    color_hi_field: FieldRef<HostWidget, String>,
-    color_lo_field: FieldRef<HostWidget, String>,
-    glow_color_field: FieldRef<HostWidget, String>,
+    pct_field: FieldRef<HostWidget, f64>,
+    default_hi: ColorRef,
+    default_lo: ColorRef,
+    default_glow: ColorRef,
 ) -> Node {
     const SIZE: f64 = 36.0;
     const CENTER: f64 = 18.0;
@@ -1497,16 +1481,16 @@ fn radial_arc_gauge(
         .position(Position::Absolute)
         .inset(Some(px(0.0)), Some(px(0.0)), Some(px(0.0)), Some(px(0.0)))
         .size(px(SIZE), px(SIZE))
-        .visible(host.field(has_arc_field))
+        .visible(host.field(pct_field).gt(0.0))
         .child(
             path(SIZE, SIZE)
-                .visible(host.field(has_arc_field))
+                .visible(host.field(pct_field).gt(0.0))
                 .arc(
                     CENTER,
                     CENTER,
                     RADIUS,
                     -FRAC_PI_2,
-                    host.field(end_rad_field),
+                    host.field(pct_field).map_range(0.0, 100.0, -FRAC_PI_2, 3.0 * FRAC_PI_2),
                     SW,
                 )
                 .fill(linear_grad(
@@ -1515,11 +1499,31 @@ fn radial_arc_gauge(
                     1.0,
                     1.0,
                     vec![
-                        (0.0, host.field(color_hi_field)),
-                        (1.0, host.field(color_lo_field)),
+                        (
+                            0.0,
+                            host.field(pct_field).threshold_color(
+                                default_hi,
+                                &[(75.0, hex("#FBBF24FF")), (90.0, hex("#FB7185FF"))],
+                            ),
+                        ),
+                        (
+                            1.0,
+                            host.field(pct_field).threshold_color(
+                                default_lo,
+                                &[(75.0, hex("#F59E0BFF")), (90.0, hex("#E11D48FF"))],
+                            ),
+                        ),
                     ],
                 ))
-                .shadow(0.0, 0.0, 5.0, host.field(glow_color_field)),
+                .shadow(
+                    0.0,
+                    0.0,
+                    5.0,
+                    host.field(pct_field).threshold_color(
+                        default_glow,
+                        &[(75.0, hex("#FBBF248C")), (90.0, hex("#FB71858C"))],
+                    ),
+                ),
         );
 
     let gauge_stack = col()
@@ -1880,9 +1884,9 @@ fn build_forge_body(state: &StateRef<ForgeWidget>) -> Vec<Node> {
 }
 
 fn inspector_pill_button(
-    label: FieldBind<String>,
+    label: impl IntoValString,
     visible: FieldBind<bool>,
-    cmd: &'static str,
+    arg: &'static str,
     bg: thing_contract::ColorRef,
     border_color: thing_contract::ColorRef,
     tip: &'static str,
@@ -1898,12 +1902,13 @@ fn inspector_pill_button(
         .radius(6.0)
         .child(
             button(
-                cmd,
+                CMD_OPEN_INSPECTOR,
                 text(label)
                     .style_token("thing.text")
                     .wrap(false)
                     .max_lines(1),
             )
+            .arg(arg)
             .cursor(CursorIcon::Pointer)
             .tooltip(tip)
             .hover(|s| s.bg(hex("#2c385a")).border(1.0, hex("#f8fafc99")))
@@ -1914,21 +1919,23 @@ fn inspector_pill_button(
 
 fn inspector_tab_button(
     label: FieldBind<String>,
-    cmd: &'static str,
+    arg: &'static str,
     selected: FieldBind<bool>,
 ) -> Node {
     button(
-        cmd,
+        CMD_SET_TAB,
         text(label)
             .style_token("thing.text")
             .wrap(false)
             .max_lines(1),
     )
+    .arg(arg)
     .style_class("inspector-tab-btn")
     .selected(selected)
     .build()
 }
 
+#[inline(never)]
 fn build_inspector_overlay(inspector: &StateRef<InspectorState>) -> Node {
     let outer = col()
         .size(px(820.0), thing_contract::authoring::content())
@@ -1945,6 +1952,122 @@ fn build_inspector_overlay(inspector: &StateRef<InspectorState>) -> Node {
         .into()
 }
 
+#[inline(never)]
+fn build_inspector_row_card(inspector: &StateRef<InspectorState>) -> BoxBuilder {
+    let header = row()
+        .gap_xy(8.0, 0.0)
+        .align_items(ItemAlign::Center)
+        .justify_content(ContentAlign::SpaceBetween)
+        .shrink(0.0)
+        .overflow(Overflow::Clip)
+        .child(
+            row()
+                .gap_xy(8.0, 0.0)
+                .align_items(ItemAlign::Center)
+                .grow(1.0)
+                .basis(px(0.0))
+                .shrink(1.0)
+                .overflow(Overflow::Clip)
+                .child(tight_badge(
+                    item(InspectorItemRow::BADGE),
+                    inspector.field(InspectorState::ROW_BADGE_COLOR),
+                ))
+                .child(
+                    col()
+                        .grow(1.0)
+                        .basis(px(0.0))
+                        .shrink(1.0)
+                        .overflow(Overflow::Clip)
+                        .child(rich_text_node(
+                            item(InspectorItemRow::SUBJECT),
+                            "thing.text",
+                            true,
+                            None,
+                            Some(650.0),
+                            false,
+                        )),
+                ),
+        )
+        .child(single_line_rich(
+            item(InspectorItemRow::AGE),
+            "thing.text.placeholder",
+            Some(600.0),
+            true,
+        ));
+
+    apply_kpi_well(
+        col()
+            .padding((px(8.0), px(10.0)))
+            .gap_xy(0.0, 4.0)
+            .shrink(0.0)
+            .overflow(Overflow::Clip),
+    )
+    .child(header)
+    .child(rich_text_node(
+        item(InspectorItemRow::DETAIL),
+        "thing.text.placeholder",
+        true,
+        None,
+        Some(500.0),
+        true,
+    ))
+}
+
+#[inline(never)]
+fn build_inspector_rows_scroll(inspector: &StateRef<InspectorState>) -> Node {
+    let row_card = build_inspector_row_card(inspector);
+    col()
+        .visible(inspector.field(InspectorState::HAS_ROWS))
+        .grow(1.0)
+        .basis(px(0.0))
+        .shrink(1.0)
+        .min_size(px(0.0), px(0.0))
+        .overflow(Overflow::Scroll)
+        .child(
+            col()
+                .gap_xy(0.0, 6.0)
+                .padding((px(2.0), px(0.0)))
+                .child(repeat(
+                    inspector.field(InspectorState::ROWS),
+                    InspectorItemRow::KEY,
+                    row_card,
+                )),
+        )
+        .build()
+}
+
+#[inline(never)]
+fn apply_inspector_panel_chrome(outer_box: BoxBuilder) -> BoxBuilder {
+    outer_box
+        .bg(linear_grad(
+            0.0,
+            0.0,
+            0.0,
+            1.0,
+            vec![
+                (0.0, rgba(14, 20, 38, 240)),
+                (1.0, rgba(8, 11, 22, 248)),
+            ],
+        ))
+        .border(
+            1.0,
+            linear_grad(
+                0.0,
+                0.0,
+                1.0,
+                1.0,
+                vec![
+                    (0.0, rgba(125, 211, 252, 185)),
+                    (0.5, rgba(59, 130, 246, 125)),
+                    (1.0, rgba(99, 102, 241, 80)),
+                ],
+            ),
+        )
+        .radius(14.0)
+        .shadow(0.0, 12.0, 28.0, rgba(0, 0, 0, 200))
+}
+
+#[inline(never)]
 fn build_inspector_panel_card(
     inspector: &StateRef<InspectorState>,
     outer_box: BoxBuilder,
@@ -1957,18 +2080,21 @@ fn build_inspector_panel_card(
         .overflow(Overflow::Clip)
         .child(inspector_tab_button(
             inspector.field(InspectorState::ALERTS_TAB_LABEL),
-            CMD_TAB_ALERTS,
-            inspector.field(InspectorState::IS_ALERTS_TAB),
+            InspectorTab::Alerts.as_str(),
+            inspector.field(InspectorState::ACTIVE_TAB)
+                .eq_str(InspectorTab::Alerts.as_str()),
         ))
         .child(inspector_tab_button(
             inspector.field(InspectorState::INCIDENTS_TAB_LABEL),
-            CMD_TAB_INCIDENTS,
-            inspector.field(InspectorState::IS_INCIDENTS_TAB),
+            InspectorTab::Incidents.as_str(),
+            inspector.field(InspectorState::ACTIVE_TAB)
+                .eq_str(InspectorTab::Incidents.as_str()),
         ))
         .child(inspector_tab_button(
             inspector.field(InspectorState::FAILED_TAB_LABEL),
-            CMD_TAB_FAILED,
-            inspector.field(InspectorState::IS_FAILED_TAB),
+            InspectorTab::Failed.as_str(),
+            inspector.field(InspectorState::ACTIVE_TAB)
+                .eq_str(InspectorTab::Failed.as_str()),
         ));
     if show_close_button {
         tabs = tabs.child(
@@ -2010,81 +2136,7 @@ fn build_inspector_panel_card(
         )
         .child(tabs);
 
-    let row_card = apply_kpi_well(
-        col()
-            .padding((px(8.0), px(10.0)))
-            .gap_xy(0.0, 4.0)
-            .shrink(0.0)
-            .overflow(Overflow::Clip),
-    )
-    .child(
-        row()
-            .gap_xy(8.0, 0.0)
-            .align_items(ItemAlign::Center)
-            .justify_content(ContentAlign::SpaceBetween)
-            .shrink(0.0)
-            .overflow(Overflow::Clip)
-            .child(
-                row()
-                    .gap_xy(8.0, 0.0)
-                    .align_items(ItemAlign::Center)
-                    .grow(1.0)
-                    .basis(px(0.0))
-                    .shrink(1.0)
-                    .overflow(Overflow::Clip)
-                    .child(tight_badge(
-                        item(InspectorItemRow::BADGE),
-                        inspector.field(InspectorState::ROW_BADGE_COLOR),
-                    ))
-                    .child(
-                        col()
-                            .grow(1.0)
-                            .basis(px(0.0))
-                            .shrink(1.0)
-                            .overflow(Overflow::Clip)
-                            .child(rich_text_node(
-                                item(InspectorItemRow::SUBJECT),
-                                "thing.text",
-                                true,
-                                None,
-                                Some(650.0),
-                                false,
-                            )),
-                    ),
-            )
-            .child(single_line_rich(
-                item(InspectorItemRow::AGE),
-                "thing.text.placeholder",
-                Some(600.0),
-                true,
-            )),
-    )
-    .child(rich_text_node(
-        item(InspectorItemRow::DETAIL),
-        "thing.text.placeholder",
-        true,
-        None,
-        Some(500.0),
-        true,
-    ));
-
-    let rows_scroll = col()
-        .visible(inspector.field(InspectorState::HAS_ROWS))
-        .grow(1.0)
-        .basis(px(0.0))
-        .shrink(1.0)
-        .min_size(px(0.0), px(0.0))
-        .overflow(Overflow::Scroll)
-        .child(
-            col()
-                .gap_xy(0.0, 6.0)
-                .padding((px(2.0), px(0.0)))
-                .child(repeat(
-                    inspector.field(InspectorState::ROWS),
-                    InspectorItemRow::KEY,
-                    row_card,
-                )),
-        );
+    let rows_scroll = build_inspector_rows_scroll(inspector);
 
     let empty_box = apply_kpi_well(
         col()
@@ -2134,33 +2186,7 @@ fn build_inspector_panel_card(
         .child(rows_scroll)
         .child(empty_box);
 
-    outer_box
-        .bg(linear_grad(
-            0.0,
-            0.0,
-            0.0,
-            1.0,
-            vec![
-                (0.0, rgba(14, 20, 38, 240)),
-                (1.0, rgba(8, 11, 22, 248)),
-            ],
-        ))
-        .border(
-            1.0,
-            linear_grad(
-                0.0,
-                0.0,
-                1.0,
-                1.0,
-                vec![
-                    (0.0, rgba(125, 211, 252, 185)),
-                    (0.5, rgba(59, 130, 246, 125)),
-                    (1.0, rgba(99, 102, 241, 80)),
-                ],
-            ),
-        )
-        .radius(14.0)
-        .shadow(0.0, 12.0, 28.0, rgba(0, 0, 0, 200))
+    apply_inspector_panel_chrome(outer_box)
         .child(top_accent)
         .child(inner)
         .build()
@@ -2355,21 +2381,19 @@ fn build_host_body(state: &StateRef<HostWidget>) -> Vec<Node> {
                 state,
                 "RAM",
                 HostWidget::RAM_BAR,
-                HostWidget::RAM_ARC_END_RAD,
-                HostWidget::HAS_RAM_ARC,
-                HostWidget::RAM_COLOR_HI,
-                HostWidget::RAM_COLOR_LO,
-                HostWidget::RAM_GLOW_COLOR,
+                HostWidget::RAM_PCT,
+                hex("#38BDF8FF"),
+                hex("#3B82F6FF"),
+                hex("#38BDF88C"),
             ),
             radial_arc_gauge(
                 state,
                 "Disk",
                 HostWidget::DISK_BAR,
-                HostWidget::DISK_ARC_END_RAD,
-                HostWidget::HAS_DISK_ARC,
-                HostWidget::DISK_COLOR_HI,
-                HostWidget::DISK_COLOR_LO,
-                HostWidget::DISK_GLOW_COLOR,
+                HostWidget::DISK_PCT,
+                hex("#34D399FF"),
+                hex("#10B981FF"),
+                hex("#34D3998C"),
             ),
         ]))
         .child(hero_strip([
@@ -2386,17 +2410,22 @@ fn build_host_body(state: &StateRef<HostWidget>) -> Vec<Node> {
             HostWidget::LOAD_SERIES,
             156.0,
             28.0,
-            state.field(HostWidget::SPARK_CREST_COLOR),
-            state.field(HostWidget::SPARK_AREA_TOP_COLOR),
-            state.field(HostWidget::SPARK_AREA_BOT_COLOR),
-            state.field(HostWidget::SPARK_GLOW_COLOR),
+            state.field(HostWidget::FAILED_COUNT)
+                .threshold_color(hex("#34D399FF"), &[(1.0, hex("#FB7185FF"))]),
+            state.field(HostWidget::FAILED_COUNT)
+                .threshold_color(hex("#34D3998C"), &[(1.0, hex("#FB71858C"))]),
+            state.field(HostWidget::FAILED_COUNT)
+                .threshold_color(hex("#10B9810A"), &[(1.0, hex("#E11D480A"))]),
+            state.field(HostWidget::FAILED_COUNT)
+                .threshold_color(hex("#34D39991"), &[(1.0, hex("#FB718591"))]),
             5.0,
         ))
         .child(hero_strip([
             inspector_pill_button(
-                state.field(HostWidget::FAILED_PILL_LABEL),
-                state.field(HostWidget::HAS_FAILED_UNITS),
-                CMD_OPEN_FAILED,
+                state.field(HostWidget::FAILED_COUNT)
+                    .number_format(0, false, Some("FAILED \u{203A}")),
+                state.field(HostWidget::FAILED_COUNT).gt(0.0),
+                InspectorTab::Failed.as_str(),
                 crimson(),
                 rgba(251, 113, 133, 210),
                 "Inspect failed systemd units",

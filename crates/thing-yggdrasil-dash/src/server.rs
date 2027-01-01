@@ -1105,7 +1105,7 @@ mod tests {
         };
         use crate::PROVIDER_ID;
         use crate::model::{InspectorState, KEY_INSPECTOR};
-        use crate::surface::CMD_OPEN_INCIDENTS;
+        use crate::surface::CMD_OPEN_INSPECTOR;
 
         let srv = TestServer::start();
         let wid_sock = ws_upgrade_path_raw(srv.addr, "/ws?mode=widgets", &[]);
@@ -1131,13 +1131,13 @@ mod tests {
             }
         }
         let games_doc = games_doc.expect("games SurfaceDocument");
-        assert!(games_doc.commands.iter().any(|c| c.id == CMD_OPEN_INCIDENTS));
+        assert!(games_doc.commands.iter().any(|c| c.id == CMD_OPEN_INSPECTOR));
 
         let inv = CommandInvocation {
             invocation_id: "00000000-0000-4000-8000-000000000901".to_string(),
             surface_key: games_doc.record_key(),
             surface_version: games_doc.version,
-            command: CMD_OPEN_INCIDENTS.to_string(),
+            command: CMD_OPEN_INSPECTOR.to_string(),
             payload: RecordPayload {
                 schema: EMPTY_PAYLOAD_SCHEMA.to_string(),
                 bytes: vec![0x90],
@@ -1148,6 +1148,7 @@ mod tests {
             delegation: None,
             source: "src".to_string(),
             items: Vec::new(),
+            arg: Some("incidents".to_string()),
         };
         let (_, inv_payload) = wire::encode_invocation(&inv).unwrap();
         let ws_inv = ws::encode(&ws::Frame::CommandInvocation {

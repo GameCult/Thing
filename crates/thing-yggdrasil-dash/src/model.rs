@@ -383,12 +383,6 @@ pub struct DashboardMeta {
     pub summary: String,
     #[cultcache(key = 5)]
     pub hidden_widgets: Vec<HiddenWidgetRow>,
-    #[cultcache(key = 6)]
-    pub window_is_5m: bool,
-    #[cultcache(key = 7)]
-    pub window_is_1h: bool,
-    #[cultcache(key = 8)]
-    pub window_is_24h: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, DatabaseEntry, ThingFields)]
@@ -517,10 +511,6 @@ pub struct ForgeWidget {
     pub anubis_summary: String,
     #[cultcache(key = 17)]
     pub status_color: String,
-    #[cultcache(key = 18)]
-    pub is_filtered: bool,
-    #[cultcache(key = 19)]
-    pub is_raw: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, DatabaseEntry, ThingFields)]
@@ -598,17 +588,17 @@ pub struct HostWidget {
     #[cultcache(key = 0)]
     pub hostname: String,
     #[cultcache(key = 1)]
-    pub headline: String,
-    #[cultcache(key = 2)]
     pub status: String,
+    #[cultcache(key = 2)]
+    pub status_color: String,
     #[cultcache(key = 3)]
     pub load_kpi: String,
     #[cultcache(key = 4)]
-    pub ram_kpi: String,
+    pub ram_pct: f64,
     #[cultcache(key = 5)]
     pub ram_bar: String,
     #[cultcache(key = 6)]
-    pub disk_kpi: String,
+    pub disk_pct: f64,
     #[cultcache(key = 7)]
     pub disk_bar: String,
     #[cultcache(key = 8)]
@@ -616,55 +606,11 @@ pub struct HostWidget {
     #[cultcache(key = 9)]
     pub failed_kpi: String,
     #[cultcache(key = 10)]
-    pub has_failed_units: bool,
+    pub failed_count: u64,
     #[cultcache(key = 11)]
     pub load_series: Vec<f64>,
     #[cultcache(key = 12)]
     pub failed_units: Vec<StatusRow>,
-    #[cultcache(key = 13)]
-    pub collectors: Vec<StatusRow>,
-    #[cultcache(key = 14)]
-    pub failed_badges: Vec<BadgeRow>,
-    #[cultcache(key = 15)]
-    pub ram_pct: f64,
-    #[cultcache(key = 16)]
-    pub ram_arc_end_rad: f64,
-    #[cultcache(key = 17)]
-    pub has_ram_arc: bool,
-    #[cultcache(key = 18)]
-    pub ram_color_hi: String,
-    #[cultcache(key = 19)]
-    pub ram_color_lo: String,
-    #[cultcache(key = 20)]
-    pub ram_glow_color: String,
-    #[cultcache(key = 21)]
-    pub disk_pct: f64,
-    #[cultcache(key = 22)]
-    pub disk_arc_end_rad: f64,
-    #[cultcache(key = 23)]
-    pub has_disk_arc: bool,
-    #[cultcache(key = 24)]
-    pub disk_color_hi: String,
-    #[cultcache(key = 25)]
-    pub disk_color_lo: String,
-    #[cultcache(key = 26)]
-    pub disk_glow_color: String,
-    #[cultcache(key = 27)]
-    pub status_color: String,
-    #[cultcache(key = 28)]
-    pub accent_hi_color: String,
-    #[cultcache(key = 29)]
-    pub accent_lo_color: String,
-    #[cultcache(key = 30)]
-    pub spark_crest_color: String,
-    #[cultcache(key = 31)]
-    pub spark_area_top_color: String,
-    #[cultcache(key = 32)]
-    pub spark_area_bot_color: String,
-    #[cultcache(key = 33)]
-    pub spark_glow_color: String,
-    #[cultcache(key = 34)]
-    pub failed_pill_label: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, DatabaseEntry, ThingFields)]
@@ -699,12 +645,6 @@ pub struct InspectorState {
     pub is_empty: bool,
     #[cultcache(key = 13)]
     pub row_badge_color: String,
-    #[cultcache(key = 14)]
-    pub is_alerts_tab: bool,
-    #[cultcache(key = 15)]
-    pub is_incidents_tab: bool,
-    #[cultcache(key = 16)]
-    pub is_failed_tab: bool,
 }
 
 /// Complete typed snapshot published to the 8 state records.
