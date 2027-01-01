@@ -274,6 +274,17 @@ namespace GameCult.Thing.Contract.Authoring
             return this;
         }
 
+        public ThingProvider SetManifest(WidgetManifest manifest)
+        {
+            if (manifest is null) throw new ArgumentNullException(nameof(manifest));
+            lock (_gate)
+            {
+                _manifest = manifest;
+            }
+
+            return this;
+        }
+
         public ThingProvider RegisterStateSchema<TState>(string? schemaName = null) where TState : class
         {
             var resolved = StateRef.ResolveSchemaName(typeof(TState), schemaName);
@@ -755,7 +766,20 @@ namespace GameCult.Thing.Contract.Authoring
         {
             lock (_gate)
             {
-                _manifest?.Validate(ProviderId, WidgetManifest.CanonicalRecordKey);
+                if (_manifest is null)
+                {
+                    return;
+                }
+
+                _manifest.Validate(ProviderId, WidgetManifest.CanonicalRecordKey);
+                foreach (var widget in _manifest.Widgets)
+                {
+                    if (!_surfacePayloads.ContainsKey(widget.SurfaceKey))
+                    {
+                        throw new InvalidOperationException(
+                            $"Widget '{widget.Id}' references unpublished surface_key '{widget.SurfaceKey}'.");
+                    }
+                }
             }
         }
 

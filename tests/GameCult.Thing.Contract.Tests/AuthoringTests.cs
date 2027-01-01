@@ -2494,6 +2494,71 @@ public sealed class AuthoringTests
         await serverTask;
     }
 
+    [Test]
+    public void RepeatTemplateTooltipNodeSharesSurfaceAutoIdSequenceWithoutCollision()
+    {
+        var items = StateRef.Records<PlainTelemetry>("ygg.repeat", "item:", "ygg.item.v1");
+        var surface = Ui.Surface("ygg.repeat", "card", 1, "Repeat Tooltip", ui =>
+        {
+            ui.Col(c =>
+            {
+                c.Text("sibling");
+                c.Repeat(items, "ActiveWorkers", r =>
+                {
+                    r.Box(b => b.Text("row"))
+                     .TooltipNode(tip => tip.Text("row tooltip"));
+                });
+            });
+        });
+
+        var ids = new List<string>();
+        void CollectIds(Node node)
+        {
+            switch (node)
+            {
+                case BoxNode b:
+                    ids.Add(b.Common.Id);
+                    foreach (var child in b.Children) CollectIds(child);
+                    if (b.TooltipNode is not null) CollectIds(b.TooltipNode);
+                    break;
+                case TextNode t:
+                    ids.Add(t.Common.Id);
+                    break;
+                case RepeatNode rep:
+                    ids.Add(rep.Common.Id);
+                    CollectIds(rep.Template);
+                    break;
+            }
+        }
+
+        CollectIds(surface.Document.Root);
+        Assert.That(ids, Has.Count.EqualTo(6));
+        Assert.That(ids.Distinct(StringComparer.Ordinal).Count(), Is.EqualTo(ids.Count),
+            $"Expected unique auto-IDs, got [{string.Join(", ", ids)}]");
+    }
+
+    [Test]
+    public void ThingProviderRejectsManifestReferencingUnpublishedSurfaceKey()
+    {
+        var published = Ui.Surface("ygg.pub", "published", 1, "Published", ui => ui.Col(c => c.Text("ok")));
+        var missing = Ui.Surface("ygg.pub", "missing", 1, "Missing", ui => ui.Col(c => c.Text("nope")));
+        var manifest = WidgetManifest.Create("ygg.pub", "Unpublished Test")
+            .AddCard(published, WidgetSpan.S1X1)
+            .AddCard(missing, WidgetSpan.S1X1);
+
+        var provider = new ThingProvider("ygg.pub", "Unpublished Test")
+            .AddSurface(published)
+            .SetManifest(manifest);
+
+        using var dummyWs = new PolicyCloseTrackingWebSocket();
+        var ex1 = Assert.Throws<InvalidOperationException>(() => provider.ServeAsync(dummyWs));
+        Assert.That(ex1!.Message, Does.Contain(missing.RecordKey));
+
+        var ex2 = Assert.ThrowsAsync<InvalidOperationException>(async () =>
+            await provider.ServeAsync("http://127.0.0.1:0/ws/"));
+        Assert.That(ex2!.Message, Does.Contain(missing.RecordKey));
+    }
+
     private static async Task<ClientWebSocket> ConnectWithSlotRetryAsync(Uri uri, CancellationToken ct)
     {
         for (var attempt = 0; attempt < 40; attempt++)

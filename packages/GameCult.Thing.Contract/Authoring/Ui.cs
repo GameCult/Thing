@@ -464,7 +464,7 @@ namespace GameCult.Thing.Contract.Authoring
                     $"Repeat template must author exactly one node (found {tmplScope.Children.Count}).");
             }
 
-            var builder = new NodeBuilder(resolvedId, NodeKind.Repeat)
+            var builder = new NodeBuilder(resolvedId, NodeKind.Repeat, _ctx)
             {
                 Collection = collection ?? throw new ArgumentNullException(nameof(collection)),
                 KeyMember = keyMember ?? throw new ArgumentNullException(nameof(keyMember)),
