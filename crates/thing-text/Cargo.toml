@@ -8,6 +8,8 @@ publish = false
 [dependencies]
 icu_properties = { workspace = true }
 icu_segmenter = { workspace = true }
+png = { workspace = true }
+skrifa = { workspace = true }
 thing-core = { path = "../thing-core" }
 unicode-bidi = { workspace = true }
 unicode-segmentation = { workspace = true }

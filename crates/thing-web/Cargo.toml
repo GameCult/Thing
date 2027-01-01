@@ -19,7 +19,7 @@ thing-text = { workspace = true }
 cultcache-rs = { workspace = true }
 harfrust = "0.15.0"
 rmp-serde = { workspace = true }
-skrifa = "=0.49.0"
+skrifa = { workspace = true }
 wasm-bindgen = "=0.2.130"
 
 [dev-dependencies]

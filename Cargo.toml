@@ -7,6 +7,8 @@ anyhow = "1"
 cultcache-rs = { git = "https://github.com/GameCult/CultLib.git", rev = "a24b1492d143876e34268ae70cf8c563592b42a4", package = "cultcache-rs", default-features = false }
 icu_properties = { version = "=2.3.0", default-features = false, features = ["compiled_data"] }
 icu_segmenter = { version = "=2.3.0", default-features = false, features = ["compiled_data"] }
+png = "0.18.1"
+skrifa = "=0.49.0"
 unicode-bidi = { version = "=0.3.18", default-features = false, features = ["std", "hardcoded-data"] }
 serde = { version = "1", features = ["derive"] }
 rmp-serde = "1.3"
