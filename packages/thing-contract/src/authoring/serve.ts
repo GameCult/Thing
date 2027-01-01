@@ -40,6 +40,7 @@ const MAX_CONTINUATION_FRAGMENTS = 1024;
 const DEFAULT_PING_INTERVAL_MS = 30_000;
 const DEFAULT_PONG_TIMEOUT_MS = 60_000;
 const DEFAULT_FRAME_TIMEOUT_MS = 15_000;
+const DEFAULT_HANDSHAKE_TIMEOUT_MS = 5_000;
 const MAX_MEMBER_SLOT = 4096;
 const MAX_IN_FLIGHT_PER_CLIENT = 16;
 const SMALL_CHUNK_COALESCE_LIMIT = 64;
@@ -72,6 +73,7 @@ export interface ServeWidgetOptions {
   readonly pingIntervalMs?: number;
   readonly pongTimeoutMs?: number;
   readonly frameTimeoutMs?: number;
+  readonly handshakeTimeoutMs?: number;
   readonly surface?: SurfaceDocument;
   readonly surfaces?: readonly SurfaceDocument[];
   readonly compositions?: readonly CompositionDocument[];
@@ -698,6 +700,10 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
   if (!Number.isFinite(frameTimeoutMs) || frameTimeoutMs <= 0) {
     throw new Error("frameTimeoutMs must be a positive finite number.");
   }
+  const handshakeTimeoutMs = options.handshakeTimeoutMs ?? DEFAULT_HANDSHAKE_TIMEOUT_MS;
+  if (!Number.isInteger(handshakeTimeoutMs) || handshakeTimeoutMs <= 0) {
+    throw new Error("handshakeTimeoutMs must be a positive finite integer.");
+  }
 
   const wsPath = options.path ?? "/ws";
   if (
@@ -772,6 +778,13 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
 
   if (options.manifest) {
     validateWidgetManifest(options.providerId, options.manifest);
+    for (const widget of options.manifest.widgets) {
+      if (!publishedSurfaceKeys.has(widget.surfaceKey)) {
+        throw new Error(
+          `Widget '${widget.id}' references unpublished surfaceKey '${widget.surfaceKey}'.`,
+        );
+      }
+    }
   }
 
   const encodedManifestFrames = options.manifest
@@ -1285,17 +1298,56 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
     if (pendingLen > 0) handleChunk(Buffer.alloc(0));
   };
 
-  const server = http.createServer((req, res) => {
-    if (req.headers.upgrade?.toLowerCase() === "websocket") {
-      res.writeHead(400, { "Content-Type": "text/plain", Connection: "close" });
-      res.end("Missing Connection: Upgrade header");
+  const checkingIntervalMs = Math.min(handshakeTimeoutMs, 5_000);
+  const server = http.createServer(
+    { connectionsCheckingInterval: checkingIntervalMs },
+    (req, res) => {
+      res.once("finish", () => clearPendingSocket(req.socket));
+      if (req.headers.upgrade?.toLowerCase() === "websocket") {
+        res.writeHead(400, { "Content-Type": "text/plain; charset=utf-8", Connection: "close" });
+        res.end("Missing Connection: Upgrade header");
+        return;
+      }
+      res.writeHead(426, { "Content-Type": "text/plain; charset=utf-8", Connection: "close" });
+      res.end("WebSocket upgrade required");
+    },
+  );
+
+  server.headersTimeout = handshakeTimeoutMs;
+  server.requestTimeout = handshakeTimeoutMs * 2;
+  server.keepAliveTimeout = checkingIntervalMs;
+  const maxPendingHandshakes = Math.max(16, maxClients * 2);
+  const pendingSockets = new Map<Duplex, ReturnType<typeof setTimeout>>();
+
+  const clearPendingSocket = (socket: Duplex): void => {
+    const timer = pendingSockets.get(socket);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      pendingSockets.delete(socket);
+    }
+  };
+
+  server.on("connection", (socket) => {
+    if (pendingSockets.size >= maxPendingHandshakes) {
+      socket.on("error", () => {});
+      rejectHttpUpgrade(
+        socket,
+        "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+      );
       return;
     }
-    res.writeHead(426, { "Content-Type": "text/plain" });
-    res.end("WebSocket upgrade required");
+    const timer = setTimeout(() => {
+      pendingSockets.delete(socket);
+      if (!socket.destroyed) socket.destroy();
+    }, handshakeTimeoutMs);
+    timer.unref?.();
+    pendingSockets.set(socket, timer);
+    socket.once("close", () => clearPendingSocket(socket));
+    socket.once("error", () => clearPendingSocket(socket));
   });
 
   server.on("upgrade", (req, socket, head) => {
+    clearPendingSocket(socket);
     const onUpgradeError = (): void => {
       if (!socket.destroyed) socket.destroy();
     };
@@ -1547,9 +1599,19 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
       }
     }
     clients.clear();
+    for (const [sock, timer] of Array.from(pendingSockets)) {
+      clearTimeout(timer);
+      try {
+        if (!sock.destroyed) sock.destroy();
+      } catch {
+        // ignore close errors
+      }
+    }
+    pendingSockets.clear();
     for (const cleanup of Array.from(clientCleanups)) {
       cleanup();
     }
+    server.closeAllConnections?.();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   };
 

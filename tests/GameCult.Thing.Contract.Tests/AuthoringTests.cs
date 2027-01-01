@@ -2494,6 +2494,97 @@ public sealed class AuthoringTests
         await serverTask;
     }
 
+    [Test]
+    public void RepeatTemplateTooltipNodeSharesSurfaceAutoIdSequenceWithoutCollision()
+    {
+        var items = StateRef.Records<PlainTelemetry>("ygg.repeat", "item:", "ygg.item.v1");
+        var surface = Ui.Surface("ygg.repeat", "card", 1, "Repeat Tooltip", ui =>
+        {
+            ui.Col(c =>
+            {
+                c.Text("sibling");
+                c.Repeat(items, "ActiveWorkers", r =>
+                {
+                    r.Box(b => b.Text("row"))
+                     .TooltipNode(tip => tip.Text("row tooltip"));
+                });
+            });
+        });
+
+        var ids = new List<string>();
+        void CollectIds(Node node)
+        {
+            switch (node)
+            {
+                case BoxNode b:
+                    ids.Add(b.Common.Id);
+                    foreach (var child in b.Children) CollectIds(child);
+                    if (b.TooltipNode is not null) CollectIds(b.TooltipNode);
+                    break;
+                case TextNode t:
+                    ids.Add(t.Common.Id);
+                    break;
+                case RepeatNode rep:
+                    ids.Add(rep.Common.Id);
+                    CollectIds(rep.Template);
+                    break;
+            }
+        }
+
+        CollectIds(surface.Document.Root);
+        Assert.That(ids, Has.Count.EqualTo(6));
+        Assert.That(ids.Distinct(StringComparer.Ordinal).Count(), Is.EqualTo(ids.Count),
+            $"Expected unique auto-IDs, got [{string.Join(", ", ids)}]");
+    }
+
+    [Test]
+    public async Task ThingProviderRejectsManifestReferencingUnpublishedSurfaceKey()
+    {
+        var published = Ui.Surface("ygg.pub", "published", 1, "Published", ui => ui.Col(c => c.Text("ok")));
+        var missing = Ui.Surface("ygg.pub", "missing", 1, "Missing", ui => ui.Col(c => c.Text("nope")));
+        var manifest = WidgetManifest.Create("ygg.pub", "Unpublished Test")
+            .AddCard(published, WidgetSpan.S1X1)
+            .AddCard(missing, WidgetSpan.S1X1);
+
+        var provider = new ThingProvider("ygg.pub", "Unpublished Test")
+            .AddSurface(published)
+            .SetManifest(manifest);
+
+        using var dummyWs = new PolicyCloseTrackingWebSocket();
+        var ex1 = Assert.Throws<InvalidOperationException>(() => provider.ServeAsync(dummyWs));
+        Assert.That(ex1!.Message, Does.Contain(missing.RecordKey));
+
+        var ex2 = Assert.ThrowsAsync<InvalidOperationException>(async () =>
+            await provider.ServeAsync("http://127.0.0.1:0/ws/"));
+        Assert.That(ex2!.Message, Does.Contain(missing.RecordKey));
+
+        // Direct ThingProviderSession.ServeAsync must also enforce manifest validation.
+        var directSession = new ThingProviderSession(provider);
+        var ex3 = Assert.ThrowsAsync<InvalidOperationException>(async () =>
+            await directSession.ServeAsync(dummyWs));
+        Assert.That(ex3!.Message, Does.Contain(missing.RecordKey));
+
+        // SetManifest rejects mismatched ProviderId immediately.
+        var foreignSurface = Ui.Surface("other.provider", "card", 1, "Other", ui => ui.Col(c => c.Text("other")));
+        var foreignManifest = WidgetManifest.Create("other.provider", "Other")
+            .AddCard(foreignSurface, WidgetSpan.S1X1);
+        Assert.Throws<InvalidOperationException>(() => provider.SetManifest(foreignManifest));
+
+        // SetManifest rejects mutation while any session is active.
+        var validManifest = WidgetManifest.Create("ygg.pub", "Valid")
+            .AddCard(published, WidgetSpan.S1X1);
+        var liveProvider = new ThingProvider("ygg.pub", "Valid")
+            .AddSurface(published)
+            .SetManifest(validManifest);
+        using var liveWs = new PolicyCloseTrackingWebSocket(slowSendDelayMs: 1);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var serveTask = liveProvider.ServeAsync(liveWs, cts.Token);
+        await Task.Delay(50, cts.Token);
+        Assert.Throws<InvalidOperationException>(() => liveProvider.SetManifest(validManifest));
+        liveWs.Abort();
+        await serveTask;
+    }
+
     private static async Task<ClientWebSocket> ConnectWithSlotRetryAsync(Uri uri, CancellationToken ct)
     {
         for (var attempt = 0; attempt < 40; attempt++)

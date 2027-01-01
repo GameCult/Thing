@@ -274,6 +274,23 @@ namespace GameCult.Thing.Contract.Authoring
             return this;
         }
 
+        public ThingProvider SetManifest(WidgetManifest manifest)
+        {
+            if (manifest is null) throw new ArgumentNullException(nameof(manifest));
+            manifest.Validate(ProviderId, WidgetManifest.CanonicalRecordKey);
+            lock (_gate)
+            {
+                if (_sessions.Count > 0)
+                {
+                    throw new InvalidOperationException("Cannot change manifest while sessions are active.");
+                }
+
+                _manifest = manifest;
+            }
+
+            return this;
+        }
+
         public ThingProvider RegisterStateSchema<TState>(string? schemaName = null) where TState : class
         {
             var resolved = StateRef.ResolveSchemaName(typeof(TState), schemaName);
@@ -676,6 +693,7 @@ namespace GameCult.Thing.Contract.Authoring
         {
             lock (_gate)
             {
+                ValidateManifestLocked();
                 _sessions.Add(session);
 
                 var catalogs = new List<SchemaCatalogWsFrame>(_stateSchemas.Count + 1);
@@ -751,11 +769,29 @@ namespace GameCult.Thing.Contract.Authoring
             || string.Equals(schemaName, CommandInvocation.SchemaName, StringComparison.Ordinal)
             || string.Equals(schemaName, CommandResult.SchemaName, StringComparison.Ordinal);
 
-        private void ValidateManifest()
+        internal void ValidateManifest()
         {
             lock (_gate)
             {
-                _manifest?.Validate(ProviderId, WidgetManifest.CanonicalRecordKey);
+                ValidateManifestLocked();
+            }
+        }
+
+        private void ValidateManifestLocked()
+        {
+            if (_manifest is null)
+            {
+                return;
+            }
+
+            _manifest.Validate(ProviderId, WidgetManifest.CanonicalRecordKey);
+            foreach (var widget in _manifest.Widgets)
+            {
+                if (!_surfacePayloads.ContainsKey(widget.SurfaceKey))
+                {
+                    throw new InvalidOperationException(
+                        $"Widget '{widget.Id}' references unpublished surface_key '{widget.SurfaceKey}'.");
+                }
             }
         }
 
@@ -1273,9 +1309,15 @@ namespace GameCult.Thing.Contract.Authoring
             _widgetMode = widgetMode;
         }
 
-        public async Task ServeAsync(WebSocket ws, CancellationToken ct = default)
+        public Task ServeAsync(WebSocket ws, CancellationToken ct = default)
         {
             if (ws is null) throw new ArgumentNullException(nameof(ws));
+            _provider.ValidateManifest();
+            return ServeValidatedAsync(ws, ct);
+        }
+
+        private async Task ServeValidatedAsync(WebSocket ws, CancellationToken ct)
+        {
             _ws = ws;
             using var sessionCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             _sessionCts = sessionCts;
