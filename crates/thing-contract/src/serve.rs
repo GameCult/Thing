@@ -477,17 +477,20 @@ fn parse_origin_host(raw: &str) -> Option<&str> {
     if raw.is_empty() || raw.eq_ignore_ascii_case("null") {
         return None;
     }
-    let rest = if raw.len() >= 7 && raw[..7].eq_ignore_ascii_case("http://") {
+    let bytes = raw.as_bytes();
+    let rest = if bytes.get(..7).is_some_and(|p| p.eq_ignore_ascii_case(b"http://")) {
         &raw[7..]
-    } else if raw.len() >= 8 && raw[..8].eq_ignore_ascii_case("https://") {
+    } else if bytes.get(..8).is_some_and(|p| p.eq_ignore_ascii_case(b"https://")) {
         &raw[8..]
     } else {
         return None;
     };
     if rest.is_empty()
-        || rest
-            .bytes()
-            .any(|b| b.is_ascii_whitespace() || matches!(b, b'/' | b'?' | b'#' | b'@' | b'\\'))
+        || rest.bytes().any(|b| {
+            b.is_ascii_control()
+                || b.is_ascii_whitespace()
+                || matches!(b, b'/' | b'?' | b'#' | b'@' | b'\\')
+        })
     {
         return None;
     }
@@ -543,12 +546,20 @@ fn is_allowed_ws_origin(
     is_loopback || allowed_origins.iter().any(|allowed| allowed == raw)
 }
 
-fn close_protocol(socket: &mut tungstenite::WebSocket<TcpStream>, reason: &'static str) {
+fn close_with_code(
+    socket: &mut tungstenite::WebSocket<TcpStream>,
+    code: CloseCode,
+    reason: &'static str,
+) {
     let _ = socket.close(Some(CloseFrame {
-        code: CloseCode::Protocol,
+        code,
         reason: reason.into(),
     }));
     let _ = socket.flush();
+}
+
+fn close_protocol(socket: &mut tungstenite::WebSocket<TcpStream>, reason: &'static str) {
+    close_with_code(socket, CloseCode::Protocol, reason);
 }
 
 fn handle_client<F>(
@@ -678,7 +689,11 @@ fn handle_client<F>(
                                 eprintln!(
                                     "[thing-contract] serve_widget failed to frame CommandResult: {e}"
                                 );
-                                close_protocol(&mut socket, "failed to encode command result");
+                                close_with_code(
+                                    &mut socket,
+                                    CloseCode::Error,
+                                    "failed to encode command result",
+                                );
                                 break 'ws_loop;
                             }
                         }
@@ -687,7 +702,11 @@ fn handle_client<F>(
                         eprintln!(
                             "[thing-contract] serve_widget failed to encode CommandResult: {e}"
                         );
-                        close_protocol(&mut socket, "failed to encode command result");
+                        close_with_code(
+                            &mut socket,
+                            CloseCode::Error,
+                            "failed to encode command result",
+                        );
                         break 'ws_loop;
                     }
                 }

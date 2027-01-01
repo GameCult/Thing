@@ -99,8 +99,13 @@ function validateFieldValue(fieldPath: string, value: unknown, fieldType: FieldT
         }
         return;
       case "i64":
-        if (!((typeof value === "number" && Number.isSafeInteger(value)) || typeof value === "bigint")) {
-          throw new TypeError(`Field '${fieldPath}' expected a safe integer or bigint for i64.`);
+        if (
+          !(
+            (typeof value === "number" && Number.isSafeInteger(value)) ||
+            (typeof value === "bigint" && value >= -0x8000000000000000n && value <= 0x7fffffffffffffffn)
+          )
+        ) {
+          throw new TypeError(`Field '${fieldPath}' expected a safe integer or signed 64-bit bigint for i64.`);
         }
         return;
       case "bool":
@@ -118,11 +123,16 @@ function validateFieldValue(fieldPath: string, value: unknown, fieldType: FieldT
           throw new TypeError(`Field '${fieldPath}' expected a Uint8Array for bytes.`);
         }
         return;
-      case "object":
+      case "object": {
         if (value === null || typeof value !== "object" || Array.isArray(value)) {
           throw new TypeError(`Field '${fieldPath}' expected a non-null plain object.`);
         }
+        const proto = Object.getPrototypeOf(value);
+        if (proto !== Object.prototype && proto !== null) {
+          throw new TypeError(`Field '${fieldPath}' expected a plain object.`);
+        }
         return;
+      }
     }
   }
   if (fieldType && typeof fieldType === "object" && "list" in fieldType) {
@@ -276,7 +286,7 @@ function sendBinaryWs(socket: Duplex, bytes: Uint8Array, clients?: Set<Duplex>):
     return false;
   }
   const frame = buildServerWsFrame(0x02, bytes);
-  if (socket.writableLength + frame.length > MAX_WRITE_BUFFER_BYTES) {
+  if (socket.writableLength > 0 && socket.writableLength + frame.length > MAX_WRITE_BUFFER_BYTES) {
     clients?.delete(socket);
     socket.destroy();
     return false;
@@ -296,7 +306,40 @@ function isLoopbackHost(host: string): boolean {
 
 function isAllowedOrigin(origin: string | undefined, allowedOrigins?: readonly string[]): boolean {
   if (origin === undefined) return true;
-  if (origin.length === 0 || origin === "null" || origin.includes("@")) return false;
+  if (origin.length === 0 || origin.toLowerCase() === "null") return false;
+  if (/[\x00-\x20\x7f@\\,?#]/.test(origin)) return false;
+
+  const lower = origin.toLowerCase();
+  const schemeLen = lower.startsWith("http://") ? 7 : lower.startsWith("https://") ? 8 : 0;
+  if (schemeLen === 0) return false;
+
+  const rest = origin.slice(schemeLen);
+  if (rest.length === 0 || rest.includes("/")) return false;
+
+  let rawHost: string;
+  if (rest.startsWith("[")) {
+    const closeIdx = rest.indexOf("]");
+    if (closeIdx <= 1) return false;
+    const after = rest.slice(closeIdx + 1);
+    if (after.length > 0) {
+      if (!after.startsWith(":")) return false;
+      const portStr = after.slice(1);
+      if (!/^\d+$/.test(portStr) || Number(portStr) > 65535) return false;
+    }
+    rawHost = rest.slice(0, closeIdx + 1);
+  } else {
+    const colonIdx = rest.indexOf(":");
+    if (colonIdx >= 0) {
+      if (colonIdx === 0 || rest.indexOf(":", colonIdx + 1) >= 0) return false;
+      const portStr = rest.slice(colonIdx + 1);
+      if (!/^\d+$/.test(portStr) || Number(portStr) > 65535) return false;
+      rawHost = rest.slice(0, colonIdx);
+    } else {
+      rawHost = rest;
+    }
+  }
+  if (rawHost.length === 0) return false;
+
   let parsed: URL;
   try {
     parsed = new URL(origin);
@@ -305,10 +348,9 @@ function isAllowedOrigin(origin: string | undefined, allowedOrigins?: readonly s
   }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
   if (parsed.username !== "" || parsed.password !== "") return false;
-  if (allowedOrigins !== undefined) {
-    return allowedOrigins.includes(origin);
-  }
-  return isLoopbackHost(parsed.hostname);
+  if (rawHost.toLowerCase() !== parsed.hostname.toLowerCase()) return false;
+
+  return isLoopbackHost(parsed.hostname) || (allowedOrigins !== undefined && allowedOrigins.includes(origin));
 }
 
 function buildCloseFrame(code: number, reason = ""): Buffer {
@@ -690,6 +732,11 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
           }
           if (opcode === 0x09) {
             if (!socket.destroyed && socket.writable) {
+              if (socket.writableLength > MAX_WRITE_BUFFER_BYTES) {
+                cleanupClient();
+                socket.destroy();
+                return;
+              }
               socket.write(buildServerWsFrame(0x0a, payload));
             }
             continue;
@@ -770,6 +817,11 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
   });
 
   server.on("upgrade", (req, socket, head) => {
+    const onUpgradeError = (): void => {
+      if (!socket.destroyed) socket.destroy();
+    };
+    socket.on("error", onUpgradeError);
+
     const reqUrl = req.url ?? "/";
     if (!reqUrl.startsWith("/") || reqUrl.startsWith("//")) {
       socket.write("HTTP/1.1 400 Bad Request\r\n\r\n");
@@ -826,6 +878,7 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
     socket.write(
       `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`,
     );
+    socket.off("error", onUpgradeError);
     attachClient(socket, head);
   });
 

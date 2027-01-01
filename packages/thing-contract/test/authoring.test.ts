@@ -882,8 +882,9 @@ test("serveWidget hardens maxClients (503), Origin CSWSH (403), and default poll
     assert.match(await rawHttpUpgradeStatus(server.port, "Origin: http://localhost:5173\r\n"), /101 Switching Protocols/);
     assert.match(await rawHttpUpgradeStatus(server.port, ""), /101 Switching Protocols/);
 
-    // 2. allowedOrigins override checks
-    assert.match(await rawHttpUpgradeStatus(customOriginServer.port, "Origin: http://localhost:5173\r\n"), /403 Forbidden/);
+    // 2. allowedOrigins additive checks (loopback + exact allowedOrigins allowed; non-loopback non-allowed rejected)
+    assert.match(await rawHttpUpgradeStatus(customOriginServer.port, "Origin: http://localhost:5173\r\n"), /101 Switching Protocols/);
+    assert.match(await rawHttpUpgradeStatus(customOriginServer.port, "Origin: https://evil.example\r\n"), /403 Forbidden/);
     assert.match(await rawHttpUpgradeStatus(customOriginServer.port, "Origin: https://trusted.example\r\n"), /101 Switching Protocols/);
 
     // 3. maxClients cap (2) -> 3rd client rejected with 503 Service Unavailable
@@ -1763,8 +1764,18 @@ test("serveWidget H5b: RFC 6455 upgrade headers, runtime FieldType validation, a
   });
 
   try {
-    // 1. Runtime FieldType rejection on emit() (including bigint accepted for i64, non-object/non-bytes/non-bool rejected)
-    assert.equal(server.emit(strictRef, { ...validInitial, Count: 42n as unknown as number }), true);
+    // 1. Runtime FieldType rejection on emit() (including signed i64 bounds & plain-object checks)
+    assert.equal(server.emit(strictRef, { ...validInitial, Count: 9223372036854775807n as unknown as number }), true);
+    assert.equal(server.emit(strictRef, { ...validInitial, Count: -9223372036854775808n as unknown as number }), true);
+    assert.equal(server.emit(strictRef, { ...validInitial, Meta: Object.assign(Object.create(null), { ok: true }) }), true);
+    assert.throws(
+      () => server.emit(strictRef, { ...validInitial, Count: 9223372036854775808n as unknown as number }),
+      (err: unknown) => err instanceof TypeError && /demo\.strict\.v1\.Count/.test(err.message),
+    );
+    assert.throws(
+      () => server.emit(strictRef, { ...validInitial, Count: -9223372036854775809n as unknown as number }),
+      (err: unknown) => err instanceof TypeError && /demo\.strict\.v1\.Count/.test(err.message),
+    );
     assert.throws(
       () => server.emit(strictRef, { ...validInitial, Enabled: "yes" as never }),
       (err: unknown) => err instanceof TypeError && /demo\.strict\.v1\.Enabled/.test(err.message),
@@ -1773,10 +1784,12 @@ test("serveWidget H5b: RFC 6455 upgrade headers, runtime FieldType validation, a
       () => server.emit(strictRef, { ...validInitial, Blob: [1, 2] as never }),
       (err: unknown) => err instanceof TypeError && /demo\.strict\.v1\.Blob/.test(err.message),
     );
-    assert.throws(
-      () => server.emit(strictRef, { ...validInitial, Meta: ["not-obj"] as never }),
-      (err: unknown) => err instanceof TypeError && /demo\.strict\.v1\.Meta/.test(err.message),
-    );
+    for (const nonPlain of [["not-obj"], new Uint8Array(1), new Date(), new Map()]) {
+      assert.throws(
+        () => server.emit(strictRef, { ...validInitial, Meta: nonPlain as never }),
+        (err: unknown) => err instanceof TypeError && /demo\.strict\.v1\.Meta/.test(err.message),
+      );
+    }
 
     // 2. RFC 6455 upgrade headers: missing/wrong Sec-WebSocket-Version -> 426 + Sec-WebSocket-Version: 13
     const key = crypto.randomBytes(16).toString("base64");
@@ -1814,14 +1827,26 @@ test("serveWidget H5b: RFC 6455 upgrade headers, runtime FieldType validation, a
     );
     assert.match(dupOrigin, /^HTTP\/1\.1 403 Forbidden/);
 
-    const userInfoOrigin = await rawHttpUpgradeResponse(
-      server.port,
-      `GET / HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\nOrigin: http://user@localhost:3000\r\n\r\n`,
-    );
-    assert.match(userInfoOrigin, /^HTTP\/1\.1 403 Forbidden/);
+    // Strict RFC 6455 Origin checks: reject path/query/fragment/backslash/control/octal/decimal aliases
+    for (const badOrigin of [
+      "http://user@localhost:3000",
+      "http://localhost:3000/path",
+      "http://localhost:3000?q=1",
+      "http://localhost:3000#frag",
+      "http://localhost:3000\\evil",
+      "http://loc\talhost:3000",
+      "http://0177.0.0.1:3000",
+      "http://2130706433:3000",
+    ]) {
+      const resp = await rawHttpUpgradeResponse(
+        server.port,
+        `GET / HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\nOrigin: ${badOrigin}\r\n\r\n`,
+      );
+      assert.match(resp, /^HTTP\/1\.1 403 Forbidden/, `expected 403 for Origin: ${badOrigin}`);
+    }
 
-    // 3. Backpressure guard: <= 4 MiB frame succeeds; > MAX_WRITE_BUFFER_BYTES (4 MiB)
-    //    cleans up and destroys the client socket without leaking the client slot.
+    // 3. Backpressure guard: single > 4 MiB frame on idle reader succeeds; queued > 4 MiB
+    //    (writableLength > 0 && writableLength + frame.length > MAX_WRITE_BUFFER_BYTES) destroys client & frees slot.
     const bpServer = await serveWidget({
       providerId: "demo.h5b",
       bind: { host: "127.0.0.1", port: 0 },
@@ -1838,8 +1863,8 @@ test("serveWidget H5b: RFC 6455 upgrade headers, runtime FieldType validation, a
       });
       for (let i = 0; i < 3; i++) await nextBp();
 
-      // 3 MiB frame (< 4 MiB) is delivered cleanly
-      bpServer.emit(strictRef, { ...validInitial, Blob: new Uint8Array(3 * 1024 * 1024) });
+      // Single 5 MiB frame (> 4 MiB, < 16 MiB) on idle reader succeeds cleanly
+      bpServer.emit(strictRef, { ...validInitial, Blob: new Uint8Array(5 * 1024 * 1024) });
       const okFrame = await nextBp();
       assert.equal(okFrame.kind, "AdmitState");
 
@@ -1850,12 +1875,17 @@ test("serveWidget H5b: RFC 6455 upgrade headers, runtime FieldType validation, a
       );
       assert.match(capped, /^HTTP\/1\.1 503 Service Unavailable/);
 
-      // > 4 MiB frame trips MAX_WRITE_BUFFER_BYTES -> destroys socket & frees client slot
+      // Synchronous 3.5 MiB burst fills the OS kernel loopback window so writableLength > 0,
+      // then the next frame (> 4 MiB combined) trips MAX_WRITE_BUFFER_BYTES -> drops socket & frees slot.
       const closed = new Promise<void>((resolve) => {
         ws.addEventListener("close", () => resolve(), { once: true });
         ws.addEventListener("error", () => resolve(), { once: true });
       });
-      bpServer.emit(strictRef, { ...validInitial, Blob: new Uint8Array(4 * 1024 * 1024 + 1024) });
+      const burstBlob = new Uint8Array(3584 * 1024);
+      for (let i = 1; i <= 16; i++) {
+        burstBlob[0] = i;
+        bpServer.emit(strictRef, { ...validInitial, Blob: burstBlob });
+      }
       await Promise.race([
         closed,
         new Promise<never>((_, rej) =>

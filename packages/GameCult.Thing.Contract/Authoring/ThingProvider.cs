@@ -375,7 +375,7 @@ namespace GameCult.Thing.Contract.Authoring
                     if (!ctx.Request.IsWebSocketRequest)
                     {
                         ctx.Response.StatusCode = 400;
-                        ctx.Response.Close();
+                        TryCloseResponse(ctx.Response);
                         continue;
                     }
 
@@ -383,7 +383,7 @@ namespace GameCult.Thing.Contract.Authoring
                     {
                         ctx.Response.StatusCode = 403;
                         ctx.Response.StatusDescription = "Forbidden";
-                        ctx.Response.Close();
+                        TryCloseResponse(ctx.Response);
                         continue;
                     }
 
@@ -391,7 +391,7 @@ namespace GameCult.Thing.Contract.Authoring
                     {
                         ctx.Response.StatusCode = 503;
                         ctx.Response.StatusDescription = "Service Unavailable";
-                        ctx.Response.Close();
+                        TryCloseResponse(ctx.Response);
                         continue;
                     }
 
@@ -708,6 +708,20 @@ namespace GameCult.Thing.Contract.Authoring
             }
         }
 
+        private static void TryCloseResponse(HttpListenerResponse response)
+        {
+            try
+            {
+                response.Close();
+            }
+            catch (HttpListenerException)
+            {
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        }
+
         private static bool IsAllowedOrigin(string[]? originValues, IReadOnlyCollection<string>? allowedOrigins)
         {
             if (originValues is null || originValues.Length == 0)
@@ -725,7 +739,8 @@ namespace GameCult.Thing.Contract.Authoring
                 || string.Equals(raw, "null", StringComparison.OrdinalIgnoreCase)
                 || raw.IndexOf('@') >= 0
                 || raw.IndexOf(',') >= 0
-                || raw.Any(char.IsWhiteSpace))
+                || raw.IndexOf('\\') >= 0
+                || raw.Any(static c => char.IsControl(c) || char.IsWhiteSpace(c)))
             {
                 return false;
             }
@@ -754,14 +769,117 @@ namespace GameCult.Thing.Contract.Authoring
                 return false;
             }
 
-            var isLoopback = string.Equals(uri.Host, "localhost", StringComparison.OrdinalIgnoreCase)
-                || (IPAddress.TryParse(uri.Host, out var ip) && IPAddress.IsLoopback(ip));
+            var authority = raw.Substring(schemeSep + 3);
+            if (!TryExtractRawHost(authority, out var rawHost))
+            {
+                return false;
+            }
+
+            if (IPAddress.TryParse(uri.Host, out var parsedIp) && parsedIp.IsIPv4MappedToIPv6)
+            {
+                return false;
+            }
+
+            var isLoopback = string.Equals(rawHost, "localhost", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(rawHost, "[::1]", StringComparison.Ordinal)
+                || IsCanonicalLoopbackIpv4(rawHost);
             if (isLoopback)
             {
                 return true;
             }
 
             return allowedOrigins is not null && allowedOrigins.Contains(raw, StringComparer.Ordinal);
+        }
+
+        private static bool TryExtractRawHost(string authority, out string host)
+        {
+            host = string.Empty;
+            if (string.IsNullOrEmpty(authority))
+            {
+                return false;
+            }
+
+            if (authority[0] == '[')
+            {
+                var closeIdx = authority.IndexOf(']');
+                if (closeIdx <= 1)
+                {
+                    return false;
+                }
+
+                if (closeIdx + 1 < authority.Length)
+                {
+                    if (authority[closeIdx + 1] != ':')
+                    {
+                        return false;
+                    }
+
+                    var portStr = authority.Substring(closeIdx + 2);
+                    if (!IsValidPortDigits(portStr))
+                    {
+                        return false;
+                    }
+                }
+
+                host = authority.Substring(0, closeIdx + 1);
+                return true;
+            }
+
+            var colonIdx = authority.IndexOf(':');
+            if (colonIdx >= 0)
+            {
+                if (colonIdx == 0 || authority.IndexOf(':', colonIdx + 1) >= 0)
+                {
+                    return false;
+                }
+
+                var portStr = authority.Substring(colonIdx + 1);
+                if (!IsValidPortDigits(portStr))
+                {
+                    return false;
+                }
+
+                host = authority.Substring(0, colonIdx);
+                return host.Length > 0;
+            }
+
+            host = authority;
+            return true;
+        }
+
+        private static bool IsValidPortDigits(string portStr) =>
+            portStr.Length > 0
+            && portStr.All(static c => c >= '0' && c <= '9')
+            && ushort.TryParse(portStr, out _);
+
+        private static bool IsCanonicalLoopbackIpv4(string host)
+        {
+            var parts = host.Split('.');
+            if (parts.Length != 4)
+            {
+                return false;
+            }
+
+            for (var i = 0; i < 4; i++)
+            {
+                var part = parts[i];
+                if (part.Length == 0 || part.Length > 3)
+                {
+                    return false;
+                }
+
+                if (part.Length > 1 && part[0] == '0')
+                {
+                    return false;
+                }
+
+                if (!part.All(static c => c >= '0' && c <= '9') || !byte.TryParse(part, out _))
+                {
+                    return false;
+                }
+            }
+
+            return string.Equals(parts[0], "127", StringComparison.Ordinal);
         }
     }
 
@@ -782,38 +900,38 @@ namespace GameCult.Thing.Contract.Authoring
             if (ws is null) throw new ArgumentNullException(nameof(ws));
             _ws = ws;
 
-            await _sendLock.WaitAsync(ct).ConfigureAwait(false);
             try
             {
-                var (catalogs, contracts, states) = _provider.AttachSessionSnapshot(this);
-                var nowStamp = DateTimeOffset.UtcNow.ToString("O");
-
-                foreach (var catalog in catalogs)
+                await _sendLock.WaitAsync(ct).ConfigureAwait(false);
+                try
                 {
-                    await SendRawLockedAsync(ThingWsFrame.Encode(catalog), ct).ConfigureAwait(false);
+                    var (catalogs, contracts, states) = _provider.AttachSessionSnapshot(this);
+                    var nowStamp = DateTimeOffset.UtcNow.ToString("O");
+
+                    foreach (var catalog in catalogs)
+                    {
+                        await SendRawLockedAsync(ThingWsFrame.Encode(catalog), ct).ConfigureAwait(false);
+                    }
+
+                    foreach (var (schemaName, recordKey, payload) in contracts)
+                    {
+                        await SendRawLockedAsync(
+                            ThingWsFrame.Encode(new AdmitContractWsFrame(_provider.ProviderId, schemaName, recordKey, nowStamp, payload)),
+                            ct).ConfigureAwait(false);
+                    }
+
+                    foreach (var (schemaName, recordKey, payload) in states)
+                    {
+                        await SendRawLockedAsync(
+                            ThingWsFrame.Encode(new AdmitStateWsFrame(_provider.ProviderId, schemaName, recordKey, payload)),
+                            ct).ConfigureAwait(false);
+                    }
+                }
+                finally
+                {
+                    _sendLock.Release();
                 }
 
-                foreach (var (schemaName, recordKey, payload) in contracts)
-                {
-                    await SendRawLockedAsync(
-                        ThingWsFrame.Encode(new AdmitContractWsFrame(_provider.ProviderId, schemaName, recordKey, nowStamp, payload)),
-                        ct).ConfigureAwait(false);
-                }
-
-                foreach (var (schemaName, recordKey, payload) in states)
-                {
-                    await SendRawLockedAsync(
-                        ThingWsFrame.Encode(new AdmitStateWsFrame(_provider.ProviderId, schemaName, recordKey, payload)),
-                        ct).ConfigureAwait(false);
-                }
-            }
-            finally
-            {
-                _sendLock.Release();
-            }
-
-            try
-            {
                 await ReceiveLoopAsync(ws, ct).ConfigureAwait(false);
             }
             finally

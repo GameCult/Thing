@@ -631,12 +631,18 @@ public sealed class AuthoringTests
         Assert.That(await RawWsUpgradeStatusAsync(port, "/ws/", "https://evil.example"), Does.StartWith("HTTP/1.1 403"));
         Assert.That(await RawWsUpgradeStatusAsync(port, "/ws/", "http://localhost.evil.com"), Does.StartWith("HTTP/1.1 403"));
         Assert.That(await RawWsUpgradeStatusAsync(port, "/ws/", "http://127.0.0.1.evil.com"), Does.StartWith("HTTP/1.1 403"));
+        Assert.That(await RawWsUpgradeStatusAsync(port, "/ws/", "http://[::ffff:127.0.0.1]:3000"), Does.StartWith("HTTP/1.1 403"));
+        Assert.That(await RawWsUpgradeStatusAsync(port, "/ws/", "http://0177.0.0.1:3000"), Does.StartWith("HTTP/1.1 403"));
+        Assert.That(await RawWsUpgradeStatusAsync(port, "/ws/", "http://2130706433:3000"), Does.StartWith("HTTP/1.1 403"));
+        Assert.That(await RawWsUpgradeStatusAsync(port, "/ws/", "http://localhost:3000/path"), Does.StartWith("HTTP/1.1 403"));
         Assert.That(await RawWsUpgradeStatusAsync(port, "/ws/", "http://user@localhost:3000"), Does.StartWith("HTTP/1.1 403"));
         Assert.That(await RawWsUpgradeStatusAsync(port, "/ws/", "null"), Does.StartWith("HTTP/1.1 403"));
         Assert.That(await RawWsUpgradeStatusAsync(port, "/ws/", "ws://localhost:3000"), Does.StartWith("HTTP/1.1 403"));
         Assert.That(await RawWsUpgradeStatusAsync(port, "/ws/", "http://localhost:3000", "http://localhost:3000"), Does.StartWith("HTTP/1.1 403"));
 
         Assert.That(await RawWsUpgradeStatusAsync(port, "/ws/", "http://localhost:3000"), Does.StartWith("HTTP/1.1 101"));
+        Assert.That(await RawWsUpgradeStatusAsync(port, "/ws/", "http://127.0.0.1:3000"), Does.StartWith("HTTP/1.1 101"));
+        Assert.That(await RawWsUpgradeStatusAsync(port, "/ws/", "http://[::1]:3000"), Does.StartWith("HTTP/1.1 101"));
         Assert.That(await RawWsUpgradeStatusAsync(port, "/ws/", "https://trusted.example"), Does.StartWith("HTTP/1.1 101"));
         Assert.That(await RawWsUpgradeStatusAsync(port, "/ws/"), Does.StartWith("HTTP/1.1 101"));
 

@@ -367,7 +367,7 @@ async function main() {
 main().catch(console.error);
 ```
 
-By default, `serveWidget` refuses non-loopback hosts unless `allowNonLoopback: true` is set explicitly, caps concurrent WebSockets at `maxClients` (default `64`, returning `503 Service Unavailable` when full), enforces RFC 6455 upgrade headers (`Sec-WebSocket-Version: 13` and `Connection: Upgrade`), and allows only absent or loopback `Origin` headers unless `allowedOrigins` is specified (returning `403 Forbidden` otherwise).
+By default, `serveWidget` refuses non-loopback hosts unless `allowNonLoopback: true` is set explicitly, caps concurrent WebSockets at `maxClients` (default `64`, returning `503 Service Unavailable` when full), enforces RFC 6455 upgrade headers (`Sec-WebSocket-Version: 13` and `Connection: Upgrade`), and allows absent `Origin` headers, loopback `Origin` headers, plus any exact entries listed in `allowedOrigins` (returning `403 Forbidden` otherwise).
 
 ## Game UI patterns: live input, floating markers, and 0 ms drag-to-3D
 
