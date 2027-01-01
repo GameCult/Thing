@@ -567,60 +567,15 @@ impl ProviderConn {
         }
     }
 
-    fn fanout_store_changes(&mut self, mut modal: Option<&mut PromotedModal>) -> bool {
+    fn fanout_store_changes(&mut self, modal: Option<&mut PromotedModal>) -> bool {
         let changes = self.store.drain();
-        let mut delivered = false;
-        for change in changes {
-            let address = match &change {
-                Change::Upsert(e) => &e.address,
-                Change::Delete(a) => a,
-                Change::Refused(r) => &r.address,
-            };
-            if address.schema.as_str() == CommandResult::SCHEMA_NAME {
-                if let Some(inv_id) = extract_result_invocation_id(address.key.as_str()) {
-                    if let Some((target, _)) = self.issued_invocations.get(inv_id) {
-                        match *target {
-                            CardTarget::Card(slot_id) => {
-                                if let Some(card) =
-                                    self.cards.iter_mut().find(|c| c.slot_id == slot_id)
-                                {
-                                    if card.port_state.matches(address) {
-                                        card.port_state.queue.push_back(change);
-                                        delivered = true;
-                                    }
-                                }
-                            }
-                            CardTarget::Modal(slot_id) => {
-                                if let Some(m) = modal.as_deref_mut() {
-                                    if m.conn_id == self.conn_id
-                                        && m.card.slot_id == slot_id
-                                        && m.card.port_state.matches(address)
-                                    {
-                                        m.card.port_state.queue.push_back(change);
-                                        delivered = true;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                continue;
-            }
-
-            for card in &mut self.cards {
-                if card.port_state.matches(address) {
-                    card.port_state.queue.push_back(change.clone());
-                    delivered = true;
-                }
-            }
-            if let Some(m) = modal.as_deref_mut() {
-                if m.conn_id == self.conn_id && m.card.port_state.matches(address) {
-                    m.card.port_state.queue.push_back(change);
-                    delivered = true;
-                }
-            }
-        }
-        delivered
+        route_changes(
+            &self.issued_invocations,
+            self.conn_id,
+            &mut self.cards,
+            modal,
+            changes,
+        )
     }
 
     fn reconcile_manifest_cards(&mut self, manifest: &WidgetManifest, window_focused: bool) {
@@ -995,6 +950,106 @@ struct PlacedTileEntry {
     is_error: bool,
     reconnecting_overlay: bool,
     rect: Rect,
+}
+
+fn route_changes(
+    issued_invocations: &BoundedInvocationMap,
+    conn_id: u64,
+    cards: &mut [CardSlot],
+    mut modal: Option<&mut PromotedModal>,
+    changes: impl IntoIterator<Item = Change>,
+) -> bool {
+    let mut delivered = false;
+    for change in changes {
+        let address = match &change {
+            Change::Upsert(e) => &e.address,
+            Change::Delete(a) => a,
+            Change::Refused(r) => &r.address,
+        };
+        if address.schema.as_str() == CommandResult::SCHEMA_NAME {
+            if let Some(inv_id) = extract_result_invocation_id(address.key.as_str()) {
+                if let Some((target, _)) = issued_invocations.get(inv_id) {
+                    match *target {
+                        CardTarget::Card(slot_id) => {
+                            if let Some(card) = cards.iter_mut().find(|c| c.slot_id == slot_id) {
+                                if card.port_state.matches(address) {
+                                    card.port_state.queue.push_back(change);
+                                    delivered = true;
+                                }
+                            }
+                        }
+                        CardTarget::Modal(slot_id) => {
+                            if let Some(m) = modal.as_deref_mut() {
+                                if m.conn_id == conn_id
+                                    && m.card.slot_id == slot_id
+                                    && m.card.port_state.matches(address)
+                                {
+                                    m.card.port_state.queue.push_back(change);
+                                    delivered = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+
+        for card in cards.iter_mut() {
+            if card.port_state.matches(address) {
+                card.port_state.queue.push_back(change.clone());
+                delivered = true;
+            }
+        }
+        if let Some(m) = modal.as_deref_mut() {
+            if m.conn_id == conn_id && m.card.port_state.matches(address) {
+                m.card.port_state.queue.push_back(change);
+                delivered = true;
+            }
+        }
+    }
+    delivered
+}
+
+fn admit_local_failed_result(
+    store: &mut RecordStore,
+    card: &mut CardSlot,
+    inv: &thing_contract::CommandInvocation,
+    provider: &str,
+    reason: &str,
+) -> Result<Vec<Change>, String> {
+    let result = CommandResult::failed(inv, thing_contract::Seq::first(), reason);
+    let (result_key, result_payload) =
+        wire::encode_result(&result).map_err(|e| format!("result encode failed: {e}"))?;
+    let stored_at = if thing_contract::is_timestamp_text(&inv.issued_at) {
+        inv.issued_at.as_str()
+    } else {
+        "2026-01-01T00:00:00Z"
+    };
+    let address = Address {
+        provider: provider.to_owned(),
+        schema: CommandResult::SCHEMA_NAME.to_owned(),
+        key: result_key.clone(),
+    };
+    store.admit_contract_checked(address.clone(), result_payload, stored_at, |record| {
+        verify_contract_record(provider, &result_key, record)
+    })?;
+    let mut extra_changes = Vec::new();
+    for change in store.drain() {
+        let addr = match &change {
+            Change::Upsert(e) => &e.address,
+            Change::Delete(a) => a,
+            Change::Refused(r) => &r.address,
+        };
+        if addr == &address {
+            if card.port_state.matches(addr) {
+                card.port_state.queue.push_back(change);
+            }
+        } else {
+            extra_changes.push(change);
+        }
+    }
+    Ok(extra_changes)
 }
 
 pub struct AnsuzHost {
@@ -2670,6 +2725,7 @@ impl AnsuzHost {
                         }
                     }
 
+                    let mut extra_changes = Vec::new();
                     for inv in &output.outbound {
                         let provider = provider_of_surface_key(&inv.surface_key).ok_or_else(|| {
                             format!(
@@ -2684,25 +2740,57 @@ impl AnsuzHost {
                             payload,
                         })
                         .map_err(|e| format!("outbound ws encode failed: {e}"))?;
-                        let mut sent_ok = true;
-                        if connected {
-                            if let Some(tx) = &conn.outbound_tx {
-                                if let Err(err) = tx.try_send(ws_bytes.clone()) {
-                                    log::warn!(
-                                        "dropping outbound 0x10 frame on conn {conn_id} (queue full/closed): {err}"
+                        if !connected {
+                            extra_changes.extend(admit_local_failed_result(
+                                &mut conn.store,
+                                card,
+                                inv,
+                                provider,
+                                "disconnected",
+                            )?);
+                            next_wake = Some(match next_wake {
+                                Some(cur) if cur.0 <= now_ms => cur,
+                                _ => Timestamp(now_ms),
+                            });
+                        } else if let Some(tx) = &conn.outbound_tx {
+                            match tx.try_send(ws_bytes.clone()) {
+                                Ok(()) => {
+                                    conn.issued_invocations.insert(
+                                        inv.invocation_id.clone(),
+                                        CardTarget::Card(slot_id),
+                                        provider.to_owned(),
                                     );
-                                    sent_ok = false;
+                                    outbound_frames.push((*conn_id, ws_bytes));
+                                }
+                                Err(err) => {
+                                    let reason = match err {
+                                        mpsc::TrySendError::Full(_) => "outbound queue full",
+                                        mpsc::TrySendError::Disconnected(_) => "disconnected",
+                                    };
+                                    log::warn!(
+                                        "dropping outbound 0x10 frame on conn {conn_id} ({reason}): {err}"
+                                    );
+                                    extra_changes.extend(admit_local_failed_result(
+                                        &mut conn.store,
+                                        card,
+                                        inv,
+                                        provider,
+                                        reason,
+                                    )?);
+                                    next_wake = Some(match next_wake {
+                                        Some(cur) if cur.0 <= now_ms => cur,
+                                        _ => Timestamp(now_ms),
+                                    });
                                 }
                             }
-                        }
-                        if sent_ok {
+                        } else {
                             conn.issued_invocations.insert(
                                 inv.invocation_id.clone(),
                                 CardTarget::Card(slot_id),
                                 provider.to_owned(),
                             );
+                            outbound_frames.push((*conn_id, ws_bytes));
                         }
-                        outbound_frames.push((*conn_id, ws_bytes));
                     }
 
                     layout_entries.push(PlacedTileEntry {
@@ -2715,6 +2803,15 @@ impl AnsuzHost {
                         reconnecting_overlay: !connected,
                         rect: tile.rect,
                     });
+                    if !extra_changes.is_empty() {
+                        route_changes(
+                            &conn.issued_invocations,
+                            *conn_id,
+                            &mut conn.cards,
+                            self.modal.as_mut(),
+                            extra_changes,
+                        );
+                    }
                 }
                 TileItem::Placeholder {
                     conn_id,
@@ -2768,6 +2865,7 @@ impl AnsuzHost {
                 modal_ime = output.ime;
                 modal_confirming = modal.card.core.confirming().map(NativeConfirming::from);
 
+                let mut extra_changes = Vec::new();
                 for inv in &output.outbound {
                     let provider = provider_of_surface_key(&inv.surface_key).ok_or_else(|| {
                         format!(
@@ -2782,25 +2880,67 @@ impl AnsuzHost {
                         payload,
                     })
                     .map_err(|e| format!("outbound ws encode failed: {e}"))?;
-                    let mut sent_ok = true;
-                    if conn.is_connected() {
-                        if let Some(tx) = &conn.outbound_tx {
-                            if let Err(err) = tx.try_send(ws_bytes.clone()) {
-                                log::warn!(
-                                    "dropping outbound 0x10 frame on modal conn {conn_id} (queue full/closed): {err}"
+                    let connected = conn.is_connected();
+                    if !connected {
+                        extra_changes.extend(admit_local_failed_result(
+                            &mut conn.store,
+                            &mut modal.card,
+                            inv,
+                            provider,
+                            "disconnected",
+                        )?);
+                        next_wake = Some(match next_wake {
+                            Some(cur) if cur.0 <= now_ms => cur,
+                            _ => Timestamp(now_ms),
+                        });
+                    } else if let Some(tx) = &conn.outbound_tx {
+                        match tx.try_send(ws_bytes.clone()) {
+                            Ok(()) => {
+                                conn.issued_invocations.insert(
+                                    inv.invocation_id.clone(),
+                                    CardTarget::Modal(modal.card.slot_id),
+                                    provider.to_owned(),
                                 );
-                                sent_ok = false;
+                                outbound_frames.push((conn_id, ws_bytes));
+                            }
+                            Err(err) => {
+                                let reason = match err {
+                                    mpsc::TrySendError::Full(_) => "outbound queue full",
+                                    mpsc::TrySendError::Disconnected(_) => "disconnected",
+                                };
+                                log::warn!(
+                                    "dropping outbound 0x10 frame on modal conn {conn_id} ({reason}): {err}"
+                                );
+                                extra_changes.extend(admit_local_failed_result(
+                                    &mut conn.store,
+                                    &mut modal.card,
+                                    inv,
+                                    provider,
+                                    reason,
+                                )?);
+                                next_wake = Some(match next_wake {
+                                    Some(cur) if cur.0 <= now_ms => cur,
+                                    _ => Timestamp(now_ms),
+                                });
                             }
                         }
-                    }
-                    if sent_ok {
+                    } else {
                         conn.issued_invocations.insert(
                             inv.invocation_id.clone(),
                             CardTarget::Modal(modal.card.slot_id),
                             provider.to_owned(),
                         );
+                        outbound_frames.push((conn_id, ws_bytes));
                     }
-                    outbound_frames.push((conn_id, ws_bytes));
+                }
+                if !extra_changes.is_empty() {
+                    route_changes(
+                        &conn.issued_invocations,
+                        conn_id,
+                        &mut conn.cards,
+                        Some(&mut modal),
+                        extra_changes,
+                    );
                 }
             }
             self.modal = Some(modal);
@@ -5322,10 +5462,323 @@ mod tests {
         assert!(host.on_pointer_down((rect.x + 10.0, rect.y + 10.0), (1280.0, 760.0), PointerButton::Primary, mods));
         assert!(host.on_pointer_up((rect.x + 10.0, rect.y + 10.0), (1280.0, 760.0), PointerButton::Primary, mods, false));
         let out = host.frame(110, 1280.0, 760.0, 1.0).unwrap();
-        assert!(!out.outbound_frames.is_empty(), "button click must attempt outbound 0x10");
+        assert!(
+            out.outbound_frames.is_empty(),
+            "dropped Full outbound frame must not push to outbound_frames"
+        );
         assert!(
             host.provider(1).unwrap().issued_invocations.is_empty(),
             "dropped Full outbound frame must not leave dangling entry in issued_invocations"
+        );
+    }
+
+    #[test]
+    fn disconnected_or_full_outbound_immediately_fails_and_unlocks_disabled() {
+        use thing_contract::{
+            ColorRef, InteractionStyles, Outcome, StaticFillPaint, StaticSolidFill, StyleOverride,
+        };
+
+        let disabled_rgb = build::rgba_u8(99, 99, 99, 255);
+        let with_disabled_style = |mut doc: SurfaceDocument| -> SurfaceDocument {
+            if let Node::Box(root) = &mut doc.root {
+                if let Node::Button(btn) = &mut root.children[0] {
+                    btn.common.states = Some(InteractionStyles {
+                        hover: None,
+                        active: None,
+                        focus: None,
+                        disabled: Some(StyleOverride {
+                            background: Some(StaticFillPaint::Solid(StaticSolidFill {
+                                color: ColorRef::Rgba(disabled_rgb),
+                            })),
+                            border: None,
+                            radii: None,
+                            shadow: None,
+                            opacity: None,
+                            text_color: None,
+                            path_fill: None,
+                            path_stroke_paint: None,
+                            cursor: None,
+                        }),
+                        drag_over: None,
+                        dragging: None,
+                        selected: None,
+                    });
+                }
+            }
+            doc
+        };
+        let disabled_btn_doc = with_disabled_style(button_surface("prov.a", "alpha", "Alpha", None, None));
+        let disabled_modal_doc = with_disabled_style(button_surface("prov.a", "modal", "Modal", None, None));
+        let has_disabled_fill = |ir: &RenderIr| -> bool {
+            ir.ops.iter().any(|op| {
+                matches!(
+                    op,
+                    RenderOp::FillRect {
+                        fill: FillPaint::Solid(c),
+                        ..
+                    } if *c == disabled_rgb
+                )
+            })
+        };
+
+        // 1. Disconnected with outbound_tx: Some(...) emits local CommandResult::failed("disconnected")
+        //    and unlocks :disabled on the very next frame (without waiting 15s).
+        let mut host = two_provider_host();
+        let (tx, rx) = mpsc::sync_channel(4);
+        host.provider_mut(1).unwrap().set_outbound_sender(Some(tx));
+        let sk = admit_surface(&mut host, 1, &disabled_btn_doc);
+        admit_manifest(
+            &mut host,
+            1,
+            &WidgetManifest::new("prov.a", "A")
+                .add_widget("a", "Alpha", &sk, WidgetSpan::s2x1(), 0)
+                .unwrap(),
+        );
+        host.frame(100, 1280.0, 760.0, 1.0).unwrap();
+        let rect = host.last_layout[0].rect;
+        let mods = Modifiers::default();
+
+        // Queue button click directly into card pending events, then disconnect before frame().
+        host.provider_mut(1).unwrap().cards[0].push_event(InputEvent::PointerDown {
+            at: (10.0, 10.0),
+            button: PointerButton::Primary,
+            modifiers: mods,
+        });
+        host.provider_mut(1).unwrap().cards[0].push_event(InputEvent::PointerUp {
+            at: (10.0, 10.0),
+            button: PointerButton::Primary,
+            modifiers: mods,
+        });
+        host.provider_mut(1).unwrap().conn_state = ConnState::Reconnecting {
+            since: Instant::now(),
+            last_error: "drop".into(),
+        };
+        let f_disc = host.frame(110, 1280.0, 760.0, 1.0).unwrap();
+        assert!(f_disc.outbound_frames.is_empty());
+        assert!(rx.try_recv().is_err());
+        assert!(host.provider(1).unwrap().issued_invocations.is_empty());
+        assert!(has_disabled_fill(&f_disc.ir), "card enters :disabled on issuing frame");
+        assert_eq!(
+            f_disc.next_wake,
+            Some(Timestamp(110)),
+            "local disconnected failure must schedule immediate wakeup instead of 15s timeout"
+        );
+
+        // Verify local CommandResult::failed("disconnected") is in conn.store.
+        let results = host.provider(1).unwrap().store.list(&thing_core::port::Prefix {
+            provider: "prov.a".into(),
+            schema: CommandResult::SCHEMA_NAME.into(),
+            key_prefix: "thing:result:".into(),
+        });
+        assert_eq!(results.len(), 1);
+        match &results[0] {
+            Lookup::Present(entry) => match &entry.record {
+                Record::Result(res) => match res.outcome() {
+                    Outcome::Failed(msg) => assert_eq!(msg.reason.as_str(), "disconnected"),
+                    other => panic!("expected Outcome::Failed, got {other:?}"),
+                },
+                other => panic!("unexpected record {other:?}"),
+            },
+            other => panic!("unexpected lookup {other:?}"),
+        }
+
+        // Next frame (even 16 ms later, far below 15_000 ms timeout) unlocks :disabled!
+        let f_unlocked = host.frame(126, 1280.0, 760.0, 1.0).unwrap();
+        assert!(!has_disabled_fill(&f_unlocked.ir), ":disabled must unlock on the very next frame");
+
+        // 2. Full outbound_tx emits CommandResult::failed("outbound queue full") and unlocks :disabled,
+        //    so draining the channel and clicking again immediately dispatches a new command.
+        let (tx_full, rx_full) = mpsc::sync_channel(1);
+        tx_full.try_send(vec![0x10]).unwrap();
+        host.provider_mut(1).unwrap().set_outbound_sender(Some(tx_full));
+        host.provider_mut(1).unwrap().conn_state = ConnState::Connected;
+        host.frame(130, 1280.0, 760.0, 1.0).unwrap();
+
+        assert!(host.on_pointer_down((rect.x + 10.0, rect.y + 10.0), (1280.0, 760.0), PointerButton::Primary, mods));
+        assert!(host.on_pointer_up((rect.x + 10.0, rect.y + 10.0), (1280.0, 760.0), PointerButton::Primary, mods, false));
+        let f_full = host.frame(140, 1280.0, 760.0, 1.0).unwrap();
+        assert!(f_full.outbound_frames.is_empty());
+        assert!(host.provider(1).unwrap().issued_invocations.is_empty());
+        assert!(has_disabled_fill(&f_full.ir));
+        assert_eq!(
+            f_full.next_wake,
+            Some(Timestamp(140)),
+            "local full-queue failure must schedule immediate wakeup instead of 15s timeout"
+        );
+
+        let f_full_unlocked = host.frame(156, 1280.0, 760.0, 1.0).unwrap();
+        assert!(!has_disabled_fill(&f_full_unlocked.ir), "full-queue failure must unlock :disabled on next frame");
+
+        // Drain full queue and click again at t=170 -> immediately succeeds!
+        let _ = rx_full.try_recv().unwrap();
+        assert!(host.on_pointer_down((rect.x + 10.0, rect.y + 10.0), (1280.0, 760.0), PointerButton::Primary, mods));
+        assert!(host.on_pointer_up((rect.x + 10.0, rect.y + 10.0), (1280.0, 760.0), PointerButton::Primary, mods, false));
+        let f_retry = host.frame(170, 1280.0, 760.0, 1.0).unwrap();
+        assert_eq!(f_retry.outbound_frames.len(), 1);
+        assert!(rx_full.try_recv().is_ok());
+
+        // 3. Modal loop: disconnected modal also admits CommandResult::failed("disconnected") immediately.
+        let modal_key = admit_surface(&mut host, 1, &disabled_modal_doc);
+        admit_manifest(
+            &mut host,
+            1,
+            &WidgetManifest::new("prov.a", "A")
+                .add_widget("a", "Alpha", &sk, WidgetSpan::s2x1(), 0)
+                .unwrap()
+                .allow_modal(&modal_key)
+                .unwrap(),
+        );
+        host.open_modal_surface(1, &modal_key).unwrap();
+        host.frame(180, 1280.0, 760.0, 1.0).unwrap();
+        host.modal
+            .as_mut()
+            .unwrap()
+            .card
+            .push_event(InputEvent::PointerDown {
+                at: (10.0, 10.0),
+                button: PointerButton::Primary,
+                modifiers: mods,
+            });
+        host.modal
+            .as_mut()
+            .unwrap()
+            .card
+            .push_event(InputEvent::PointerUp {
+                at: (10.0, 10.0),
+                button: PointerButton::Primary,
+                modifiers: mods,
+            });
+        host.provider_mut(1).unwrap().conn_state = ConnState::Offline;
+        let issued_before_modal = host.provider(1).unwrap().issued_invocations.len();
+        let f_modal_disc = host.frame(190, 1280.0, 760.0, 1.0).unwrap();
+        assert!(f_modal_disc.outbound_frames.is_empty());
+        assert_eq!(host.provider(1).unwrap().issued_invocations.len(), issued_before_modal);
+        assert_eq!(
+            f_modal_disc.next_wake,
+            Some(Timestamp(190)),
+            "modal disconnected failure must schedule immediate wakeup instead of 15s timeout"
+        );
+        assert!(
+            has_disabled_fill(&host.modal.as_ref().unwrap().card.last_ir),
+            "modal enters :disabled on issuing frame"
+        );
+        let _f_modal_unlocked = host.frame(206, 1280.0, 760.0, 1.0).unwrap();
+        assert!(
+            !has_disabled_fill(&host.modal.as_ref().unwrap().card.last_ir),
+            "modal :disabled must unlock on next frame"
+        );
+
+        // 4. Dropped-receiver TrySendError::Disconnected emits "disconnected" (not "outbound queue full").
+        let mut host_closed = two_provider_host();
+        let (tx_closed, rx_closed) = mpsc::sync_channel(4);
+        drop(rx_closed);
+        host_closed.provider_mut(1).unwrap().set_outbound_sender(Some(tx_closed));
+        let sk_closed = admit_surface(&mut host_closed, 1, &disabled_btn_doc);
+        admit_manifest(
+            &mut host_closed,
+            1,
+            &WidgetManifest::new("prov.a", "A")
+                .add_widget("a", "Alpha", &sk_closed, WidgetSpan::s2x1(), 0)
+                .unwrap(),
+        );
+        host_closed.frame(210, 1280.0, 760.0, 1.0).unwrap();
+        let rect_closed = host_closed.last_layout[0].rect;
+        assert!(host_closed.on_pointer_down((rect_closed.x + 10.0, rect_closed.y + 10.0), (1280.0, 760.0), PointerButton::Primary, mods));
+        assert!(host_closed.on_pointer_up((rect_closed.x + 10.0, rect_closed.y + 10.0), (1280.0, 760.0), PointerButton::Primary, mods, false));
+        let f_closed = host_closed.frame(220, 1280.0, 760.0, 1.0).unwrap();
+        assert!(f_closed.outbound_frames.is_empty());
+        assert_eq!(f_closed.next_wake, Some(Timestamp(220)));
+        assert!(host_closed.provider(1).unwrap().issued_invocations.is_empty());
+        let after_closed = host_closed.provider(1).unwrap().store.list(&thing_core::port::Prefix {
+            provider: "prov.a".into(),
+            schema: CommandResult::SCHEMA_NAME.into(),
+            key_prefix: "thing:result:".into(),
+        });
+        assert_eq!(after_closed.len(), 1);
+        assert!(after_closed.iter().any(|l| matches!(
+            l,
+            Lookup::Present(e) if matches!(&e.record, Record::Result(r) if !r.invocation_id().is_empty() && matches!(r.outcome(), Outcome::Failed(f) if f.reason == "disconnected"))
+        )));
+    }
+
+    #[test]
+    fn admit_local_failed_result_preserves_pending_store_changes_for_sibling_card() {
+        let mut host = two_provider_host();
+        let (tx_closed, rx_closed) = mpsc::sync_channel(4);
+        drop(rx_closed);
+        host.provider_mut(1).unwrap().set_outbound_sender(Some(tx_closed));
+
+        host.provider_mut(1)
+            .unwrap()
+            .store
+            .register_schema(
+                "sibling.state.v1".into(),
+                vec![SchemaCatalogMember {
+                    slot: 0,
+                    member_name: "status".into(),
+                    type_name: "System.String".into(),
+                    is_reference: false,
+                    is_many: false,
+                    target_schema_name: None,
+                    is_name: false,
+                    index_alias: None,
+                }],
+            )
+            .unwrap();
+        host.provider_mut(1)
+            .unwrap()
+            .store
+            .admit_registered_state(
+                Address {
+                    provider: "prov.a".into(),
+                    schema: "sibling.state.v1".into(),
+                    key: "s1".into(),
+                },
+                rmp_serde::to_vec(&vec!["initial"]).unwrap(),
+            );
+
+        let btn_doc = button_surface("prov.a", "btn", "Btn", None, None);
+        let state_doc = button_surface(
+            "prov.a",
+            "sib",
+            "Sib",
+            Some(("sibling.state.v1", "s1", "status", None)),
+            None,
+        );
+        let sk_btn = admit_surface(&mut host, 1, &btn_doc);
+        let sk_sib = admit_surface(&mut host, 1, &state_doc);
+        admit_manifest(
+            &mut host,
+            1,
+            &WidgetManifest::new("prov.a", "A")
+                .add_widget("a_sib", "Sib", &sk_sib, WidgetSpan::s2x1(), 0)
+                .unwrap()
+                .add_widget("b_btn", "Btn", &sk_btn, WidgetSpan::s2x1(), 1)
+                .unwrap(),
+        );
+        host.frame(100, 1280.0, 760.0, 1.0).unwrap();
+
+        // Click card 1 (button, runs after sibling card 0) AND queue an un-fanned state change
+        // in conn.store BEFORE frame().
+        let btn_rect = host.provider(1).unwrap().cards[1].last_rect.unwrap();
+        let mods = Modifiers::default();
+        assert!(host.on_pointer_down((btn_rect.x + 10.0, btn_rect.y + 10.0), (1280.0, 760.0), PointerButton::Primary, mods));
+        assert!(host.on_pointer_up((btn_rect.x + 10.0, btn_rect.y + 10.0), (1280.0, 760.0), PointerButton::Primary, mods, false));
+        let sib_addr = Address {
+            provider: "prov.a".into(),
+            schema: "sibling.state.v1".into(),
+            key: "s1".into(),
+        };
+        host.provider_mut(1)
+            .unwrap()
+            .store
+            .admit_registered_state(sib_addr.clone(), rmp_serde::to_vec(&vec!["pending-update"]).unwrap());
+
+        host.frame(110, 1280.0, 760.0, 1.0).unwrap();
+        assert_eq!(
+            host.provider(1).unwrap().cards[0].port_state.queue.len(),
+            1,
+            "pending state change in conn.store must not be discarded by admit_local_failed_result"
         );
     }
 }

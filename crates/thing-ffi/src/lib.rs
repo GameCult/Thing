@@ -12,7 +12,7 @@ use thing_core::command::{HostEffect, Resume};
 use thing_core::diagnostic::Code;
 use thing_core::input::{InputEvent, Key, Modifiers, PointerButton, WheelUnit};
 use thing_core::layout::{FontId, Rect};
-use thing_core::port::{Address, IdSource};
+use thing_core::port::{Address, IdSource, Record};
 use thing_core::render::{Affine2D, CornerRadii, DropShadow, RenderIr};
 use thing_core::theme::{TextStyle, Theme};
 use thing_core::time::Timestamp;
@@ -2342,6 +2342,82 @@ pub unsafe extern "C" fn thing_host_register_schema(
     })
 }
 
+fn verify_contract_record(
+    provider_id: &str,
+    record_key: &str,
+    record: &Record,
+) -> Result<(), String> {
+    match record {
+        Record::Surface(doc) => {
+            if doc.provider_id.as_str() != provider_id {
+                return Err(format!(
+                    "surface provider_id {:?} does not match envelope provider {:?}",
+                    doc.provider_id.as_str(),
+                    provider_id
+                ));
+            }
+            if doc.record_key() != record_key {
+                return Err(format!(
+                    "surface record_key {:?} does not match envelope key {:?}",
+                    doc.record_key(),
+                    record_key
+                ));
+            }
+            Ok(())
+        }
+        Record::Composition(doc) => {
+            if doc.publisher != provider_id {
+                return Err(format!(
+                    "composition publisher {:?} does not match envelope provider {:?}",
+                    doc.publisher, provider_id
+                ));
+            }
+            if doc.record_key() != record_key {
+                return Err(format!(
+                    "composition record_key {:?} does not match envelope key {:?}",
+                    doc.record_key(),
+                    record_key
+                ));
+            }
+            Ok(())
+        }
+        Record::Catalog(doc) => {
+            if doc.provider_id.as_str() != provider_id {
+                return Err(format!(
+                    "catalog provider_id {:?} does not match envelope provider {:?}",
+                    doc.provider_id.as_str(),
+                    provider_id
+                ));
+            }
+            if doc.record_key() != record_key {
+                return Err(format!(
+                    "catalog record_key {:?} does not match envelope key {:?}",
+                    doc.record_key(),
+                    record_key
+                ));
+            }
+            Ok(())
+        }
+        Record::Result(doc) => {
+            if provider_id.is_empty() {
+                return Err("result envelope provider_id cannot be empty".into());
+            }
+            if doc.invocation_id().is_empty() {
+                return Err("result invocation_id cannot be empty".into());
+            }
+            if doc.record_key() != record_key {
+                return Err(format!(
+                    "result record_key {:?} does not match envelope key {:?}",
+                    doc.record_key(),
+                    record_key
+                ));
+            }
+            Ok(())
+        }
+        Record::State { .. } => Err("state record is not a contract record".into()),
+    }
+}
+
 /// # Safety
 /// `host` must be valid; every pointer/length pair must point to readable bytes for its length.
 #[unsafe(no_mangle)]
@@ -2370,7 +2446,9 @@ pub unsafe extern "C" fn thing_host_admit_contract(
             key: key.to_string(),
         };
         host.store
-            .admit_contract_checked(address, payload.to_vec(), stored_at, |_| Ok(()))
+            .admit_contract_checked(address, payload.to_vec(), stored_at, |record| {
+                verify_contract_record(provider, key, record)
+            })
             .map_err(|detail| {
                 if !is_contract(schema) {
                     FfiError::InvalidArg(detail)

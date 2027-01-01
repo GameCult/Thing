@@ -3,7 +3,7 @@
 //! Allocates all GPU buffers unmapped and updates them via `queue.write_buffer` /
 //! `queue.write_texture` to avoid DX12 TDR stalls.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -284,6 +284,7 @@ pub struct HbGpuWgpuRenderer {
     render_batches: Vec<RenderBatch>,
     pub image_cache: ImageCache,
     uploaded_images: HashMap<u32, wgpu::BindGroup>,
+    deferred_image_evictions: Vec<u32>,
     uploaded_bitmaps: HashMap<u32, wgpu::BindGroup>,
 }
 
@@ -503,6 +504,7 @@ impl HbGpuWgpuRenderer {
             render_batches: Vec::new(),
             image_cache: ImageCache::default(),
             uploaded_images: HashMap::new(),
+            deferred_image_evictions: Vec::new(),
             uploaded_bitmaps: HashMap::new(),
         }
     }
@@ -973,6 +975,16 @@ impl HbGpuWgpuRenderer {
         self.cpu_stops.clear();
         self.render_batches.clear();
 
+        // Drain image evictions deferred from the previous frame and any out-of-band evictions
+        // before resolving this frame's image instances.
+        for evicted_id in self.deferred_image_evictions.drain(..) {
+            self.uploaded_images.remove(&evicted_id);
+        }
+        for evicted_id in self.image_cache.take_evicted() {
+            self.uploaded_images.remove(&evicted_id);
+        }
+        let mut used_image_ids: HashSet<u32> = HashSet::new();
+
         self.cpu_clips.extend(frame.clips.iter().map(|c| GpuClipEntry {
             rect: [c.rect.x, c.rect.y, c.rect.w, c.rect.h],
             radii: [c.radii.tl, c.radii.tr, c.radii.br, c.radii.bl],
@@ -1071,6 +1083,7 @@ impl HbGpuWgpuRenderer {
                             .and_then(|img| frame.str(img.uri))
                             .and_then(|uri| self.image_cache.resolve(uri));
                         if let Some((tex_id, _)) = resolved {
+                            used_image_ids.insert(tex_id);
                             if let std::collections::hash_map::Entry::Vacant(e) =
                                 self.uploaded_images.entry(tex_id)
                             {
@@ -1128,7 +1141,11 @@ impl HbGpuWgpuRenderer {
         }
 
         for evicted_id in self.image_cache.take_evicted() {
-            self.uploaded_images.remove(&evicted_id);
+            if used_image_ids.contains(&evicted_id) {
+                self.deferred_image_evictions.push(evicted_id);
+            } else {
+                self.uploaded_images.remove(&evicted_id);
+            }
         }
     }
 
@@ -2068,5 +2085,125 @@ mod tests {
         );
         let _ = renderer.image_cache.take_evicted();
         assert!(renderer.uploaded_bitmaps.contains_key(&42));
+    }
+
+    #[test]
+    fn same_frame_image_eviction_defers_bind_group_removal_to_next_frame() {
+        let Some((device, queue)) = create_headless_device() else {
+            return;
+        };
+        let mut renderer = HbGpuWgpuRenderer::new(&device, &queue, wgpu::TextureFormat::Rgba8UnormSrgb);
+        // Cap at 8 bytes (two 1x1 RGBA images); a 3rd 1x1 image in the same frame evicts the 1st.
+        renderer.image_cache = ImageCache::with_limits(None, 8);
+        let theme = Theme::std();
+        let colors = LoweringColors::from_theme(&theme);
+
+        // 1x1 RGBA PNGs (3 distinct URIs so image_cache doesn't dedup them).
+        let make_1x1_png_uri = |rgba: [u8; 4]| -> String {
+            const B64: &[u8; 64] =
+                b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+            let mut png_bytes = Vec::new();
+            {
+                let mut enc = png::Encoder::new(&mut png_bytes, 1, 1);
+                enc.set_color(png::ColorType::Rgba);
+                enc.set_depth(png::BitDepth::Eight);
+                let mut writer = enc.write_header().unwrap();
+                writer.write_image_data(&rgba).unwrap();
+            }
+            let mut out = String::from("data:image/png;base64,");
+            for chunk in png_bytes.chunks(3) {
+                let b0 = chunk[0] as usize;
+                let b1 = *chunk.get(1).unwrap_or(&0) as usize;
+                let b2 = *chunk.get(2).unwrap_or(&0) as usize;
+                let n = (b0 << 16) | (b1 << 8) | b2;
+                out.push(B64[(n >> 18) & 63] as char);
+                out.push(B64[(n >> 12) & 63] as char);
+                out.push(if chunk.len() > 1 { B64[(n >> 6) & 63] as char } else { '=' });
+                out.push(if chunk.len() > 2 { B64[n & 63] as char } else { '=' });
+            }
+            out
+        };
+
+        let uri1 = make_1x1_png_uri([255, 0, 0, 255]);
+        let uri2 = make_1x1_png_uri([0, 255, 0, 255]);
+        let uri3 = make_1x1_png_uri([0, 0, 255, 255]);
+
+        let mut strings = String::new();
+        let push_span = |s: &mut String, val: &str| -> thing_core::render::IrSpan<u8> {
+            let start = s.len() as u32;
+            s.push_str(val);
+            thing_core::render::IrSpan::new(start, val.len() as u32)
+        };
+        let s1 = push_span(&mut strings, &uri1);
+        let s2 = push_span(&mut strings, &uri2);
+        let s3 = push_span(&mut strings, &uri3);
+
+        let mk_img_inst = |idx: u32| GpuInstance {
+            bounds: [0.0, 0.0, 16.0, 16.0],
+            radii: [0.0; 4],
+            transform: thing_core::render::Affine2D::IDENTITY,
+            color: [1.0; 4],
+            opacity: 1.0,
+            stroke_width: 0.0,
+            shadow_blur_px: 0.0,
+            atlas_offset: 0,
+            flags: 0,
+            data_offset: idx,
+            data_len: 0,
+            gradient: [0.0; 4],
+        };
+        let mk_img = |uri| thing_hbgpu::GpuImage {
+            uri,
+            alt: thing_core::render::IrSpan::EMPTY,
+        };
+
+        let frame1 = GpuFrame {
+            atlas_layout: AtlasLayout::Linear,
+            atlas_epoch: 1,
+            batches: vec![thing_hbgpu::GpuBatch {
+                kind: GpuBatchKind::Image,
+                start: 0,
+                count: 3,
+                atlas_epoch: 1,
+                scissor: None,
+                clip_id: None,
+            }],
+            instances: vec![mk_img_inst(0), mk_img_inst(1), mk_img_inst(2)],
+            clips: Vec::new(),
+            stops: Vec::new(),
+            strings,
+            images: vec![mk_img(s1), mk_img(s2), mk_img(s3)],
+            embeds: Vec::new(),
+            bitmap_uploads: Vec::new(),
+            bitmap_staging: Vec::new(),
+        };
+
+        renderer.pack_frame(&device, &queue, &frame1, &colors, 64, 64, 1.0, None);
+        // Image 0 was evicted mid-frame by image 2, yet its BindGroup MUST remain in uploaded_images
+        // for Frame 1's draw pass!
+        assert!(renderer.uploaded_images.contains_key(&0), "same-frame evicted image 0 must survive for draw");
+        assert!(renderer.uploaded_images.contains_key(&1));
+        assert!(renderer.uploaded_images.contains_key(&2));
+        assert_eq!(renderer.deferred_image_evictions, vec![0]);
+
+        // Frame 2 with no images drains deferred_image_evictions and frees image 0's BindGroup.
+        let empty_frame = GpuFrame {
+            atlas_layout: AtlasLayout::Linear,
+            atlas_epoch: 1,
+            batches: Vec::new(),
+            instances: Vec::new(),
+            clips: Vec::new(),
+            stops: Vec::new(),
+            strings: String::new(),
+            images: Vec::new(),
+            embeds: Vec::new(),
+            bitmap_uploads: Vec::new(),
+            bitmap_staging: Vec::new(),
+        };
+        renderer.pack_frame(&device, &queue, &empty_frame, &colors, 64, 64, 1.0, None);
+        assert!(!renderer.uploaded_images.contains_key(&0), "deferred eviction must free image 0 on next frame");
+        assert!(renderer.deferred_image_evictions.is_empty());
+        assert!(renderer.uploaded_images.contains_key(&1));
+        assert!(renderer.uploaded_images.contains_key(&2));
     }
 }

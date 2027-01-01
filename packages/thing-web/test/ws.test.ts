@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  checkMsgpackDepth,
   decodeWsFrame,
   encodeWsFrame,
   MAX_FRAME_BYTES,
@@ -22,7 +23,10 @@ test("encodeWsFrame / decodeWsFrame round-trips all 6 frame tags", () => {
     {
       tag: TAG_SCHEMA_CATALOG,
       schemaName: "ygg.traffic.v1",
-      membersMsgpack: new Uint8Array([0x91, 0x98, 0x00]),
+      membersMsgpack: new Uint8Array([
+        0x91, 0x98, 0x00, 0xa4, 0x68, 0x69, 0x74, 0x73, 0xa5, 0x49, 0x6e, 0x74, 0x36, 0x34, 0xc2,
+        0xc2, 0xc0, 0xc2, 0xc0,
+      ]),
     },
     {
       tag: TAG_ADMIT_CONTRACT,
@@ -257,4 +261,71 @@ test("ThingWsClient resets before snapshot on open/reconnect and disposes cleanl
   assert.equal(sockets[1].closed, true);
   assert.equal(client.send(new Uint8Array([0x10])), false);
   assert.equal(statuses[statuses.length - 1], "closed");
+});
+
+test("decodeWsFrame enforces 256-level MessagePack nesting depth on TAG_SCHEMA_CATALOG", () => {
+  const makeNested = (depth: number): Uint8Array => {
+    const buf = new Uint8Array(depth + 1);
+    buf.fill(0x91, 0, depth);
+    buf[depth] = 0x00;
+    return encodeWsFrame({
+      tag: TAG_SCHEMA_CATALOG,
+      schemaName: "ygg.nested.v1",
+      membersMsgpack: buf,
+    });
+  };
+
+  // Depth 256 succeeds.
+  const ok256 = decodeWsFrame(makeNested(256));
+  assert.equal(ok256.tag, TAG_SCHEMA_CATALOG);
+
+  // Depth 257 (array) and map nesting > 256 throw RangeError.
+  assert.throws(() => decodeWsFrame(makeNested(257)), RangeError);
+
+  const deepMap = new Uint8Array(257 * 2 + 1);
+  for (let i = 0; i < 257; i++) {
+    deepMap[i * 2] = 0x81; // fixmap(1)
+    deepMap[i * 2 + 1] = 0xa0; // empty key ""
+  }
+  deepMap[257 * 2] = 0xc0; // nil
+  assert.throws(
+    () =>
+      decodeWsFrame(
+        encodeWsFrame({
+          tag: TAG_SCHEMA_CATALOG,
+          schemaName: "ygg.map.v1",
+          membersMsgpack: deepMap,
+        }),
+      ),
+    RangeError,
+  );
+
+  // Truncated / malformed MessagePack inside TAG_SCHEMA_CATALOG throws RangeError.
+  assert.throws(
+    () =>
+      decodeWsFrame(
+        encodeWsFrame({
+          tag: TAG_SCHEMA_CATALOG,
+          schemaName: "ygg.trunc.v1",
+          membersMsgpack: new Uint8Array([0x91, 0x98, 0x00]),
+        }),
+      ),
+    RangeError,
+  );
+  assert.throws(
+    () =>
+      decodeWsFrame(
+        encodeWsFrame({
+          tag: TAG_SCHEMA_CATALOG,
+          schemaName: "ygg.bad.v1",
+          membersMsgpack: new Uint8Array([0xc1]),
+        }),
+      ),
+    RangeError,
+  );
+
+  // Invalid maxDepth (NaN, negative, non-integer) throws RangeError.
+  assert.throws(() => checkMsgpackDepth(new Uint8Array([0x00]), Number.NaN), RangeError);
+  assert.throws(() => checkMsgpackDepth(new Uint8Array([0x00]), -1), RangeError);
+  assert.throws(() => checkMsgpackDepth(new Uint8Array([0x00]), 1.5), RangeError);
 });

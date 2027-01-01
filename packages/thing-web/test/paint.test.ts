@@ -2571,3 +2571,93 @@ test("H13b: passthrough Tab propagates when !wantsKeyboard, passthrough ignores 
     (globalThis as unknown as { OffscreenCanvas?: unknown }).OffscreenCanvas = prevOffscreen;
   }
 });
+
+test("ImeBridge lets Ctrl+Shift+V and Meta+Shift+V pass through for native paste", () => {
+  let pushedKeys = 0;
+  let pushedText = 0;
+  let dirtyCalls = 0;
+  const fakeHost: ThingWebLike = {
+    font_upem: () => 1000,
+    glyph_outline: () => undefined,
+    register_font: () => 0,
+    set_theme: () => {},
+    apply_ws_frame: () => false,
+    reset_store: () => {},
+    show_surface_key: () => {},
+    clear_surface: () => {},
+    push_key: () => {
+      pushedKeys += 1;
+    },
+    push_text: () => {
+      pushedText += 1;
+    },
+    push_compose: () => {},
+    push_pointer_down: () => {},
+    push_pointer_move: () => {},
+    push_pointer_up: () => {},
+    push_pointer_cancel: () => {},
+    push_cursor_left: () => {},
+    push_wheel: () => {},
+    push_focus: () => {},
+    confirm: () => {},
+    confirming: () => undefined,
+    resume: () => {},
+    frame: () => buildFrame({ ops: [] }),
+  };
+
+  const fakeEl = () => ({
+    style: {} as Record<string, string>,
+    value: "",
+    tabIndex: 0,
+    spellcheck: true,
+    ownerDocument: { activeElement: null },
+    setAttribute: () => {},
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    appendChild: () => {},
+    remove: () => {},
+    focus: () => {},
+  });
+  const container = {
+    ownerDocument: {
+      activeElement: null,
+      createElement: () => fakeEl(),
+    },
+    appendChild: () => {},
+  };
+  const fallback = fakeEl();
+  const ime = new ImeBridge({
+    container: container as unknown as HTMLElement,
+    focusFallback: fallback as unknown as HTMLElement,
+    host: fakeHost,
+    onDirty: () => {
+      dirtyCalls += 1;
+    },
+    wantsKeyboard: () => true,
+  });
+
+  for (const chord of [
+    { ctrlKey: true, metaKey: false, key: "V" },
+    { ctrlKey: false, metaKey: true, key: "v" },
+  ]) {
+    let prevented = false;
+    ime.handleKeyDown({
+      key: chord.key,
+      shiftKey: true,
+      ctrlKey: chord.ctrlKey,
+      altKey: false,
+      metaKey: chord.metaKey,
+      repeat: false,
+      isComposing: false,
+      keyCode: 86,
+      preventDefault: () => {
+        prevented = true;
+      },
+    } as unknown as KeyboardEvent);
+    assert.equal(prevented, false, "Ctrl/Meta+Shift+V must not call preventDefault");
+  }
+  assert.equal(pushedKeys, 0, "Ctrl/Meta+Shift+V must not call push_key");
+  assert.equal(pushedText, 0, "Ctrl/Meta+Shift+V must not call push_text");
+  assert.equal(dirtyCalls, 0);
+  ime.dispose();
+});
