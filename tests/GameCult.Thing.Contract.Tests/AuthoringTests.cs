@@ -2066,6 +2066,135 @@ public sealed class AuthoringTests
         Assert.That(hex, Is.EqualTo(expectedH8dParityHex));
     }
 
+    [Test]
+    public async Task ThingProviderUpdateSurfaceAndWidgetModeServeAsyncWorkAcrossLiveAndSubsequentClients()
+    {
+        var surfaceV1 = Ui.Surface("ygg.upd", "main", 1, "Surface V1", ui => ui.Col(c => c.Text("v1")));
+        var surfaceV2 = Ui.Surface("ygg.upd", "main", 2, "Surface V2", ui => ui.Col(c => c.Text("v2")));
+        var foreignSurface = Ui.Surface("other.provider", "main", 1, "Foreign", ui => ui.Col(c => c.Text("x")));
+
+        var provider = new ThingProvider("ygg.upd", "Upd")
+            .AddSurface(surfaceV1);
+
+        Assert.ThrowsAsync<ArgumentException>(async () =>
+            await provider.UpdateSurfaceAsync(foreignSurface.Document));
+
+        // Direct ServeAsync(ws, widgetMode: true, ct) omits MountSurface.
+        using var widWs = new PolicyCloseTrackingWebSocket();
+        using var widCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var widTask = provider.ServeAsync(widWs, widgetMode: true, widCts.Token);
+        await Task.Delay(50, widCts.Token);
+        var widFrames = widWs.SentFrames.Select(ThingWsFrame.Decode).ToList();
+        Assert.That(widFrames.OfType<MountSurfaceWsFrame>().Any(), Is.False);
+        widWs.Abort();
+        await widTask;
+
+        var port = AllocateLoopbackPort();
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var serverTask = provider.ServeAsync($"http://127.0.0.1:{port}/ws/", cts.Token);
+
+        using var liveClient = new ClientWebSocket();
+        await liveClient.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/ws/"), cts.Token);
+        // 0x01 manifest catalog + 0x02 surfaceV1 + 0x03 manifest state + 0x05 MountSurface = 4 frames
+        for (var i = 0; i < 4; i++)
+        {
+            await ReceiveBinaryAsync(liveClient, cts.Token);
+        }
+
+        var surfaceRegistry = CultDocumentRegistry.ForTypes(new[] { typeof(SurfaceDocument) });
+
+        // UpdateSurfaceAsync broadcasts 0x02 AdmitContract to connected liveClient.
+        await provider.UpdateSurfaceAsync(surfaceV2.Document, cts.Token);
+        var liveUpdate = ThingWsFrame.Decode(await ReceiveBinaryAsync(liveClient, cts.Token));
+        Assert.That(liveUpdate, Is.InstanceOf<AdmitContractWsFrame>());
+        var admitUpdate = (AdmitContractWsFrame)liveUpdate;
+        Assert.That(admitUpdate.SchemaName, Is.EqualTo(SurfaceDocument.SchemaName));
+        Assert.That(admitUpdate.RecordKey, Is.EqualTo(surfaceV2.RecordKey));
+        var decodedLive = (SurfaceDocument)CultDocumentMessagePackSerialization.DeserializeUntyped(
+            typeof(SurfaceDocument), admitUpdate.Payload.ToArray(), surfaceRegistry);
+        Assert.That(decodedLive, Is.EqualTo(surfaceV2.Document));
+
+        // Subsequent client receives updated surfaceV2 in its initial snapshot!
+        using var secondClient = new ClientWebSocket();
+        await secondClient.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/ws/"), cts.Token);
+        var snapFrames = new List<ThingWsFrame>();
+        for (var i = 0; i < 4; i++)
+        {
+            snapFrames.Add(ThingWsFrame.Decode(await ReceiveBinaryAsync(secondClient, cts.Token)));
+        }
+        var snapSurfaceFrame = snapFrames.OfType<AdmitContractWsFrame>()
+            .Single(f => f.SchemaName == SurfaceDocument.SchemaName && f.RecordKey == surfaceV2.RecordKey);
+        var decodedSnap = (SurfaceDocument)CultDocumentMessagePackSerialization.DeserializeUntyped(
+            typeof(SurfaceDocument), snapSurfaceFrame.Payload.ToArray(), surfaceRegistry);
+        Assert.That(decodedSnap, Is.EqualTo(surfaceV2.Document));
+
+        await liveClient.CloseAsync(WebSocketCloseStatus.NormalClosure, "done", cts.Token);
+        await secondClient.CloseAsync(WebSocketCloseStatus.NormalClosure, "done", cts.Token);
+        cts.Cancel();
+        await serverTask;
+    }
+
+    [Test]
+    public async Task ThingProviderNonBlockingAcceptAndKeepAliveTimeoutFreeSlot()
+    {
+        var surface = Ui.Surface("ygg.ka", "main", 1, "KA", ui => ui.Col(c => c.Text("ok")));
+        var provider = new ThingProvider("ygg.ka", "KA")
+            .AddSurface(surface);
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => provider.KeepAliveIntervalMs = 0);
+        Assert.Throws<ArgumentOutOfRangeException>(() => provider.KeepAliveTimeoutMs = 0);
+        provider.KeepAliveIntervalMs = 40;
+        provider.KeepAliveTimeoutMs = 150;
+        provider.MaxClients = 1;
+
+        var port = AllocateLoopbackPort();
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var serverTask = provider.ServeAsync($"http://127.0.0.1:{port}/ws/", cts.Token);
+
+        // 1. Stalled partial HTTP upgrade handshake does NOT block a healthy client from connecting.
+        using var stalledTcp = new TcpClient(AddressFamily.InterNetwork);
+        await stalledTcp.ConnectAsync(IPAddress.Loopback, port);
+        var partialReq = System.Text.Encoding.ASCII.GetBytes("GET /ws/ HTTP/1.1\r\nHost: 127.0.0.1\r\n");
+        await stalledTcp.GetStream().WriteAsync(partialReq, 0, partialReq.Length, cts.Token);
+
+        // 2. Connect a silent WS client (never sends any frame) -> evicted after ~150ms KeepAliveTimeoutMs
+        //    and frees the MaxClients=1 slot!
+        using (var silentClient = new ClientWebSocket())
+        {
+            await silentClient.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/ws/"), cts.Token);
+            for (var i = 0; i < 4; i++)
+            {
+                await ReceiveBinaryAsync(silentClient, cts.Token);
+            }
+
+            // Wait past KeepAliveTimeoutMs=150ms for server to abort the idle session and release its slot.
+            var recovered = false;
+            for (var attempt = 0; attempt < 30; attempt++)
+            {
+                var status = await RawWsUpgradeStatusAsync(port, "/ws/");
+                if (status.StartsWith("HTTP/1.1 101", StringComparison.Ordinal))
+                {
+                    recovered = true;
+                    break;
+                }
+
+                await Task.Delay(30, cts.Token);
+            }
+
+            Assert.That(recovered, Is.True, "KeepAliveTimeoutMs must evict silent peer and free MaxClients slot");
+        }
+
+        // 3. Subsequent healthy ClientWebSocket connects cleanly even while stalledTcp holds partial headers open.
+        using var healthyClient = new ClientWebSocket();
+        await healthyClient.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/ws/"), cts.Token);
+        var firstFrame = ThingWsFrame.Decode(await ReceiveBinaryAsync(healthyClient, cts.Token));
+        Assert.That(firstFrame, Is.InstanceOf<SchemaCatalogWsFrame>());
+
+        await healthyClient.CloseAsync(WebSocketCloseStatus.NormalClosure, "done", cts.Token);
+        cts.Cancel();
+        await serverTask;
+    }
+
     private static async Task<byte[]> ReceiveBinaryAsync(ClientWebSocket ws, CancellationToken ct)
     {
         var buffer = new byte[16 * 1024];
