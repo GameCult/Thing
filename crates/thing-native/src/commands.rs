@@ -299,6 +299,115 @@ impl ImageFormatHint {
     }
 }
 
+fn gif_frames_within_limits(bytes: &[u8]) -> bool {
+    // GIF87a / GIF89a header (6B) + Logical Screen Descriptor (7B)
+    if bytes.len() < 13 || (&bytes[0..6] != b"GIF87a" && &bytes[0..6] != b"GIF89a") {
+        return false;
+    }
+    let packed = bytes[10];
+    let mut pos = 13usize;
+    if (packed & 0x80) != 0 {
+        let gct_bytes = 3usize * (1usize << ((packed & 0x07) + 1));
+        let Some(next) = pos.checked_add(gct_bytes) else {
+            return false;
+        };
+        pos = next;
+    }
+    let mut saw_frame = false;
+    while pos < bytes.len() {
+        let block = bytes[pos];
+        pos += 1;
+        match block {
+            0x3B => return saw_frame,
+            0x21 => {
+                // Extension block: 1-byte label + sub-blocks
+                if pos >= bytes.len() {
+                    return false;
+                }
+                pos += 1;
+                loop {
+                    if pos >= bytes.len() {
+                        return false;
+                    }
+                    let sub_len = usize::from(bytes[pos]);
+                    pos += 1;
+                    if sub_len == 0 {
+                        break;
+                    }
+                    let Some(next) = pos.checked_add(sub_len) else {
+                        return false;
+                    };
+                    if next > bytes.len() {
+                        return false;
+                    }
+                    pos = next;
+                }
+            }
+            0x2C => {
+                // Image Descriptor: left(2), top(2), width(2), height(2), packed(1)
+                if pos.checked_add(9).is_none_or(|end| end > bytes.len()) {
+                    return false;
+                }
+                let frame_w = u32::from(u16::from_le_bytes([bytes[pos + 4], bytes[pos + 5]]));
+                let frame_h = u32::from(u16::from_le_bytes([bytes[pos + 6], bytes[pos + 7]]));
+                if frame_w == 0
+                    || frame_h == 0
+                    || frame_w > MAX_IMAGE_DIM
+                    || frame_h > MAX_IMAGE_DIM
+                {
+                    return false;
+                }
+                let Some(rgba_bytes) = u64::from(frame_w)
+                    .checked_mul(u64::from(frame_h))
+                    .and_then(|px| px.checked_mul(4))
+                else {
+                    return false;
+                };
+                if rgba_bytes > MAX_IMAGE_BYTES as u64 {
+                    return false;
+                }
+                let img_packed = bytes[pos + 8];
+                pos += 9;
+                if (img_packed & 0x80) != 0 {
+                    let lct_bytes = 3usize * (1usize << ((img_packed & 0x07) + 1));
+                    let Some(next) = pos.checked_add(lct_bytes) else {
+                        return false;
+                    };
+                    if next > bytes.len() {
+                        return false;
+                    }
+                    pos = next;
+                }
+                // LZW minimum code size (1B) + image data sub-blocks
+                if pos >= bytes.len() {
+                    return false;
+                }
+                pos += 1;
+                loop {
+                    if pos >= bytes.len() {
+                        return false;
+                    }
+                    let sub_len = usize::from(bytes[pos]);
+                    pos += 1;
+                    if sub_len == 0 {
+                        break;
+                    }
+                    let Some(next) = pos.checked_add(sub_len) else {
+                        return false;
+                    };
+                    if next > bytes.len() {
+                        return false;
+                    }
+                    pos = next;
+                }
+                saw_frame = true;
+            }
+            _ => return false,
+        }
+    }
+    saw_frame
+}
+
 pub fn decode_raster_rgba(bytes: &[u8], hint: Option<ImageFormatHint>) -> Option<DecodedImage> {
     let format = match hint {
         Some(h) => h.to_image_format(),
@@ -317,11 +426,19 @@ pub fn decode_raster_rgba(bytes: &[u8], hint: Option<ImageFormatHint>) -> Option
     if format == image::ImageFormat::Png {
         return decode_png_rgba(bytes);
     }
+    if format == image::ImageFormat::Gif && !gif_frames_within_limits(bytes) {
+        return None;
+    }
 
-    // Check header dimensions BEFORE allocating/decoding pixels (decompression bomb guard).
-    let (w, h) = image::ImageReader::with_format(Cursor::new(bytes), format)
-        .into_dimensions()
-        .ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_IMAGE_DIM);
+    limits.max_image_height = Some(MAX_IMAGE_DIM);
+    limits.max_alloc = Some(MAX_IMAGE_BYTES as u64);
+
+    // Check header dimensions with strict limits BEFORE allocating/decoding pixels.
+    let mut dim_reader = image::ImageReader::with_format(Cursor::new(bytes), format);
+    dim_reader.limits(limits.clone());
+    let (w, h) = dim_reader.into_dimensions().ok()?;
     if w == 0 || h == 0 || w > MAX_IMAGE_DIM || h > MAX_IMAGE_DIM {
         return None;
     }
@@ -330,13 +447,17 @@ pub fn decode_raster_rgba(bytes: &[u8], hint: Option<ImageFormatHint>) -> Option
         return None;
     }
 
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(MAX_IMAGE_DIM);
-    limits.max_image_height = Some(MAX_IMAGE_DIM);
-    limits.max_alloc = Some((MAX_IMAGE_BYTES as u64).saturating_mul(2));
     let mut reader = image::ImageReader::with_format(Cursor::new(bytes), format);
     reader.limits(limits);
-    let rgba_img = reader.decode().ok()?.to_rgba8();
+    let dyn_img = reader.decode().ok()?;
+    if dyn_img.width() == 0
+        || dyn_img.height() == 0
+        || dyn_img.width() > MAX_IMAGE_DIM
+        || dyn_img.height() > MAX_IMAGE_DIM
+    {
+        return None;
+    }
+    let rgba_img = dyn_img.into_rgba8();
     let (width, height) = rgba_img.dimensions();
     if width == 0 || height == 0 || width > MAX_IMAGE_DIM || height > MAX_IMAGE_DIM {
         return None;
@@ -410,10 +531,14 @@ pub fn load_image_uri_with_asset_dir(uri: &str, asset_dir: Option<&Path>) -> Opt
         {
             return None;
         }
-        if payload.len() > MAX_IMAGE_BYTES * 2 {
+        const MAX_BASE64_PAYLOAD_LEN: usize = (MAX_IMAGE_BYTES / 3 + 1) * 4;
+        if payload.len() > MAX_BASE64_PAYLOAD_LEN {
             return None;
         }
         let bytes = decode_base64(payload)?;
+        if bytes.len() > MAX_IMAGE_BYTES {
+            return None;
+        }
         return decode_raster_rgba(&bytes, Some(hint));
     }
 
@@ -1242,6 +1367,29 @@ mod tests {
         assert!(decode_raster_rgba(&bomb_bmp, Some(ImageFormatHint::Bmp)).is_none());
         let bomb_uri = format!("data:image/bmp;base64,{}", encode_b64(&bomb_bmp));
         assert!(load_image_uri(&bomb_uri).is_none());
+
+        // Crafted ~40-byte GIF: 1x1 logical screen descriptor + 5600x5600 first image descriptor
+        // (would allocate ~125 MiB if unchecked) must be rejected without decoding pixels.
+        let mut bomb_gif = Vec::new();
+        bomb_gif.extend_from_slice(b"GIF89a");
+        bomb_gif.extend_from_slice(&1u16.to_le_bytes()); // logical screen width = 1
+        bomb_gif.extend_from_slice(&1u16.to_le_bytes()); // logical screen height = 1
+        bomb_gif.push(0x00); // no GCT
+        bomb_gif.push(0x00); // background color
+        bomb_gif.push(0x00); // pixel aspect ratio
+        bomb_gif.push(0x2C); // Image Descriptor
+        bomb_gif.extend_from_slice(&0u16.to_le_bytes()); // left
+        bomb_gif.extend_from_slice(&0u16.to_le_bytes()); // top
+        bomb_gif.extend_from_slice(&5600u16.to_le_bytes()); // frame width = 5600
+        bomb_gif.extend_from_slice(&5600u16.to_le_bytes()); // frame height = 5600
+        bomb_gif.push(0x00); // no LCT
+        bomb_gif.push(0x02); // LZW min code size
+        bomb_gif.push(0x00); // empty data sub-blocks
+        bomb_gif.push(0x3B); // trailer
+        assert!(decode_raster_rgba(&bomb_gif, Some(ImageFormatHint::Gif)).is_none());
+        assert!(decode_raster_rgba(&bomb_gif, None).is_none());
+        let bomb_gif_uri = format!("data:image/gif;base64,{}", encode_b64(&bomb_gif));
+        assert!(load_image_uri(&bomb_gif_uri).is_none());
 
         let _ = std::fs::remove_dir_all(&base);
     }

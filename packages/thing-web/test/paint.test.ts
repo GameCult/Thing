@@ -2517,11 +2517,55 @@ test("H13b: passthrough Tab propagates when !wantsKeyboard, passthrough ignores 
     assert.deepEqual(
       createdGrads[0].stops,
       [
-        [0.5, "rgb(255, 0, 0)"],
-        [0.25, "rgb(0, 255, 0)"],
         [0, "rgb(0, 0, 255)"],
+        [0.25, "rgb(0, 255, 0)"],
+        [0.5, "rgb(255, 0, 0)"],
       ],
-      "CCW sweep stops must map monotonically into (0..=0.5] without collapsing to 0",
+      "CCW sweep stops must be added in ascending t order into [0..=0.5] without collapsing to 0",
+    );
+
+    // 3b. CCW sweep with hard two-tone color step at offset 0.5 ([0: red, 0.5: red, 0.5: blue, 1: blue])
+    //     must add ascending offsets [0, 0.25, 0.25, 0.5] with blue BEFORE red at 0.25.
+    createdGrads.length = 0;
+    const hardStepSweepGlyph: WebColorGlyphLike = {
+      upem: () => 1000,
+      cmd_kinds: () => new Uint32Array([COLR_CMD_FILL_GLYPH]),
+      cmd_u32: () => new Uint32Array([0, 14, 0, 0]),
+      cmd_floats: () => new Float32Array(0),
+      brush_kinds: () => new Uint32Array([COLR_BRUSH_SWEEP]),
+      brush_data: () => new Uint32Array([0, 0, 4, 0]),
+      brush_floats: () => new Float32Array([250, 250, 180, 0, 0, 0]),
+      stop_offsets: () => new Float32Array([0, 0.5, 0.5, 1]),
+      stop_colors: () => new Uint32Array([
+        packRgba(255, 0, 0, 255),
+        packRgba(255, 0, 0, 255),
+        packRgba(0, 0, 255, 255),
+        packRgba(0, 0, 255, 255),
+      ]),
+      strings: () => new TextEncoder().encode("M0,0L400,400Z"),
+    };
+    paintFrame(
+      ctxSweep,
+      buildFrame({
+        ops: [{ kind: OP_TEXT, paintKind: PAINT_SOLID, paintData: packRgba(255, 255, 255, 255), a0: 0, a1: 1, a2: 0, a3: 0, a4: 0, floats: [0, 50, 50] }],
+        glyphIds: [2],
+        glyphXy: [0, 0],
+        textMeta: [NO_INDEX, 0],
+      }),
+      { font_upem: () => 1000, glyph_outline: () => undefined, color_glyph: () => hardStepSweepGlyph },
+      new PainterResources<FakeImage>(),
+      { dpr: 1, cssWidth: 100, cssHeight: 100, createPath2D: (d) => new FakePath2D(d) },
+    );
+    assert.equal(createdGrads.length, 1);
+    assert.deepEqual(
+      createdGrads[0].stops,
+      [
+        [0, "rgb(0, 0, 255)"],
+        [0.25, "rgb(0, 0, 255)"],
+        [0.25, "rgb(255, 0, 0)"],
+        [0.5, "rgb(255, 0, 0)"],
+      ],
+      "hard-step CCW sweep must preserve blue before red at t=0.25",
     );
   } finally {
     (globalThis as unknown as { OffscreenCanvas?: unknown }).OffscreenCanvas = prevOffscreen;

@@ -1141,36 +1141,49 @@ impl<'a, 'p> Painter<'a, 'p> {
             None
         };
         if stroke.is_some() && ops.iter().any(PathOp::is_pre_expanded) {
-            let (outline_ops, pre_expanded_ops): (Vec<_>, Vec<_>) =
-                ops.into_iter().partition(|op| !op.is_pre_expanded());
+            let mut runs: Vec<(bool, Vec<PathOp>)> = Vec::new();
+            for op in ops {
+                let pre = op.is_pre_expanded();
+                if let Some((last_pre, last_ops)) = runs.last_mut()
+                    && *last_pre == pre
+                {
+                    last_ops.push(op);
+                } else {
+                    runs.push((pre, vec![op]));
+                }
+            }
+            let has_outline_run = runs.iter().any(|(pre, _)| !*pre);
+            let run_cache_key = if runs.len() == 1 { cache_key } else { None };
             let stroke_paint = prepared_stroke_paint.map(|pf| self.commit_fill(pf));
-            let fill = if !outline_ops.is_empty() || stroke_paint.is_none() {
+            let fill = if has_outline_run || stroke_paint.is_none() {
                 prepared_fill.map(|pf| self.commit_fill(pf))
             } else {
                 None
             };
-            if !outline_ops.is_empty() {
-                let outline_span = self.out.ir.push_path_ops(&outline_ops);
-                self.out.ir.push_op(RenderOp::Path {
-                    origin,
-                    ops: outline_span,
-                    cache_key,
-                    fill,
-                    stroke,
-                    stroke_paint,
-                    shadow,
-                });
+            for (pre, run_ops) in runs {
+                let run_span = self.out.ir.push_path_ops(&run_ops);
+                if pre {
+                    self.out.ir.push_op(RenderOp::Path {
+                        origin,
+                        ops: run_span,
+                        cache_key: run_cache_key,
+                        fill: stroke_paint.or(fill),
+                        stroke: None,
+                        stroke_paint: None,
+                        shadow,
+                    });
+                } else {
+                    self.out.ir.push_op(RenderOp::Path {
+                        origin,
+                        ops: run_span,
+                        cache_key: run_cache_key,
+                        fill,
+                        stroke,
+                        stroke_paint,
+                        shadow,
+                    });
+                }
             }
-            let pre_span = self.out.ir.push_path_ops(&pre_expanded_ops);
-            self.out.ir.push_op(RenderOp::Path {
-                origin,
-                ops: pre_span,
-                cache_key: cache_key.map(|k| k ^ 0x9e37_79b9_7f4a_7c15),
-                fill: stroke_paint.or(fill),
-                stroke: None,
-                stroke_paint: None,
-                shadow: if outline_ops.is_empty() { shadow } else { None },
-            });
         } else {
             let fill = prepared_fill.map(|pf| self.commit_fill(pf));
             let stroke_paint = prepared_stroke_paint.map(|pf| self.commit_fill(pf));

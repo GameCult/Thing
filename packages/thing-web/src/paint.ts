@@ -922,7 +922,7 @@ function resolveColrBrush<TImage>(
     if (spanDeg < -1e-6) {
       const absSpan = -spanDeg;
       const grad = ctx.createConicGradient((endDeg * Math.PI) / 180, cx, cy);
-      for (let i = 0; i < stopLen; i++) {
+      for (let i = stopLen - 1; i >= 0; i--) {
         const idx = stopOff + i;
         const t = ((1 - (stopOffsets[idx] ?? 0)) * absSpan) / 360;
         grad.addColorStop(Math.min(1, Math.max(0, t)), rgbaCss(stopColors[idx] ?? 0));
