@@ -3920,6 +3920,7 @@ fn checked_admit_and_schema_validation_falsification() {
                 features: vec![],
                 palette: None,
                 ellipsis: None,
+                spans: None,
             }),
             commands: vec![],
             shortcuts: vec![],
