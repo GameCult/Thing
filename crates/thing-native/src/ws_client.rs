@@ -6,21 +6,23 @@ use std::io;
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
+use rustls_pki_types::ServerName;
 use thing_contract::wire::ws::MAX_FRAME_BYTES;
-use tungstenite::client::IntoClientRequest;
+use tungstenite::client::{IntoClientRequest, client_with_config};
 use tungstenite::protocol::WebSocketConfig;
 use tungstenite::stream::MaybeTlsStream;
-use tungstenite::{Error as WsError, HandshakeError, Message, WebSocket, client_tls_with_config};
+use tungstenite::{Error as WsError, HandshakeError, Message, WebSocket};
 use winit::event_loop::EventLoopProxy;
 
 pub const INITIAL_BACKOFF: Duration = Duration::from_millis(250);
 pub const MAX_BACKOFF: Duration = Duration::from_secs(10);
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
-pub const HANDSHAKE_IO_TIMEOUT: Duration = Duration::from_millis(150);
+pub const HANDSHAKE_POLL_INTERVAL: Duration = Duration::from_millis(15);
 pub const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(2);
 pub const READ_TIMEOUT: Duration = Duration::from_millis(15);
 pub const WRITE_TIMEOUT: Duration = Duration::from_millis(200);
@@ -344,6 +346,34 @@ fn sleep_interruptible(
     }
 }
 
+fn tls_client_config() -> Arc<ClientConfig> {
+    static CONFIG: OnceLock<Arc<ClientConfig>> = OnceLock::new();
+    Arc::clone(CONFIG.get_or_init(|| {
+        let mut root_store = RootCertStore::empty();
+        let rustls_native_certs::CertificateResult { certs, errors, .. } =
+            rustls_native_certs::load_native_certs();
+        if !errors.is_empty() {
+            log::warn!("native root CA certificate loading errors: {errors:?}");
+        }
+        let total_number = certs.len();
+        let (number_added, number_ignored) = root_store.add_parsable_certificates(certs);
+        log::debug!(
+            "Added {number_added}/{total_number} native root certificates (ignored {number_ignored})"
+        );
+        root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+
+        #[allow(deprecated)]
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        Arc::new(
+            ClientConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()
+                .expect("ring crypto provider supports default TLS versions")
+                .with_root_certificates(root_store)
+                .with_no_client_auth(),
+        )
+    }))
+}
+
 fn tcp_ref(stream: &MaybeTlsStream<TcpStream>) -> Option<&TcpStream> {
     match stream {
         MaybeTlsStream::Plain(s) => Some(s),
@@ -403,17 +433,28 @@ fn connect_ws_interruptible(
         )
     })?;
 
-    tcp.set_read_timeout(Some(HANDSHAKE_IO_TIMEOUT))
-        .map_err(|e| format!("set handshake read timeout failed: {e}"))?;
-    tcp.set_write_timeout(Some(HANDSHAKE_IO_TIMEOUT))
-        .map_err(|e| format!("set handshake write timeout failed: {e}"))?;
+    tcp.set_nonblocking(true)
+        .map_err(|e| format!("set nonblocking handshake failed: {e}"))?;
+
+    let stream = if is_tls {
+        let server_name = ServerName::try_from(host.to_owned())
+            .map_err(|_| format!("invalid TLS server name {host:?}"))?;
+        let conn = ClientConnection::new(tls_client_config(), server_name)
+            .map_err(|e| format!("TLS setup failed: {e}"))?;
+        MaybeTlsStream::Rustls(StreamOwned::new(conn, tcp))
+    } else {
+        MaybeTlsStream::Plain(tcp)
+    };
 
     let deadline = Instant::now() + HANDSHAKE_DEADLINE;
-    let mut res = client_tls_with_config(req, tcp, Some(config), None);
+    let mut res = client_with_config(req, stream, Some(config));
     loop {
         match res {
             Ok((ws, _resp)) => {
                 if let Some(stream) = tcp_ref(ws.get_ref()) {
+                    if let Err(err) = stream.set_nonblocking(false) {
+                        log::warn!("failed to restore blocking WS mode: {err}");
+                    }
                     if let Err(err) = stream.set_read_timeout(Some(READ_TIMEOUT)) {
                         log::warn!("failed to set WS read timeout: {err}");
                     }
@@ -430,9 +471,11 @@ fn connect_ws_interruptible(
                 if reconnect.swap(false, Ordering::AcqRel) {
                     return Err("reconnect requested during handshake".into());
                 }
-                if Instant::now() >= deadline {
+                let now = Instant::now();
+                if now >= deadline {
                     return Err("WS handshake timed out".into());
                 }
+                thread::sleep(HANDSHAKE_POLL_INTERVAL.min(deadline.saturating_duration_since(now)));
                 res = mid.handshake();
             }
             Err(HandshakeError::Failure(err)) => {
@@ -668,6 +711,72 @@ mod tests {
 
         assert!(validate_ws_frame_size(MAX_FRAME_BYTES).is_ok());
         assert!(validate_ws_frame_size(MAX_FRAME_BYTES + 1).is_err());
+    }
+
+    #[test]
+    fn wss_ipv6_literal_sends_tls_client_hello_and_slow_handshake_survives_past_150ms() {
+        use std::io::Read as _;
+
+        // 1. wss://[::1]:<port>/ws strips brackets for ServerName and sends a real TLS ClientHello.
+        let v6_listener = TcpListener::bind("[::1]:0").unwrap();
+        let v6_port = v6_listener.local_addr().unwrap().port();
+        let (hello_tx, hello_rx) = mpsc::channel();
+        let v6_server = thread::spawn(move || {
+            if let Ok((mut stream, _)) = v6_listener.accept() {
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                let mut buf = [0u8; 5];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let _ = hello_tx.send((n, buf));
+            }
+        });
+        let (v6_wake_tx, _v6_wake_rx) = mpsc::sync_channel(16);
+        let mut v6_handle =
+            WsHandle::spawn(21, format!("wss://[::1]:{v6_port}/ws"), v6_wake_tx).unwrap();
+        let (n, hdr) = hello_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert!(
+            n >= 3 && hdr[0] == 0x16 && hdr[1] == 0x03,
+            "expected TLS ClientHello over [::1], got {n} bytes {hdr:?}"
+        );
+        v6_handle.shutdown();
+        let _ = v6_server.join();
+
+        // 2. Slow wss:// handshake stalling 250ms before closing stays alive past 150ms (no WSAETIMEDOUT).
+        let slow_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let slow_addr = slow_listener.local_addr().unwrap();
+        let (accepted_tx, accepted_rx) = mpsc::channel();
+        let slow_server = thread::spawn(move || {
+            if let Ok((mut stream, _)) = slow_listener.accept() {
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                let mut buf = [0u8; 64];
+                let _ = stream.read(&mut buf);
+                let _ = accepted_tx.send(Instant::now());
+                thread::sleep(Duration::from_millis(250));
+            }
+        });
+
+        let (slow_wake_tx, slow_wake_rx) = mpsc::sync_channel(16);
+        let mut slow_handle =
+            WsHandle::spawn(22, format!("wss://{slow_addr}/ws"), slow_wake_tx).unwrap();
+        let accepted_at = accepted_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+
+        let ev = recv_handle_event(&slow_handle, &slow_wake_rx, Duration::from_secs(3)).unwrap();
+        let elapsed = accepted_at.elapsed();
+        assert!(
+            elapsed >= Duration::from_millis(220),
+            "wss handshake aborted too early at {elapsed:?}: {ev:?}"
+        );
+        match ev.kind {
+            NativeEventKind::WsDisconnected(ref reason) => {
+                assert!(
+                    !reason.contains("timed out"),
+                    "expected server EOF after 250ms stall, got timeout: {reason}"
+                );
+            }
+            other => panic!("expected WsDisconnected after server closed, got {other:?}"),
+        }
+
+        slow_handle.shutdown();
+        let _ = slow_server.join();
     }
 
     fn recv_handle_event(

@@ -62,10 +62,20 @@ pub fn validate_ws_url(v: &str) -> Result<(), String> {
         .or_else(|| v.strip_prefix("wss://"))
         .ok_or_else(|| format!("must be a ws:// or wss:// endpoint (got {v:?})"))?;
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    let host = if let Some(after_open) = authority.strip_prefix('[') {
-        after_open.split(']').next().unwrap_or("")
+    let host_port = match authority.rsplit_once('@') {
+        Some((_userinfo, after_at)) => after_at,
+        None => authority,
+    };
+    let host = if let Some(after_open) = host_port.strip_prefix('[') {
+        let Some((inside, after_close)) = after_open.split_once(']') else {
+            return Err(format!("must be a ws:// or wss:// endpoint (got {v:?})"));
+        };
+        if !after_close.is_empty() && !after_close.starts_with(':') {
+            return Err(format!("must be a ws:// or wss:// endpoint (got {v:?})"));
+        }
+        inside
     } else {
-        authority.split(':').next().unwrap_or("")
+        host_port.split(':').next().unwrap_or("")
     };
     if host.is_empty() {
         return Err(format!("must be a ws:// or wss:// endpoint (got {v:?})"));
@@ -378,6 +388,11 @@ mod tests {
         assert!(CliOptions::parse(["--url", "ws:///ws"]).is_err());
         assert!(CliOptions::parse(["--url", "wss:///ws"]).is_err());
         assert!(CliOptions::parse(["--url", "wss://:8443/ws"]).is_err());
+        assert!(CliOptions::parse(["--url", "wss://[::1/ws"]).is_err());
+        assert!(CliOptions::parse(["--url", "wss://[::1]evil/ws"]).is_err());
+        assert!(CliOptions::parse(["--url", "wss://[]/ws"]).is_err());
+        assert!(CliOptions::parse(["--url", "wss://user@:443/ws"]).is_err());
+        assert!(CliOptions::parse(["--url", "wss://user@/ws"]).is_err());
         assert!(CliOptions::parse(["--url", "wss://example.com/a b"]).is_err());
         assert!(CliOptions::parse(["--url"]).is_err());
         assert!(CliOptions::parse(["--url", "ws://10.77.0.1:80/ws", "--demo"]).is_err());
