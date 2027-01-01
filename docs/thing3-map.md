@@ -1,6 +1,6 @@
 # Thing 3 Substrate Map
 
-> **Baseline:** `main` @ `82e791f` (Thing 3 foundation + Cuts H1–H14; 11 blind adoption critic rounds).
+> **Baseline:** `main` @ `65b2063` (Thing 3 foundation + Cuts H1–H15c; ABI v7).
 > **Target specification & model page:** [`docs/thing3-target.md`](thing3-target.md).
 
 ---
