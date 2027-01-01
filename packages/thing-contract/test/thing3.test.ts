@@ -302,6 +302,7 @@ function buildCanonicalSurface(): SurfaceDocument {
           features: [{ tag: "tnum", value: 1, start: 0, end: null }],
           palette: 0,
           ellipsis: null,
+          spans: null,
         },
         {
           kind: "Image",
@@ -328,6 +329,7 @@ function buildCanonicalSurface(): SurfaceDocument {
               features: [],
               palette: null,
               ellipsis: null,
+              spans: null,
             },
           ],
           onActivate: cmdId,
@@ -392,6 +394,7 @@ function buildCanonicalSurface(): SurfaceDocument {
             features: [],
             palette: null,
             ellipsis: null,
+            spans: null,
           },
         },
         {

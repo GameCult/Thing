@@ -14,7 +14,7 @@ use crate::{
     PathRect, PathRoundedRect, PlotMark, PlotNode, PlotSeries, Position, RadialGradient,
     RepeatNode, Role, SelectNode, Size2, SliderNode, SlotNode, StaticBorder, StaticDropShadow,
     StrokeCap, StrokeJoin, StrokeStyle, StyleClass, StyleOverride, TextInputNode, TextNode,
-    ToggleNode, TranslateVal, UseNode,
+    TextSpan, ToggleNode, TranslateVal, UseNode,
 };
 
 pub(crate) const AUTO_ID: &str = "__thing_auto_id__";
@@ -501,17 +501,63 @@ impl From<PathBuilder> for Node {
 // Leaf & Container Builders
 // ---------------------------------------------------------------------------
 
+#[derive(Clone, Debug)]
+pub struct TextSpanBuilder {
+    text: crate::ValString,
+    style_token: Option<String>,
+    color: Option<crate::ColorVal>,
+    bold: Option<bool>,
+    italic: Option<bool>,
+    underline: Option<bool>,
+}
+
+pub fn text_span(text: impl IntoValString) -> TextSpanBuilder {
+    TextSpanBuilder {
+        text: text.into_val_string(),
+        style_token: None,
+        color: None,
+        bold: None,
+        italic: None,
+        underline: None,
+    }
+}
+
+impl TextSpanBuilder {
+    pub fn style_token(mut self, token: impl Into<String>) -> Self { self.style_token = Some(token.into()); self }
+    pub fn color(mut self, color: impl IntoColorVal) -> Self { self.color = Some(color.into_color_val()); self }
+    pub fn bold(mut self, bold: bool) -> Self { self.bold = Some(bold); self }
+    pub fn italic(mut self, italic: bool) -> Self { self.italic = Some(italic); self }
+    pub fn underline(mut self, underline: bool) -> Self { self.underline = Some(underline); self }
+    pub fn build(self) -> TextSpan { self.into() }
+}
+
+impl From<TextSpanBuilder> for TextSpan {
+    fn from(s: TextSpanBuilder) -> Self {
+        TextSpan {
+            text: s.text,
+            style_token: s.style_token,
+            color: s.color,
+            bold: s.bold,
+            italic: s.italic,
+            underline: s.underline,
+        }
+    }
+}
+
 pub struct TextBuilder {
     common: NodeCommon, content: crate::ValString, style_token: String, wrap: bool,
     max_lines: Option<Count>, selectable: bool, axes: Vec<FontAxis>, features: Vec<FontFeature>, palette: Option<Count>,
-    ellipsis: Option<bool>,
+    ellipsis: Option<bool>, spans: Option<Vec<TextSpan>>,
 }
 pub fn text(content: impl IntoValString) -> TextBuilder {
     TextBuilder {
         common: default_common(), content: content.into_val_string(), style_token: "body".into(),
         wrap: true, max_lines: None, selectable: false, axes: Vec::new(), features: Vec::new(), palette: None,
-        ellipsis: None,
+        ellipsis: None, spans: None,
     }
+}
+pub fn rich_text(spans: impl IntoIterator<Item = impl Into<TextSpan>>) -> TextBuilder {
+    text("").spans(spans)
 }
 impl TextBuilder {
     pub fn style_token(mut self, token: impl Into<String>) -> Self { self.style_token = token.into(); self }
@@ -532,11 +578,19 @@ impl TextBuilder {
         self
     }
     pub fn palette(mut self, palette: i32) -> Self { self.palette = Some(Count::try_new(palette).expect("palette >= 0")); self }
+    pub fn spans(mut self, spans: impl IntoIterator<Item = impl Into<TextSpan>>) -> Self {
+        self.spans = Some(spans.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn span(mut self, span: impl Into<TextSpan>) -> Self {
+        self.spans.get_or_insert_with(Vec::new).push(span.into());
+        self
+    }
     pub fn build(self) -> Node { self.into() }
 }
 impl From<TextBuilder> for Node {
     fn from(t: TextBuilder) -> Self {
-        Node::Text(TextNode { common: t.common, content: t.content, style_token: t.style_token, wrap: t.wrap, max_lines: t.max_lines, selectable: t.selectable, axes: t.axes, features: t.features, palette: t.palette, ellipsis: t.ellipsis })
+        Node::Text(TextNode { common: t.common, content: t.content, style_token: t.style_token, wrap: t.wrap, max_lines: t.max_lines, selectable: t.selectable, axes: t.axes, features: t.features, palette: t.palette, ellipsis: t.ellipsis, spans: t.spans })
     }
 }
 

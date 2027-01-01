@@ -850,6 +850,23 @@ pub struct BoxNode {
 }
 
 #[derive(Clone, Debug, PartialEq, ::cultcache_rs::CultSlots)]
+#[cultcache(type_name = "GameCult.Thing.Contract.TextSpan")]
+pub struct TextSpan {
+    #[cultcache(key = 0)]
+    pub text: super::types::ValString,
+    #[cultcache(key = 1, default)]
+    pub style_token: ::std::option::Option<::std::string::String>,
+    #[cultcache(key = 2, default)]
+    pub color: ::std::option::Option<super::types::ColorVal>,
+    #[cultcache(key = 3, default)]
+    pub bold: ::std::option::Option<bool>,
+    #[cultcache(key = 4, default)]
+    pub italic: ::std::option::Option<bool>,
+    #[cultcache(key = 5, default)]
+    pub underline: ::std::option::Option<bool>,
+}
+
+#[derive(Clone, Debug, PartialEq, ::cultcache_rs::CultSlots)]
 pub struct TextNode {
     #[cultcache(key = 0)]
     pub common: super::types::NodeCommon,
@@ -871,6 +888,8 @@ pub struct TextNode {
     pub palette: ::std::option::Option<super::domain::Count>,
     #[cultcache(key = 9, default)]
     pub ellipsis: ::std::option::Option<bool>,
+    #[cultcache(key = 10, default)]
+    pub spans: ::std::option::Option<::std::vec::Vec<super::types::TextSpan>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, ::cultcache_rs::CultSlots)]
