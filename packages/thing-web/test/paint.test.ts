@@ -1963,6 +1963,61 @@ test("H8e Soul regressions: FILL_GLYPH clips before brush_transform, PUSH_LAYER 
       { dpr: 1, cssWidth: 100, cssHeight: 100 },
     );
     assert.equal(resBounded.nonColrGlyphs.size, MAX_CACHED_PATHS);
+
+    // 5. Layered COLR glyph with PUSH_TRANSFORM translating [0,0,400,400] by (600, 0) must expand root offscreen canvas to cover [600..1000]
+    const allocatedSizes: Array<{ w: number; h: number }> = [];
+    const mainBlits: Array<{ dx: number; dy: number; dw: number; dh: number }> = [];
+    class SizingLayerCanvas extends LayerOffscreenCanvas {
+      constructor(w: number, h: number) {
+        super(w, h);
+        allocatedSizes.push({ w, h });
+      }
+    }
+    (globalThis as unknown as { OffscreenCanvas: unknown }).OffscreenCanvas = SizingLayerCanvas;
+    const translatedLayerGlyph: WebColorGlyphLike = {
+      upem: () => 1000,
+      cmd_kinds: () => new Uint32Array([
+        COLR_CMD_FILL_GLYPH, // [0..400]
+        COLR_CMD_PUSH_LAYER,
+        COLR_CMD_PUSH_TRANSFORM, // translate(+600, 0)
+        COLR_CMD_FILL_GLYPH, // [600..1000]
+        COLR_CMD_POP_TRANSFORM,
+        COLR_CMD_POP_LAYER,
+      ]),
+      cmd_u32: () => new Uint32Array([
+        0, 14, 0, 0,
+        3,
+        0, 14, 0, 0,
+        3,
+      ]),
+      cmd_floats: () => new Float32Array([1, 0, 0, 1, 600, 0]),
+      brush_kinds: () => new Uint32Array([COLR_BRUSH_SOLID]),
+      brush_data: () => new Uint32Array([packRgba(50, 150, 250, 255), 0, 0, 0]),
+      brush_floats: () => new Float32Array([0, 0, 0, 0, 0, 0]),
+      stop_offsets: () => new Float32Array(0),
+      stop_colors: () => new Uint32Array(0),
+      strings: () => new TextEncoder().encode("M0,0L400,400Z"),
+    };
+    const ctxTxColr = new RecordingContext();
+    ctxTxColr.drawImage = (_img, dx, dy, dw, dh) => {
+      mainBlits.push({ dx, dy, dw, dh });
+    };
+    paintFrame(
+      ctxTxColr,
+      buildFrame({
+        ops: [{ kind: OP_TEXT, paintKind: PAINT_SOLID, paintData: packRgba(255, 255, 255, 255), a0: 0, a1: 1, a2: 0, a3: 0, a4: 0, floats: [0, 100, 100] }],
+        glyphIds: [1],
+        glyphXy: [0, 0],
+        textMeta: [NO_INDEX, 0],
+      }),
+      { font_upem: () => 1000, glyph_outline: () => undefined, color_glyph: () => translatedLayerGlyph },
+      new PainterResources<FakeImage>(),
+      { dpr: 1, cssWidth: 200, cssHeight: 200, createPath2D: (d) => new FakePath2D(d) },
+    );
+    assert.equal(mainBlits.length, 1);
+    // Font size 100 / upem 1000 => 0.1px/unit: [0..1000] maps to [0..100] px (+4px pad = 104px), NOT [0..40] (44px)!
+    assert.ok(allocatedSizes[0].w >= 104, `expected root OffscreenCanvas width >= 104 covering [0..1000], got ${allocatedSizes[0].w}`);
+    assert.ok(mainBlits[0].dx + mainBlits[0].dw >= 100, `expected blit right >= 100, got ${mainBlits[0].dx + mainBlits[0].dw}`);
   } finally {
     (globalThis as unknown as { OffscreenCanvas?: unknown }).OffscreenCanvas = prevOffscreen;
   }

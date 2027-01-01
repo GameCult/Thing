@@ -957,6 +957,22 @@ function isColrLayerCapable<TImage>(
   );
 }
 
+type ColrAffine = readonly [number, number, number, number, number, number];
+
+function mulColrXform(
+  a: ColrAffine,
+  b: ColrAffine,
+): [number, number, number, number, number, number] {
+  return [
+    a[0] * b[0] + a[2] * b[1],
+    a[1] * b[0] + a[3] * b[1],
+    a[0] * b[2] + a[2] * b[3],
+    a[1] * b[2] + a[3] * b[3],
+    a[0] * b[4] + a[2] * b[5] + a[4],
+    a[1] * b[4] + a[3] * b[5] + a[5],
+  ];
+}
+
 function computeColrGlyphBBox(
   cmdKinds: Uint32Array,
   cmdU32: Uint32Array,
@@ -969,26 +985,53 @@ function computeColrGlyphBBox(
   let minY = Infinity;
   let maxX = -Infinity;
   let maxY = -Infinity;
-  const expand = (x: number, y: number): void => {
-    if (x < minX) minX = x;
-    if (x > maxX) maxX = x;
-    if (y < minY) minY = y;
-    if (y > maxY) maxY = y;
+  const xformStack: Array<[number, number, number, number, number, number]> = [[1, 0, 0, 1, 0, 0]];
+  const expandPoint = (x: number, y: number): void => {
+    const m = xformStack[xformStack.length - 1];
+    const tx = m[0] * x + m[2] * y + m[4];
+    const ty = m[1] * x + m[3] * y + m[5];
+    if (tx < minX) minX = tx;
+    if (tx > maxX) maxX = tx;
+    if (ty < minY) minY = ty;
+    if (ty > maxY) maxY = ty;
+  };
+  const expandBox = (x0: number, y0: number, x1: number, y1: number): void => {
+    expandPoint(x0, y0);
+    expandPoint(x1, y0);
+    expandPoint(x0, y1);
+    expandPoint(x1, y1);
   };
   let u = 0;
   let f = 0;
   for (let i = 0; i < cmdKinds.length; i++) {
     switch (cmdKinds[i]) {
-      case COLR_CMD_PUSH_TRANSFORM:
+      case COLR_CMD_PUSH_TRANSFORM: {
+        const cur = xformStack[xformStack.length - 1];
+        xformStack.push(
+          mulColrXform(cur, [
+            cmdFloats[f],
+            cmdFloats[f + 1],
+            cmdFloats[f + 2],
+            cmdFloats[f + 3],
+            cmdFloats[f + 4],
+            cmdFloats[f + 5],
+          ]),
+        );
         f += 6;
         break;
+      }
+      case COLR_CMD_POP_TRANSFORM: {
+        if (xformStack.length > 1) {
+          xformStack.pop();
+        }
+        break;
+      }
       case COLR_CMD_PUSH_CLIP_GLYPH: {
         const off = cmdU32[u++];
         const len = cmdU32[u++];
         const bb = parseSvgOutlineBBox(decoder.decodeString(strBytes, off, len));
         if (bb) {
-          expand(bb.minX, bb.minY);
-          expand(bb.maxX, bb.maxY);
+          expandBox(bb.minX, bb.minY, bb.maxX, bb.maxY);
         }
         break;
       }
@@ -997,8 +1040,7 @@ function computeColrGlyphBBox(
         const y0 = cmdFloats[f++];
         const x1 = cmdFloats[f++];
         const y1 = cmdFloats[f++];
-        expand(x0, y0);
-        expand(x1, y1);
+        expandBox(x0, y0, x1, y1);
         break;
       }
       case COLR_CMD_FILL:
@@ -1014,8 +1056,7 @@ function computeColrGlyphBBox(
         if (hasXform) f += 6;
         const bb = parseSvgOutlineBBox(decoder.decodeString(strBytes, off, len));
         if (bb) {
-          expand(bb.minX, bb.minY);
-          expand(bb.maxX, bb.maxY);
+          expandBox(bb.minX, bb.minY, bb.maxX, bb.maxY);
         }
         break;
       }
@@ -1071,17 +1112,6 @@ function replayColrStream<TImage extends ImageLike>(
       xformStack: [],
       clipStack: [],
     },
-  ];
-  const mulXform = (
-    a: readonly [number, number, number, number, number, number],
-    b: readonly [number, number, number, number, number, number],
-  ): [number, number, number, number, number, number] => [
-    a[0] * b[0] + a[2] * b[1],
-    a[1] * b[0] + a[3] * b[1],
-    a[0] * b[2] + a[2] * b[3],
-    a[1] * b[2] + a[3] * b[3],
-    a[0] * b[4] + a[2] * b[5] + a[4],
-    a[1] * b[4] + a[3] * b[5] + a[5],
   ];
 
   let u32Cursor = 0;
@@ -1222,21 +1252,19 @@ function replayColrStream<TImage extends ImageLike>(
             const off = new layerCfg.offscreenCtor(layerCfg.bmpW, layerCfg.bmpH);
             const rawCtx = off.getContext("2d");
             if (isColrLayerCapable<TImage>(rawCtx)) {
-              let accXform = layerCfg.baseTransform;
               rawCtx.setTransform(
-                accXform[0],
-                accXform[1],
-                accXform[2],
-                accXform[3],
-                accXform[4],
-                accXform[5],
+                layerCfg.baseTransform[0],
+                layerCfg.baseTransform[1],
+                layerCfg.baseTransform[2],
+                layerCfg.baseTransform[3],
+                layerCfg.baseTransform[4],
+                layerCfg.baseTransform[5],
               );
               // Replay cumulative transforms & clips from all parent layers onto the new offscreen layer.
               for (const lf of layers) {
                 for (let k = 0; k < lf.xformStack.length; k++) {
                   const xm = lf.xformStack[k];
                   const cl = lf.clipStack[k];
-                  accXform = mulXform(accXform, xm);
                   rawCtx.transform(xm[0], xm[1], xm[2], xm[3], xm[4], xm[5]);
                   if (cl) {
                     if (cl.kind === "glyph") {
