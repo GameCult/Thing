@@ -37,7 +37,6 @@ namespace GameCult.Thing.Contract.Authoring
         private volatile Func<CommandInvocation, CancellationToken, Task<CommandResult>>? _commandHandler;
         private int _maxClients = 64;
         private int _keepAliveIntervalMs = 30_000;
-        private int _keepAliveTimeoutMs = 60_000;
 
         public ThingProvider(string providerId, string? displayName = null)
         {
@@ -80,20 +79,6 @@ namespace GameCult.Thing.Contract.Authoring
                 }
 
                 Volatile.Write(ref _keepAliveIntervalMs, value);
-            }
-        }
-
-        public int KeepAliveTimeoutMs
-        {
-            get => Volatile.Read(ref _keepAliveTimeoutMs);
-            set
-            {
-                if (value < 1)
-                {
-                    throw new ArgumentOutOfRangeException(nameof(value), "KeepAliveTimeoutMs must be at least 1.");
-                }
-
-                Volatile.Write(ref _keepAliveTimeoutMs, value);
             }
         }
 
@@ -576,9 +561,19 @@ namespace GameCult.Thing.Contract.Authoring
                 {
                     try { ctx.Response.Abort(); } catch { }
                     _ = acceptTask.ContinueWith(
-                        static t => _ = t.Exception,
+                        static t =>
+                        {
+                            if (t.Status == TaskStatus.RanToCompletion)
+                            {
+                                try { t.Result.WebSocket.Dispose(); } catch { }
+                            }
+                            else
+                            {
+                                _ = t.Exception;
+                            }
+                        },
                         CancellationToken.None,
-                        TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                        TaskContinuationOptions.ExecuteSynchronously,
                         TaskScheduler.Default);
                     return;
                 }
@@ -1200,7 +1195,6 @@ namespace GameCult.Thing.Contract.Authoring
         private const int ReceiveStreamShrinkThresholdBytes = 65536;
         private readonly ThingProvider _provider;
         private readonly bool _widgetMode;
-        private readonly int _keepAliveTimeoutMs;
         private readonly object _queueLock = new();
         private readonly Queue<(byte[] Bytes, bool IsReply)> _outboundQueue = new();
         private readonly SemaphoreSlim _outboundSignal = new(0);
@@ -1223,7 +1217,6 @@ namespace GameCult.Thing.Contract.Authoring
         {
             _provider = provider ?? throw new ArgumentNullException(nameof(provider));
             _widgetMode = widgetMode;
-            _keepAliveTimeoutMs = provider.KeepAliveTimeoutMs;
         }
 
         public async Task ServeAsync(WebSocket ws, CancellationToken ct = default)
@@ -1711,42 +1704,32 @@ namespace GameCult.Thing.Contract.Authoring
                     }
 
                     WebSocketReceiveResult result;
-                    using var receiveTimeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                    receiveTimeoutCts.CancelAfter(_keepAliveTimeoutMs);
-                    try
+                    do
                     {
-                        do
+                        result = await ws.ReceiveAsync(new ArraySegment<byte>(buffer), ct).ConfigureAwait(false);
+                        if (result.MessageType == WebSocketMessageType.Close)
                         {
-                            result = await ws.ReceiveAsync(new ArraySegment<byte>(buffer), receiveTimeoutCts.Token).ConfigureAwait(false);
-                            if (result.MessageType == WebSocketMessageType.Close)
+                            if (ws.State == WebSocketState.CloseReceived)
                             {
-                                if (ws.State == WebSocketState.CloseReceived)
-                                {
-                                    await ws.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, string.Empty, ct)
-                                        .ConfigureAwait(false);
-                                }
-
-                                return;
+                                await ws.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, string.Empty, ct)
+                                    .ConfigureAwait(false);
                             }
 
-                            if (msg.Length + result.Count > ThingWsFrame.MaxFrameBytes)
-                            {
-                                await CloseProtocolErrorAsync(ws).ConfigureAwait(false);
-                                return;
-                            }
-
-                            if (result.Count > 0)
-                            {
-                                msg.Write(buffer, 0, result.Count);
-                            }
+                            return;
                         }
-                        while (!result.EndOfMessage);
+
+                        if (msg.Length + result.Count > ThingWsFrame.MaxFrameBytes)
+                        {
+                            await CloseProtocolErrorAsync(ws).ConfigureAwait(false);
+                            return;
+                        }
+
+                        if (result.Count > 0)
+                        {
+                            msg.Write(buffer, 0, result.Count);
+                        }
                     }
-                    catch (OperationCanceledException) when (!ct.IsCancellationRequested && receiveTimeoutCts.IsCancellationRequested)
-                    {
-                        DetachAndAbort();
-                        return;
-                    }
+                    while (!result.EndOfMessage);
 
                     if (result.MessageType != WebSocketMessageType.Binary)
                     {

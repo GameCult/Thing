@@ -2135,62 +2135,67 @@ public sealed class AuthoringTests
     }
 
     [Test]
-    public async Task ThingProviderNonBlockingAcceptAndKeepAliveTimeoutFreeSlot()
+    public async Task ThingProviderNonBlockingAcceptAndIdleTelemetryViewerSurviveKeepAlivePings()
     {
-        var surface = Ui.Surface("ygg.ka", "main", 1, "KA", ui => ui.Col(c => c.Text("ok")));
+        var hostRef = StateRef.Of<HostTelemetry>("ygg.ka", "host:main");
+        var surface = Ui.Surface("ygg.ka", "main", 1, "KA", ui => ui.Col(c => c.Text(hostRef.Bind(x => x.StatusLabel))));
         var provider = new ThingProvider("ygg.ka", "KA")
-            .AddSurface(surface);
+            .AddSurface(surface)
+            .AddState(hostRef, new HostTelemetry { CpuPct = 10, StatusLabel = "init" });
 
         Assert.Throws<ArgumentOutOfRangeException>(() => provider.KeepAliveIntervalMs = 0);
-        Assert.Throws<ArgumentOutOfRangeException>(() => provider.KeepAliveTimeoutMs = 0);
-        provider.KeepAliveIntervalMs = 40;
-        provider.KeepAliveTimeoutMs = 150;
-        provider.MaxClients = 1;
+        provider.KeepAliveIntervalMs = 50;
+        provider.MaxClients = 2;
 
         var port = AllocateLoopbackPort();
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         var serverTask = provider.ServeAsync($"http://127.0.0.1:{port}/ws/", cts.Token);
 
-        // 1. Stalled partial HTTP upgrade handshake does NOT block a healthy client from connecting.
+        // (a) Stalled raw TCP connection sending partial HTTP upgrade headers does NOT block
+        //     healthy clients from upgrading immediately on separate slots.
         using var stalledTcp = new TcpClient(AddressFamily.InterNetwork);
         await stalledTcp.ConnectAsync(IPAddress.Loopback, port);
         var partialReq = System.Text.Encoding.ASCII.GetBytes("GET /ws/ HTTP/1.1\r\nHost: 127.0.0.1\r\n");
         await stalledTcp.GetStream().WriteAsync(partialReq, 0, partialReq.Length, cts.Token);
 
-        // 2. Connect a silent WS client (never sends any frame) -> evicted after ~150ms KeepAliveTimeoutMs
-        //    and frees the MaxClients=1 slot!
-        using (var silentClient = new ClientWebSocket())
+        using var idleViewer = new ClientWebSocket();
+        await idleViewer.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/ws/"), cts.Token);
+        // 0x01 manifest catalog + 0x01 host catalog + 0x02 surface + 0x03 manifest + 0x03 host + 0x05 MountSurface = 6 frames
+        for (var i = 0; i < 6; i++)
         {
-            await silentClient.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/ws/"), cts.Token);
-            for (var i = 0; i < 4; i++)
-            {
-                await ReceiveBinaryAsync(silentClient, cts.Token);
-            }
-
-            // Wait past KeepAliveTimeoutMs=150ms for server to abort the idle session and release its slot.
-            var recovered = false;
-            for (var attempt = 0; attempt < 30; attempt++)
-            {
-                var status = await RawWsUpgradeStatusAsync(port, "/ws/");
-                if (status.StartsWith("HTTP/1.1 101", StringComparison.Ordinal))
-                {
-                    recovered = true;
-                    break;
-                }
-
-                await Task.Delay(30, cts.Token);
-            }
-
-            Assert.That(recovered, Is.True, "KeepAliveTimeoutMs must evict silent peer and free MaxClients slot");
+            await ReceiveBinaryAsync(idleViewer, cts.Token);
         }
 
-        // 3. Subsequent healthy ClientWebSocket connects cleanly even while stalledTcp holds partial headers open.
-        using var healthyClient = new ClientWebSocket();
-        await healthyClient.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/ws/"), cts.Token);
-        var firstFrame = ThingWsFrame.Decode(await ReceiveBinaryAsync(healthyClient, cts.Token));
-        Assert.That(firstFrame, Is.InstanceOf<SchemaCatalogWsFrame>());
+        // Second healthy client also connects immediately while stalledTcp holds partial headers open.
+        using var secondClient = new ClientWebSocket();
+        await secondClient.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/ws/"), cts.Token);
+        for (var i = 0; i < 6; i++)
+        {
+            await ReceiveBinaryAsync(secondClient, cts.Token);
+        }
 
-        await healthyClient.CloseAsync(WebSocketCloseStatus.NormalClosure, "done", cts.Token);
+        // (b) Healthy idle viewer actively receiving 0x03 AdmitState telemetry (sending ZERO 0x10 commands)
+        //     survives cleanly past 4 * KeepAliveIntervalMs (250ms > 4 * 50ms) without being aborted!
+        for (var tick = 1; tick <= 3; tick++)
+        {
+            await Task.Delay(85, cts.Token);
+            Assert.That(idleViewer.State, Is.EqualTo(WebSocketState.Open));
+            Assert.That(
+                await provider.EmitAsync(
+                    hostRef,
+                    new HostTelemetry { CpuPct = tick * 10, StatusLabel = $"tick-{tick}" },
+                    cts.Token),
+                Is.True);
+
+            var frame1 = (AdmitStateWsFrame)ThingWsFrame.Decode(await ReceiveBinaryAsync(idleViewer, cts.Token));
+            var frame2 = (AdmitStateWsFrame)ThingWsFrame.Decode(await ReceiveBinaryAsync(secondClient, cts.Token));
+            Assert.That(frame1.RecordKey, Is.EqualTo("host:main"));
+            Assert.That(frame2.RecordKey, Is.EqualTo("host:main"));
+        }
+
+        Assert.That(idleViewer.State, Is.EqualTo(WebSocketState.Open));
+        await idleViewer.CloseAsync(WebSocketCloseStatus.NormalClosure, "done", cts.Token);
+        await secondClient.CloseAsync(WebSocketCloseStatus.NormalClosure, "done", cts.Token);
         cts.Cancel();
         await serverTask;
     }
