@@ -45,8 +45,8 @@ const DEFAULT_WS_PATH: &str = "/ws";
 const DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const DEFAULT_PING_INTERVAL: Duration = Duration::from_secs(30);
 const DEFAULT_PONG_TIMEOUT: Duration = Duration::from_secs(60);
-const CLIENT_QUEUE_CAP: usize = 256;
-const MAX_CLIENT_QUEUE_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_CLIENT_QUEUE_FRAMES: usize = 256;
+pub const MAX_CLIENT_QUEUE_BYTES: usize = 16 * 1024 * 1024;
 const ACCEPT_POLL_MS: u64 = 10;
 const WS_READ_TIMEOUT_MS: u64 = 15;
 
@@ -62,6 +62,7 @@ pub struct ServeConfig {
     pub connection_guard: Option<ConnectionGuard>,
     pub allowed_origins: Vec<String>,
     pub max_clients: usize,
+    pub max_pending_handshakes: Option<usize>,
     pub ws_path: String,
     pub handshake_timeout: Duration,
     pub ping_interval: Duration,
@@ -85,6 +86,7 @@ impl ServeConfig {
             connection_guard: None,
             allowed_origins: Vec::new(),
             max_clients: DEFAULT_MAX_CLIENTS,
+            max_pending_handshakes: None,
             ws_path: DEFAULT_WS_PATH.to_string(),
             handshake_timeout: DEFAULT_HANDSHAKE_TIMEOUT,
             ping_interval: DEFAULT_PING_INTERVAL,
@@ -116,6 +118,11 @@ impl ServeConfig {
 
     pub fn max_clients(mut self, max_clients: usize) -> Self {
         self.max_clients = max_clients;
+        self
+    }
+
+    pub fn max_pending_handshakes(mut self, max_pending_handshakes: usize) -> Self {
+        self.max_pending_handshakes = Some(max_pending_handshakes);
         self
     }
 
@@ -169,6 +176,7 @@ struct ClientEntry {
 struct ServerState {
     manifest: WidgetManifest,
     surfaces: Vec<SurfaceDocument>,
+    primary_surface_key: Option<String>,
     compositions: Vec<CompositionDocument>,
     published_surfaces: Arc<RwLock<HashSet<String>>>,
     asset_catalogs: Vec<AssetCatalog>,
@@ -188,7 +196,7 @@ impl ServerState {
         }
         self.next_client_id += 1;
         let id = self.next_client_id;
-        let (tx, rx) = mpsc::sync_channel(CLIENT_QUEUE_CAP);
+        let (tx, rx) = mpsc::sync_channel(MAX_CLIENT_QUEUE_FRAMES);
         let queued_bytes = Arc::new(AtomicUsize::new(0));
         let slow_consumer = Arc::new(AtomicBool::new(false));
         self.clients.insert(
@@ -310,10 +318,10 @@ impl ServerState {
         }
 
         if mount_primary {
-            if let Some(primary) = self.surfaces.first() {
+            if let Some(ref primary_key) = self.primary_surface_key {
                 frames.push(ws::encode(&Frame::MountSurface {
                     provider_id: provider_id.clone(),
-                    surface_key: primary.record_key(),
+                    surface_key: primary_key.clone(),
                 })?);
             }
         }
@@ -465,7 +473,10 @@ impl StateHandle {
                 .published_surfaces
                 .write()
                 .unwrap_or_else(|e| e.into_inner())
-                .insert(record_key);
+                .insert(record_key.clone());
+        }
+        if guard.primary_surface_key.is_none() {
+            guard.primary_surface_key = Some(record_key);
         }
         guard.broadcast(&[outbound]);
         Ok(())
@@ -558,6 +569,10 @@ where
         bail!("max_clients must be at least 1");
     }
 
+    if let Some(0) = config.max_pending_handshakes {
+        bail!("max_pending_handshakes must be at least 1");
+    }
+
     if config.handshake_timeout.is_zero() {
         bail!("handshake_timeout must be non-zero");
     }
@@ -617,19 +632,32 @@ where
     }
 
     let max_clients = config.max_clients;
+    let max_pending_handshakes = config
+        .max_pending_handshakes
+        .unwrap_or_else(|| max_clients.saturating_mul(2).max(16));
     let handshake_timeout = config.handshake_timeout;
     let ping_interval = config.ping_interval;
     let pong_timeout = config.pong_timeout;
-    let published_surfaces = Arc::new(RwLock::new(
-        config
-            .surfaces
-            .iter()
-            .map(SurfaceDocument::record_key)
-            .collect::<HashSet<_>>(),
-    ));
+    let published_surface_set = config
+        .surfaces
+        .iter()
+        .map(SurfaceDocument::record_key)
+        .collect::<HashSet<_>>();
+    for widget in &config.manifest.widgets {
+        if !published_surface_set.contains(&widget.surface_key) {
+            bail!(
+                "widget {:?} references unpublished surface_key {:?}",
+                widget.id,
+                widget.surface_key
+            );
+        }
+    }
+    let primary_surface_key = config.surfaces.first().map(SurfaceDocument::record_key);
+    let published_surfaces = Arc::new(RwLock::new(published_surface_set));
     let server_state = ServerState {
         manifest: config.manifest,
         surfaces: config.surfaces,
+        primary_surface_key,
         compositions: config.compositions,
         published_surfaces,
         asset_catalogs: config.asset_catalogs,
@@ -653,6 +681,7 @@ where
     let conn_guard = config.connection_guard;
     let allowed_origins = Arc::new(config.allowed_origins);
     let ws_path = Arc::new(config.ws_path);
+    let pending_handshakes = Arc::new(AtomicUsize::new(0));
     let active_conns = Arc::new(AtomicUsize::new(0));
     let client_seq = Arc::new(AtomicU64::new(1));
 
@@ -671,7 +700,8 @@ where
                             drop(stream);
                             continue;
                         }
-                        let Some(conn_slot) = ActiveConnGuard::try_acquire(&active_conns, max_clients)
+                        let Some(pending_slot) =
+                            ActiveConnGuard::try_acquire(&pending_handshakes, max_pending_handshakes)
                         else {
                             write_http_503(stream);
                             continue;
@@ -681,15 +711,18 @@ where
                         let handler = Arc::clone(&handler);
                         let allowed_origins = Arc::clone(&allowed_origins);
                         let ws_path = Arc::clone(&ws_path);
+                        let active_conns = Arc::clone(&active_conns);
                         let publisher = StateHandle { state: Arc::clone(&state) };
                         let n = client_seq.fetch_add(1, Ordering::Relaxed);
                         let _ = thread::Builder::new()
                             .name(format!("thing-ws-{n}"))
                             .spawn(move || {
-                                let _conn_slot = conn_slot;
                                 handle_client(
                                     stream,
                                     addr,
+                                    pending_slot,
+                                    active_conns,
+                                    max_clients,
                                     state,
                                     shutdown,
                                     handler,
@@ -724,11 +757,13 @@ where
 }
 
 fn write_http_503(mut stream: TcpStream) {
-    let _ = stream.set_nonblocking(true);
-    let _ = std::io::Write::write(
+    let _ = stream.set_nonblocking(false);
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(250)));
+    let _ = std::io::Write::write_all(
         &mut stream,
         b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
     );
+    let _ = std::io::Write::flush(&mut stream);
 }
 
 enum ParsedHost<'a> {
@@ -810,6 +845,26 @@ fn parse_origin_authority(raw: &str) -> Option<(&'static str, ParsedHost<'_>, u1
     Some((scheme, host, port))
 }
 
+pub fn is_valid_allowed_origin(raw: &str) -> bool {
+    parse_origin_authority(raw).is_some()
+}
+
+pub fn is_allowed_ws_origin(origin: Option<&str>, host: Option<&str>) -> bool {
+    let Some(host) = host else {
+        return false;
+    };
+    let Some((req_host, req_port)) = parse_authority(host.trim(), 80) else {
+        return false;
+    };
+    let Some(origin) = origin else {
+        return true;
+    };
+    let Some((scheme, origin_host, origin_port)) = parse_origin_authority(origin) else {
+        return false;
+    };
+    scheme == "http" && origin_host.eq_host(&req_host) && origin_port == req_port
+}
+
 fn has_explicit_port(authority: &str) -> bool {
     if let Some(after_bracket) = authority.strip_prefix('[') {
         after_bracket
@@ -856,37 +911,27 @@ fn matches_allowed_origin_host(
     })
 }
 
-fn is_allowed_ws_origin(
-    headers: &tungstenite::http::HeaderMap,
+pub fn is_allowed_ws_origin_headers(
+    host_headers: &[&str],
+    origin_headers: &[&str],
     bound_addr: SocketAddr,
     allowed_origins: &[String],
 ) -> bool {
-    let mut hosts = headers.get_all(tungstenite::http::header::HOST).iter();
-    let (Some(h), None) = (hosts.next(), hosts.next()) else {
+    if host_headers.len() != 1 || origin_headers.len() > 1 {
         return false;
-    };
-    let Ok(host_raw) = h.to_str() else {
-        return false;
-    };
-    let host_trimmed = host_raw.trim();
+    }
+    let host_trimmed = host_headers[0].trim();
     let Some((req_host, req_port)) = parse_authority(host_trimmed, 80) else {
         return false;
     };
     let explicit_port = has_explicit_port(host_trimmed);
     let bound_ok = is_bound_host(&req_host, req_port, bound_addr);
 
-    let mut origins = headers.get_all(tungstenite::http::header::ORIGIN).iter();
-    let Some(first) = origins.next() else {
+    let Some(raw) = origin_headers.first().copied() else {
         return bound_ok
             || allowed_origins
                 .iter()
                 .any(|a| matches_allowed_origin_host(&req_host, req_port, explicit_port, a));
-    };
-    if origins.next().is_some() {
-        return false;
-    }
-    let Ok(raw) = first.to_str() else {
-        return false;
     };
     let Some((origin_scheme, origin_host, origin_port)) = parse_origin_authority(raw) else {
         return false;
@@ -909,6 +954,28 @@ fn is_allowed_ws_origin(
         && origin_scheme == "http"
         && origin_host.eq_host(&req_host)
         && origin_port == req_port
+}
+
+fn is_allowed_ws_origin_map(
+    headers: &tungstenite::http::HeaderMap,
+    bound_addr: SocketAddr,
+    allowed_origins: &[String],
+) -> bool {
+    let mut host_headers = Vec::new();
+    for h in headers.get_all(tungstenite::http::header::HOST).iter() {
+        let Ok(s) = h.to_str() else {
+            return false;
+        };
+        host_headers.push(s);
+    }
+    let mut origin_headers = Vec::new();
+    for o in headers.get_all(tungstenite::http::header::ORIGIN).iter() {
+        let Ok(s) = o.to_str() else {
+            return false;
+        };
+        origin_headers.push(s);
+    }
+    is_allowed_ws_origin_headers(&host_headers, &origin_headers, bound_addr, allowed_origins)
 }
 
 fn is_widget_mode_query(query: Option<&str>) -> bool {
@@ -986,21 +1053,33 @@ fn drain_pending_frames<S: std::io::Read + std::io::Write>(
     }
 }
 
-struct DeadlineStream {
+pub struct DeadlineStream {
     stream: TcpStream,
     deadline: Option<Instant>,
 }
 
 impl DeadlineStream {
-    fn new(stream: TcpStream, deadline: Instant) -> Self {
+    pub fn new(stream: TcpStream, deadline: Instant) -> Self {
         Self {
             stream,
             deadline: Some(deadline),
         }
     }
 
-    fn clear_deadline(&mut self) {
+    pub fn clear_deadline(&mut self) {
         self.deadline = None;
+    }
+
+    pub fn get_ref(&self) -> &TcpStream {
+        &self.stream
+    }
+
+    pub fn get_mut(&mut self) -> &mut TcpStream {
+        &mut self.stream
+    }
+
+    pub fn into_inner(self) -> TcpStream {
+        self.stream
     }
 
     fn remaining_timeout(&self) -> std::io::Result<Option<Duration>> {
@@ -1045,9 +1124,13 @@ impl std::io::Write for DeadlineStream {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn handle_client<F>(
     stream: TcpStream,
     bound_addr: SocketAddr,
+    pending_slot: ActiveConnGuard,
+    active_conns: Arc<AtomicUsize>,
+    max_clients: usize,
     state: Arc<Mutex<ServerState>>,
     shutdown: Arc<AtomicBool>,
     handler: Arc<F>,
@@ -1060,6 +1143,8 @@ fn handle_client<F>(
 ) where
     F: Fn(&CommandInvocation, &StateHandle) -> CommandResult + Send + Sync + 'static,
 {
+    let mut pending_slot = Some(pending_slot);
+    let mut active_slot: Option<ActiveConnGuard> = None;
     let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(handshake_timeout));
     let _ = stream.set_write_timeout(Some(handshake_timeout));
@@ -1082,22 +1167,32 @@ fn handle_client<F>(
                     .expect("valid 404 response");
                 return Err(err_resp);
             }
-            if is_allowed_ws_origin(req.headers(), bound_addr, &allowed_origins) {
-                widget_mode = is_widget_mode_query(req.uri().query());
-                Ok(resp)
-            } else {
+            if !is_allowed_ws_origin_map(req.headers(), bound_addr, &allowed_origins) {
                 let err_resp = tungstenite::http::Response::builder()
                     .status(tungstenite::http::StatusCode::FORBIDDEN)
                     .header("Connection", "close")
                     .body(Some("Forbidden origin".to_string()))
                     .expect("valid 403 response");
-                Err(err_resp)
+                return Err(err_resp);
             }
+            let Some(slot) = ActiveConnGuard::try_acquire(&active_conns, max_clients) else {
+                let err_resp = tungstenite::http::Response::builder()
+                    .status(tungstenite::http::StatusCode::SERVICE_UNAVAILABLE)
+                    .header("Connection", "close")
+                    .body(Some("Service Unavailable".to_string()))
+                    .expect("valid 503 response");
+                return Err(err_resp);
+            };
+            active_slot = Some(slot);
+            widget_mode = is_widget_mode_query(req.uri().query());
+            Ok(resp)
         },
         Some(ws_cfg),
     ) else {
         return;
     };
+    drop(pending_slot.take());
+    let _active_slot = active_slot;
     socket.get_mut().clear_deadline();
     let _ = socket
         .get_ref()
@@ -1186,7 +1281,14 @@ fn handle_client<F>(
                 let result = if !owns_surface {
                     CommandResult::denied(&inv, Seq::first(), "surface not owned by provider", None)
                 } else {
-                    handler(&inv, &publisher)
+                    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        handler(&inv, &publisher)
+                    })) {
+                        Ok(res) => res,
+                        Err(_) => {
+                            CommandResult::failed(&inv, Seq::first(), "command handler panicked")
+                        }
+                    }
                 };
                 match encode_result(&result) {
                     Ok((record_key, res_bytes)) => {
@@ -2378,7 +2480,12 @@ mod tests {
                 manifest,
                 vec![surface.clone().into_document()],
             ),
-            |_| panic!("intentional handler panic"),
+            |inv| {
+                if inv.command == "boom" {
+                    panic!("intentional handler panic");
+                }
+                CommandResult::completed(inv, Seq::first(), None, false, None)
+            },
         )
         .expect("start server");
 
@@ -2412,6 +2519,22 @@ mod tests {
         .unwrap();
         panic_client.send(Message::Binary(inv_bytes.into())).unwrap();
 
+        match read_ws_frame(&mut panic_client) {
+            Frame::AdmitContract { schema_name, payload, .. }
+                if schema_name == CommandResult::SCHEMA_NAME =>
+            {
+                let res = wire::decode_result(&payload).unwrap();
+                assert_eq!(res.invocation_id(), "inv-boom");
+                assert!(matches!(
+                    res.outcome(),
+                    Outcome::Failed(f) if f.reason == "command handler panicked"
+                ));
+            }
+            other => panic!("expected CommandResult::Failed on handler panic, got {other:?}"),
+        }
+        assert_eq!(server.client_count(), 1, "panicking handler must keep connection alive");
+        drop(panic_client);
+
         let mut unregistered = false;
         for _ in 0..40 {
             if server.client_count() == 0 {
@@ -2420,8 +2543,7 @@ mod tests {
             }
             thread::sleep(Duration::from_millis(20));
         }
-        assert!(unregistered, "ClientRegistrationGuard must unregister client on panic");
-        drop(panic_client);
+        assert!(unregistered, "ClientRegistrationGuard must unregister client on disconnect");
 
         // Exact byte-cap boundary test on ServerState (deterministic, no TCP drain race).
         {
@@ -2429,6 +2551,7 @@ mod tests {
             let mut st = ServerState {
                 manifest,
                 surfaces: vec![],
+                primary_surface_key: None,
                 compositions: vec![],
                 published_surfaces: Arc::new(RwLock::new(HashSet::new())),
                 asset_catalogs: vec![],
@@ -2845,6 +2968,184 @@ mod tests {
         assert!(matches!(read_ws_frame(&mut live_client), Frame::SchemaCatalog { .. }));
 
         drop(live_client);
+        server.join();
+    }
+
+    #[test]
+    fn serve_widget_pre_upgrade_idle_sockets_do_not_exhaust_active_conns() {
+        let surface = Ui::surface("demo.preupg", "card", 1, "PreUpgrade").into_provider_surface();
+        let manifest = WidgetManifest::new("demo.preupg", "PreUpgrade")
+            .add_card(&surface, WidgetSpan::s1x1())
+            .unwrap();
+        let cfg = ServeConfig::new(
+            "127.0.0.1:0".parse().unwrap(),
+            manifest,
+            vec![surface.into_document()],
+        )
+        .max_clients(1)
+        .with_handshake_timeout(Duration::from_secs(2))
+        .unwrap();
+
+        let server = serve_widget(cfg, |inv| {
+            CommandResult::completed(inv, Seq::first(), None, false, None)
+        })
+        .expect("start pre-upgrade test server");
+
+        let addr = server.local_addr();
+        let idle_sock = TcpStream::connect(addr).expect("open idle TCP socket");
+
+        let url = format!("ws://{addr}/ws");
+        let (mut ws_client, _) = tungstenite::connect(&url)
+            .expect("real WS client must connect while idle pre-upgrade TCP socket is open");
+        set_read_timeout(&mut ws_client, Some(Duration::from_secs(2)));
+        assert!(matches!(read_ws_frame(&mut ws_client), Frame::SchemaCatalog { .. }));
+
+        drop(idle_sock);
+        drop(ws_client);
+        server.join();
+    }
+
+    #[test]
+    fn serve_widget_panicking_handler_returns_failed_and_keeps_connection_alive() {
+        let surface = Ui::surface("demo.catch", "card", 1, "Catch")
+            .command("boom", EMPTY_PAYLOAD_SCHEMA, Vec::<String>::new())
+            .command("ok", EMPTY_PAYLOAD_SCHEMA, Vec::<String>::new())
+            .into_provider_surface();
+        let manifest = WidgetManifest::new("demo.catch", "Catch")
+            .add_card(&surface, WidgetSpan::s1x1())
+            .unwrap();
+
+        let server = serve_widget(
+            ServeConfig::new(
+                "127.0.0.1:0".parse().unwrap(),
+                manifest,
+                vec![surface.clone().into_document()],
+            ),
+            |inv| {
+                if inv.command == "boom" {
+                    panic!("simulated command panic");
+                }
+                CommandResult::completed(inv, Seq::first(), None, false, None)
+            },
+        )
+        .expect("start panic recovery server");
+
+        let url = format!("ws://{}/ws", server.local_addr());
+        let (mut client, _) = tungstenite::connect(&url).expect("connect");
+        set_read_timeout(&mut client, Some(Duration::from_secs(2)));
+        for _ in 0..4 {
+            let _ = read_ws_frame(&mut client);
+        }
+
+        let send_cmd = |sock: &mut tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<TcpStream>>, id: &str, cmd: &str| {
+            let inv = CommandInvocation {
+                invocation_id: id.into(),
+                surface_key: surface.surface_key(),
+                surface_version: Version::try_new(1).unwrap(),
+                command: cmd.into(),
+                payload: RecordPayload { schema: EMPTY_PAYLOAD_SCHEMA.into(), bytes: vec![] },
+                captured: vec![],
+                client: "test.client".into(),
+                issued_at: now_utc_rfc3339(),
+                delegation: None,
+                source: "btn".into(),
+                items: vec![],
+                arg: None,
+            };
+            let (_, inv_payload) = wire::encode_invocation(&inv).unwrap();
+            let inv_bytes = ws::encode(&Frame::CommandInvocation {
+                provider_id: "demo.catch".into(),
+                payload: inv_payload,
+            })
+            .unwrap();
+            sock.send(Message::Binary(inv_bytes.into())).unwrap();
+        };
+
+        send_cmd(&mut client, "inv-1", "boom");
+        match read_ws_frame(&mut client) {
+            Frame::AdmitContract { schema_name, payload, .. }
+                if schema_name == CommandResult::SCHEMA_NAME =>
+            {
+                let res = wire::decode_result(&payload).unwrap();
+                assert_eq!(res.invocation_id(), "inv-1");
+                assert!(matches!(
+                    res.outcome(),
+                    Outcome::Failed(f) if f.reason == "command handler panicked"
+                ));
+            }
+            other => panic!("expected CommandResult::Failed on panic, got {other:?}"),
+        }
+
+        send_cmd(&mut client, "inv-2", "ok");
+        match read_ws_frame(&mut client) {
+            Frame::AdmitContract { schema_name, payload, .. }
+                if schema_name == CommandResult::SCHEMA_NAME =>
+            {
+                let res = wire::decode_result(&payload).unwrap();
+                assert_eq!(res.invocation_id(), "inv-2");
+                assert!(matches!(res.outcome(), Outcome::Completed(_)));
+            }
+            other => panic!("expected subsequent CommandResult::Completed on same connection, got {other:?}"),
+        }
+
+        drop(client);
+        server.join();
+    }
+
+    #[test]
+    fn serve_widget_rejects_manifest_with_unpublished_surface_key() {
+        let published = Ui::surface("demo.manval", "pub", 1, "Published").into_provider_surface();
+        let unpublished = Ui::surface("demo.manval", "missing", 1, "Missing").into_provider_surface();
+        let manifest = WidgetManifest::new("demo.manval", "Manifest Val")
+            .add_card(&published, WidgetSpan::s1x1())
+            .unwrap()
+            .add_card(&unpublished, WidgetSpan::s1x1())
+            .unwrap();
+
+        let err = match serve_widget(
+            ServeConfig::new(
+                "127.0.0.1:0".parse().unwrap(),
+                manifest,
+                vec![published.into_document()],
+            ),
+            |inv| CommandResult::completed(inv, Seq::first(), None, false, None),
+        ) {
+            Ok(_) => panic!("manifest referencing unpublished surface_key must fail startup"),
+            Err(e) => e,
+        };
+        let msg = err.to_string();
+        assert!(
+            msg.contains(&unpublished.surface_key()),
+            "expected error naming missing surface_key, got {msg:?}"
+        );
+    }
+
+    #[test]
+    fn update_surface_sets_primary_surface_key_when_previously_none() {
+        let manifest = WidgetManifest::new("demo.primary", "Primary");
+        let server = serve_widget(
+            ServeConfig::new("127.0.0.1:0".parse().unwrap(), manifest, vec![]),
+            |inv| CommandResult::completed(inv, Seq::first(), None, false, None),
+        )
+        .expect("start server with no initial surfaces");
+
+        let surface = Ui::surface("demo.primary", "first", 1, "First")
+            .into_provider_surface()
+            .into_document();
+        server.update_surface(surface.clone()).unwrap();
+
+        let url = format!("ws://{}/ws", server.local_addr());
+        let (mut client, _) = tungstenite::connect(&url).expect("connect /ws");
+        set_read_timeout(&mut client, Some(Duration::from_secs(2)));
+        // manifest catalog, SurfaceDocument, manifest state, MountSurface = 4 frames
+        let frames: Vec<Frame> = (0..4).map(|_| read_ws_frame(&mut client)).collect();
+        assert!(matches!(
+            frames.last(),
+            Some(Frame::MountSurface { provider_id, surface_key })
+                if provider_id == "demo.primary" && surface_key == &surface.record_key()
+        ));
+
+        drop(client);
         server.join();
     }
 }

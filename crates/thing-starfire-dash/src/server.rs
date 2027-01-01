@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::io::{Cursor, ErrorKind, Read, Write};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
@@ -11,6 +11,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
+pub use thing_contract::serve::{
+    MAX_CLIENT_QUEUE_BYTES, is_allowed_ws_origin, is_allowed_ws_origin_headers,
+    is_valid_allowed_origin,
+};
 use thing_contract::wire::ws;
 use tungstenite::Message;
 use tungstenite::WebSocket;
@@ -27,7 +31,6 @@ const WS_POLL_TIMEOUT: Duration = Duration::from_millis(15);
 const DEFAULT_PING_INTERVAL: Duration = Duration::from_secs(30);
 const DEFAULT_PONG_TIMEOUT: Duration = Duration::from_secs(60);
 const CLIENT_QUEUE_CAP: usize = 64;
-const MAX_CLIENT_QUEUE_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Clone, Debug)]
 pub struct ServerConfig {
@@ -374,13 +377,6 @@ impl ParsedHttpRequest {
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case(name))
             .map(|(_, v)| v.as_str())
-    }
-
-    fn header_count(&self, name: &str) -> usize {
-        self.headers
-            .iter()
-            .filter(|(k, _)| k.eq_ignore_ascii_case(name))
-            .count()
     }
 }
 
@@ -784,195 +780,24 @@ fn write_http_bytes(
     stream.flush()
 }
 
-enum ParsedHost<'a> {
-    Ip(IpAddr),
-    Name(&'a str),
-}
-
-impl ParsedHost<'_> {
-    fn eq_host(&self, other: &ParsedHost<'_>) -> bool {
-        match (self, other) {
-            (ParsedHost::Ip(a), ParsedHost::Ip(b)) => a == b,
-            (ParsedHost::Name(a), ParsedHost::Name(b)) => a.eq_ignore_ascii_case(b),
-            _ => false,
-        }
-    }
-}
-
-fn parse_authority(rest: &str, default_port: u16) -> Option<(ParsedHost<'_>, u16)> {
-    if rest.is_empty()
-        || rest.bytes().any(|b| {
-            b.is_ascii_control()
-                || b.is_ascii_whitespace()
-                || matches!(b, b'/' | b'?' | b'#' | b'@' | b'\\' | b',')
-        })
-    {
-        return None;
-    }
-    if let Some(after_bracket) = rest.strip_prefix('[') {
-        let end = after_bracket.find(']')?;
-        let ipv6_str = &after_bracket[..end];
-        let ipv6 = ipv6_str.parse::<Ipv6Addr>().ok()?;
-        if ipv6.segments()[..6] == [0, 0, 0, 0, 0, 0xffff] {
-            return None;
-        }
-        let tail = &after_bracket[end + 1..];
-        let port = if tail.is_empty() {
-            default_port
-        } else {
-            let port_str = tail.strip_prefix(':')?;
-            if port_str.is_empty() || !port_str.bytes().all(|b| b.is_ascii_digit()) {
-                return None;
-            }
-            port_str.parse::<u16>().ok()?
-        };
-        return Some((ParsedHost::Ip(IpAddr::V6(ipv6)), port));
-    }
-    let (host, port) = if let Some((host, port_str)) = rest.split_once(':') {
-        if host.is_empty() || port_str.is_empty() || !port_str.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
-        (host, port_str.parse::<u16>().ok()?)
-    } else {
-        (rest, default_port)
-    };
-    if let Ok(ip) = host.parse::<IpAddr>() {
-        if matches!(ip, IpAddr::V6(_)) {
-            return None;
-        }
-        Some((ParsedHost::Ip(ip), port))
-    } else {
-        Some((ParsedHost::Name(host), port))
-    }
-}
-
-fn parse_origin_authority(raw: &str) -> Option<(&'static str, ParsedHost<'_>, u16)> {
-    if raw.is_empty() || raw.eq_ignore_ascii_case("null") {
-        return None;
-    }
-    let bytes = raw.as_bytes();
-    let (scheme, rest, default_port) =
-        if bytes.get(..7).is_some_and(|p| p.eq_ignore_ascii_case(b"http://")) {
-            ("http", &raw[7..], 80)
-        } else if bytes.get(..8).is_some_and(|p| p.eq_ignore_ascii_case(b"https://")) {
-            ("https", &raw[8..], 443)
-        } else {
-            return None;
-        };
-    let (host, port) = parse_authority(rest, default_port)?;
-    Some((scheme, host, port))
-}
-
-pub fn is_valid_allowed_origin(raw: &str) -> bool {
-    parse_origin_authority(raw).is_some()
-}
-
-fn has_explicit_port(authority: &str) -> bool {
-    if let Some(after_bracket) = authority.strip_prefix('[') {
-        after_bracket
-            .find(']')
-            .is_some_and(|end| after_bracket[end + 1..].starts_with(':'))
-    } else {
-        authority.contains(':')
-    }
-}
-
-fn is_bound_host(req_host: &ParsedHost<'_>, req_port: u16, bound_addr: SocketAddr) -> bool {
-    if req_port != bound_addr.port() {
-        return false;
-    }
-    let bound_ip = bound_addr.ip();
-    if bound_ip.is_loopback() || bound_ip.is_unspecified() {
-        match req_host {
-            ParsedHost::Name(name) => name.eq_ignore_ascii_case("localhost"),
-            ParsedHost::Ip(ip) => {
-                *ip == bound_ip
-                    || *ip == IpAddr::V4(Ipv4Addr::LOCALHOST)
-                    || *ip == IpAddr::V6(Ipv6Addr::LOCALHOST)
-            }
-        }
-    } else {
-        matches!(req_host, ParsedHost::Ip(ip) if *ip == bound_ip)
-    }
-}
-
-fn matches_allowed_origin_host(
-    req_host: &ParsedHost<'_>,
-    req_port: u16,
-    explicit_port: bool,
-    allowed_origin: &str,
-) -> bool {
-    parse_origin_authority(allowed_origin).is_some_and(|(scheme, allowed_host, allowed_port)| {
-        req_host.eq_host(&allowed_host)
-            && (req_port == allowed_port
-                || (scheme == "https" && allowed_port == 443 && !explicit_port))
-    })
-}
-
 fn is_allowed_ws_request(
     req: &ParsedHttpRequest,
     bound_addr: SocketAddr,
     allowed_origins: &[String],
 ) -> bool {
-    if req.header_count("origin") > 1 || req.header_count("host") != 1 {
-        return false;
-    }
-    let Some(host_raw) = req.header("host") else {
-        return false;
-    };
-    let host_trimmed = host_raw.trim();
-    let Some((req_host, req_port)) = parse_authority(host_trimmed, 80) else {
-        return false;
-    };
-    let explicit_port = has_explicit_port(host_trimmed);
-    let bound_ok = is_bound_host(&req_host, req_port, bound_addr);
-
-    let Some(origin_raw) = req.header("origin") else {
-        return bound_ok
-            || allowed_origins
-                .iter()
-                .any(|a| matches_allowed_origin_host(&req_host, req_port, explicit_port, a));
-    };
-    let Some((origin_scheme, origin_host, origin_port)) = parse_origin_authority(origin_raw) else {
-        return false;
-    };
-
-    let branch_a = allowed_origins.iter().any(|allowed| {
-        parse_origin_authority(allowed).is_some_and(|(a_scheme, a_host, a_port)| {
-            a_scheme == origin_scheme
-                && a_host.eq_host(&origin_host)
-                && a_port == origin_port
-                && (bound_ok
-                    || matches_allowed_origin_host(&req_host, req_port, explicit_port, allowed))
-        })
-    });
-    if branch_a {
-        return true;
-    }
-
-    bound_ok
-        && origin_scheme == "http"
-        && origin_host.eq_host(&req_host)
-        && origin_port == req_port
-}
-
-/// Validates CSWSH same-host origin policy (`Origin` absent -> allowed for native clients;
-/// `Origin` present -> strict RFC 6455 `http://` authority without path/query/fragment/
-/// backslash/userinfo/control/IPv4-mapped-IPv6 must match `Host` header case-insensitively).
-pub fn is_allowed_ws_origin(origin: Option<&str>, host: Option<&str>) -> bool {
-    let Some(host) = host else {
-        return false;
-    };
-    let Some((req_host, req_port)) = parse_authority(host.trim(), 80) else {
-        return false;
-    };
-    let Some(origin) = origin else {
-        return true;
-    };
-    let Some((scheme, origin_host, origin_port)) = parse_origin_authority(origin) else {
-        return false;
-    };
-    scheme == "http" && origin_host.eq_host(&req_host) && origin_port == req_port
+    let hosts: Vec<&str> = req
+        .headers
+        .iter()
+        .filter(|(k, _)| k.eq_ignore_ascii_case("host"))
+        .map(|(_, v)| v.as_str())
+        .collect();
+    let origins: Vec<&str> = req
+        .headers
+        .iter()
+        .filter(|(k, _)| k.eq_ignore_ascii_case("origin"))
+        .map(|(_, v)| v.as_str())
+        .collect();
+    is_allowed_ws_origin_headers(&hosts, &origins, bound_addr, allowed_origins)
 }
 
 #[cfg(test)]
