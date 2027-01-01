@@ -132,6 +132,7 @@ fn canvas_box(id: &str, on_pointer: Option<&str>, on_wheel: Option<&str>, childr
         children,
         on_pointer: on_pointer.map(command),
         on_wheel: on_wheel.map(command),
+        tooltip_node: None,
     })
 }
 
@@ -142,6 +143,7 @@ fn btn(id: &str, cmd: &str) -> Node {
         on_activate: command(cmd),
         enabled: lit_bool(true),
         active: None,
+        tooltip_node: None,
     })
 }
 
