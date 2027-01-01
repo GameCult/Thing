@@ -8,7 +8,7 @@ extern "C" {
 #endif
 
 /*
- * thing-ffi C99/C11 ABI v5.
+ * thing-ffi C99/C11 ABI v6.
  * Platform ABI: 64-bit LP64 / LLP64 only (ILP32 is unsupported).
  *
  * View Lifetime (single-threaded per ThingHost):
@@ -18,11 +18,17 @@ extern "C" {
  *   until the next thing_host_* call on that same host (or thing_host_destroy).
  *   thing_host_compile_gpu invalidates any previous ThingGpuFrameView on entry,
  *   even if compilation fails.
- *   thing_ffi_shader_source and thing_ffi_harfbuzz_version return 'static UTF-8
- *   slices valid for the entire process lifetime (out_ptr is NULL when out_len == 0).
+ *   thing_ffi_shader_source, thing_ffi_ui_shader_source, and thing_ffi_harfbuzz_version
+ *   return 'static UTF-8 slices valid for the entire process lifetime
+ *   (out_ptr is NULL when out_len == 0).
+ *
+ * Clipboard Paste:
+ *   Clipboard paste uses THING_INPUT_TEXT via thing_host_push_input (there is no
+ *   separate paste FFI entry point). Read OS/engine clipboard text and push it as
+ *   THING_INPUT_TEXT when handling Ctrl/Cmd+V.
  */
 
-#define THING_FFI_ABI_VERSION 5u
+#define THING_FFI_ABI_VERSION 6u
 
 /* Status codes returned by extern "C" entry points. */
 #define THING_OK 0
@@ -47,6 +53,17 @@ extern "C" {
 #define THING_SHADER_LANG_GLSL 0u
 #define THING_SHADER_LANG_HLSL 1u
 #define THING_SHADER_LANG_MSL 2u
+#define THING_SHADER_LANG_WGSL 3u /* UI shader only; rejected by thing_ffi_shader_source */
+
+/* Entry points for thing_ffi_ui_shader_source. */
+#define THING_UI_SHADER_ALL 0u
+#define THING_UI_SHADER_VS_RECT 1u
+#define THING_UI_SHADER_FS_RECT 2u
+#define THING_UI_SHADER_VS_HBGPU 3u
+#define THING_UI_SHADER_FS_HBGPU_DRAW 4u
+#define THING_UI_SHADER_FS_HBGPU_PAINT 5u
+#define THING_UI_SHADER_VS_IMAGE 6u
+#define THING_UI_SHADER_FS_IMAGE 7u
 
 /* GPU atlas layout & texel format constants. */
 #define THING_ATLAS_LAYOUT_LINEAR 0u
@@ -66,6 +83,12 @@ extern "C" {
 /* Bitflags packed into ThingGpuInstance.flags. */
 #define THING_GPU_INSTANCE_FLAG_SHADOW (1u << 0)
 #define THING_GPU_INSTANCE_FLAG_RADIAL_GRADIENT (1u << 1)
+#define THING_GPU_INSTANCE_FLAG_FAUX_BOLD (1u << 2)
+
+/* Bitflags packed into ThingNodeTransform.flags. */
+#define THING_TRANSFORM_HAS_TRANSLATE (1u << 0)
+#define THING_TRANSFORM_HAS_Z_ORDER (1u << 1)
+#define THING_TRANSFORM_HAS_VISIBLE (1u << 2)
 
 /* Compile / atlas error kinds packed into ThingCompileError.kind. */
 #define THING_COMPILE_ERR_NONE 0u
@@ -324,9 +347,35 @@ typedef struct ThingThemeStyle {
 
 typedef struct ThingStateMember {
     const uint8_t* name_ptr;
+    const uint8_t* type_name_ptr;
+    const uint8_t* target_schema_ptr;
+    const uint8_t* index_alias_ptr;
     uint32_t name_len;
+    uint32_t type_name_len;
+    uint32_t target_schema_len;
+    uint32_t index_alias_len;
     uint32_t slot;
+    uint32_t is_reference;
+    uint32_t is_many;
+    uint32_t is_name;
 } ThingStateMember;
+
+typedef struct ThingNodeTransform {
+    const uint8_t* node_id_ptr;
+    double z_order;
+    uint32_t node_id_len;
+    uint32_t flags;
+    float tx;
+    float ty;
+    uint32_t visible;
+    uint32_t _pad;
+} ThingNodeTransform;
+
+typedef struct ThingStrSlice {
+    const uint8_t* ptr;
+    uint32_t len;
+    uint32_t _pad;
+} ThingStrSlice;
 
 typedef struct ThingAtlasConfig {
     uint32_t total_texels;
@@ -369,10 +418,20 @@ typedef struct ThingAffine2D {
     float ty;
 } ThingAffine2D;
 
-typedef struct ThingGradientStop {
+typedef struct ThingGpuGlobals {
+    float logical_viewport[2];
+    float phys_viewport[2];
+    float dpr;
+    uint32_t is_srgb;
+    uint32_t _pad0;
+    uint32_t _pad1;
+} ThingGpuGlobals;
+
+typedef struct ThingGpuStop {
+    float color[4];
     float offset;
-    ThingRgba color;
-} ThingGradientStop;
+    uint32_t _pad[3];
+} ThingGpuStop;
 
 typedef struct ThingGpuImage {
     ThingSpan uri;
@@ -388,8 +447,8 @@ typedef struct ThingGpuClipRect {
     ThingRect rect;
     ThingRadii radii;
     ThingAffine2D inv_transform;
-    uint32_t has_parent;
-    uint32_t parent;
+    int32_t parent;
+    uint32_t _pad;
 } ThingGpuClipRect;
 
 typedef struct ThingGpuBatch {
@@ -404,22 +463,27 @@ typedef struct ThingGpuBatch {
 } ThingGpuBatch;
 
 /*
- * 116 bytes, align 4. Valid for C/C# Sequential layout and HLSL
- * StructuredBuffer<ThingGpuInstance>; NOT raw HLSL cbuffer 16-byte packed.
+ * 128 bytes, align 4 — byte-identical to GpuInstanceData in hbgpu.wgsl.
+ * HLSL (naga 30.0.2 SM 5.1) binds ByteAddressBuffer (Unity GraphicsBuffer.Target.Raw),
+ * NOT StructuredBuffer and NOT cbuffer; GLSL/MSL/WGSL bind storage buffer
+ * (readonly buffer / device const / var<storage, read>).
  */
 typedef struct ThingGpuInstance {
     float bounds[4];
     float radii[4];
     ThingAffine2D transform;
-    float color[4];
-    float gradient[4];
     float opacity;
     float stroke_width;
+    float color[4];
+    float gradient[4];
     float shadow_blur_px;
     uint32_t atlas_offset;
     uint32_t flags;
     uint32_t data_offset;
     uint32_t data_len;
+    int32_t clip_id;
+    uint32_t _pad0;
+    uint32_t _pad1;
 } ThingGpuInstance;
 
 typedef struct ThingAtlasChunk {
@@ -449,7 +513,7 @@ typedef struct ThingGpuFrameView {
     const ThingGpuBatch* batches_ptr;
     const ThingGpuInstance* instances_ptr;
     const ThingGpuClipRect* clips_ptr;
-    const ThingGradientStop* stops_ptr;
+    const ThingGpuStop* stops_ptr;
     const uint8_t* strings_ptr;
     const ThingGpuImage* images_ptr;
     const ThingGpuEmbed* embeds_ptr;
@@ -548,6 +612,21 @@ int32_t thing_ffi_harfbuzz_version(
 int32_t thing_ffi_shader_source(
     uint32_t stage,
     uint32_t kind,
+    uint32_t lang,
+    const uint8_t** out_ptr,
+    uint32_t* out_len);
+
+/*
+ * Returns the composite Thing 3 UI shader (hbgpu.wgsl or naga 30.0.2 HLSL/MSL/GLSL).
+ * - WGSL/HLSL/MSL: unified module containing all 7 entry points (entry_point 0..=7).
+ *   HLSL is SM 5.1 with ByteAddressBuffer storage, nagaSamplerHeap[2048] (s0 space0) +
+ *   nagaComparisonSamplerHeap[2048] (s0 space1) + nagaGroup1SamplerIndexArray (t1 space1),
+ *   and _NagaConstants { first_vertex, first_instance } @ b1 space0 (set first_instance = batch.start).
+ * - GLSL 430: entry_point MUST be THING_UI_SHADER_VS_RECT..THING_UI_SHADER_FS_IMAGE (1..=7; ALL returns
+ *   THING_ERR_INVALID_ARG). Uses uniform uint naga_vs_first_instance; header comments list combined sampler2D bindings.
+ */
+int32_t thing_ffi_ui_shader_source(
+    uint32_t entry_point,
     uint32_t lang,
     const uint8_t** out_ptr,
     uint32_t* out_len);
@@ -673,6 +752,39 @@ int32_t thing_host_host_hints_at(
     float x,
     float y,
     ThingHostHints* out_hints);
+
+int32_t thing_host_would_start_pointer_press(
+    const ThingHost* host,
+    float x,
+    float y,
+    uint32_t button,
+    uint32_t fresh,
+    uint32_t* out_would);
+
+int32_t thing_host_scroll_to(
+    ThingHost* host,
+    const uint8_t* surface_ptr,
+    uint32_t surface_len,
+    const uint8_t* node_ptr,
+    uint32_t node_len,
+    float x,
+    float y,
+    uint32_t* out_applied);
+
+int32_t thing_host_set_node_transforms(
+    ThingHost* host,
+    const uint8_t* surface_ptr,
+    uint32_t surface_len,
+    const ThingNodeTransform* transforms_ptr,
+    uint32_t transforms_len);
+
+int32_t thing_host_clear_node_transforms(
+    ThingHost* host,
+    const uint8_t* surface_ptr,
+    uint32_t surface_len,
+    uint32_t all_surfaces,
+    const ThingStrSlice* node_ids_ptr,
+    uint32_t node_ids_len);
 
 int32_t thing_host_confirming(ThingHost* host, ThingConfirming* out_confirming);
 

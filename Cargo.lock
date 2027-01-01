@@ -2417,6 +2417,7 @@ name = "thing-ffi"
 version = "0.1.0"
 dependencies = [
  "cultcache-rs",
+ "naga",
  "rmp-serde",
  "thing-contract",
  "thing-core",
@@ -2429,6 +2430,7 @@ dependencies = [
 name = "thing-hbgpu"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "thing-contract",
  "thing-core",
  "thing-testkit",
