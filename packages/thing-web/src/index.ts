@@ -382,10 +382,14 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
   const onPointerDown = (ev: PointerEvent): void => {
     const btn = pointerButton(ev.button);
     if (btn === null) return;
-    if (!hasHostFocus) {
+    const [x, y] = localPoint(ev);
+    const hints = readHostHintsAt(host, x, y);
+    const shouldCapture =
+      hints === null || hints.wantsPointer || hints.wantsPointerHandler || hints.overSurface;
+    if (shouldCapture && !hasHostFocus) {
       canvas.focus({ preventScroll: true });
     }
-    if (capturedPointer === null) {
+    if (shouldCapture && capturedPointer === null) {
       try {
         canvas.setPointerCapture(ev.pointerId);
         capturedPointer = { pointerId: ev.pointerId, button: ev.button };
@@ -393,7 +397,6 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
         capturedPointer = null;
       }
     }
-    const [x, y] = localPoint(ev);
     host.push_pointer_down(x, y, btn, encodeModifiers(ev));
     scheduleFrame();
   };
@@ -455,11 +458,14 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
 
   const onWheel = (ev: WheelEvent): void => {
     const [x, y] = localPoint(ev);
+    const hints = readHostHintsAt(host, x, y);
     const unit = ev.deltaMode === 1 ? WHEEL_LINES : WHEEL_UNITS;
     const dx = ev.deltaMode === 2 ? ev.deltaX * cssWidth : ev.deltaX;
     const dy = ev.deltaMode === 2 ? ev.deltaY * cssHeight : ev.deltaY;
     host.push_wheel(x, y, dx, dy, unit, encodeModifiers(ev));
-    ev.preventDefault();
+    if (hints === null || hints.wantsWheel) {
+      ev.preventDefault();
+    }
     scheduleFrame();
   };
 

@@ -13,6 +13,7 @@ import {
   JOIN_BEVEL,
   JOIN_MITER,
   JOIN_ROUND,
+  MAX_CACHED_GLYPH_BITMAPS,
   MAX_CACHED_PATHS,
   NO_INDEX,
   OP_CLIP_POP,
@@ -1133,4 +1134,88 @@ test("two-OP_PATH blue fill + red stroke paints distinct fills and PAINT_NONE ha
   const fills = ctx.log.filter((e) => e.op === "fill").map((e) => e.args[0]);
   assert.deepEqual(fills, ["rgb(0, 0, 255)", "rgb(255, 0, 0)"]);
   assert.equal(ctx.log.filter((e) => e.op === "stroke").length, 0);
+});
+
+test("paintFrame glyph bitmap cache hits on repeated glyphs and enforces LRU eviction at MAX_CACHED_GLYPH_BITMAPS", () => {
+  const prevOffscreen = (globalThis as unknown as { OffscreenCanvas?: unknown }).OffscreenCanvas;
+  let offscreenConstructs = 0;
+
+  class FakeOffscreenCanvas {
+    readonly fills: number[] = [];
+    constructor(readonly width: number, readonly height: number) {
+      offscreenConstructs += 1;
+    }
+    getContext(kind: string) {
+      if (kind !== "2d") return null;
+      return {
+        fillStyle: "",
+        setTransform: () => {},
+        fill: () => {
+          this.fills.push(1);
+        },
+      };
+    }
+  }
+
+  (globalThis as unknown as { OffscreenCanvas: unknown }).OffscreenCanvas = FakeOffscreenCanvas;
+  try {
+    const glyphs: GlyphSource = {
+      font_upem: () => 1000,
+      glyph_outline: (_fontId, glyphId) => `M0,0 L${100 + (glyphId % 50)},0 L${100 + (glyphId % 50)},700 L0,700 Z`,
+    };
+    const resources = new PainterResources<FakeImage>();
+
+    const ctx1 = new RecordingContext();
+    const drawnImages: unknown[] = [];
+    ctx1.drawImage = (img, dx, dy, dw, dh) => {
+      drawnImages.push([img, dx, dy, dw, dh]);
+    };
+
+    const twoSameGlyphs = buildFrame({
+      ops: [
+        { kind: OP_TEXT, paintKind: PAINT_SOLID, paintData: packRgba(255, 255, 255, 255), a0: 0, a1: 2, a2: 1, a3: 0, a4: 0, floats: [10, 20, 16] },
+      ],
+      glyphIds: [65, 65],
+      glyphXy: [0, 0, 12, 0],
+    });
+    paintFrame(ctx1, twoSameGlyphs, glyphs, resources, {
+      dpr: 2,
+      cssWidth: 200,
+      cssHeight: 100,
+      createPath2D: (d) => new FakePath2D(d),
+    });
+
+    assert.equal(offscreenConstructs, 1, "second occurrence of glyph 65 must hit bitmap cache");
+    assert.equal(resources.glyphBitmapCache.size, 1);
+    assert.equal(drawnImages.length, 2, "both glyphs must blit via ctx.drawImage");
+    assert.equal(ctx1.log.filter((e) => e.op === "fill").length, 0, "cached glyphs must not call main ctx.fill");
+
+    // Painting > MAX_CACHED_GLYPH_BITMAPS unique glyphs caps cache at MAX_CACHED_GLYPH_BITMAPS.
+    const total = MAX_CACHED_GLYPH_BITMAPS + 64;
+    const manyIds = new Array<number>(total);
+    const manyXy = new Array<number>(total * 2);
+    for (let i = 0; i < total; i++) {
+      manyIds[i] = 100 + i;
+      manyXy[i * 2] = i;
+      manyXy[i * 2 + 1] = 0;
+    }
+    const ctx2 = new RecordingContext();
+    ctx2.drawImage = () => {};
+    paintFrame(
+      ctx2,
+      buildFrame({
+        ops: [
+          { kind: OP_TEXT, paintKind: PAINT_SOLID, paintData: packRgba(255, 255, 255, 255), a0: 0, a1: total, a2: 1, a3: 0, a4: 0, floats: [0, 0, 16] },
+        ],
+        glyphIds: manyIds,
+        glyphXy: manyXy,
+      }),
+      glyphs,
+      resources,
+      { dpr: 2, cssWidth: 200, cssHeight: 100, createPath2D: (d) => new FakePath2D(d) },
+    );
+    assert.equal(resources.glyphBitmapCache.size, MAX_CACHED_GLYPH_BITMAPS);
+  } finally {
+    (globalThis as unknown as { OffscreenCanvas?: unknown }).OffscreenCanvas = prevOffscreen;
+  }
 });

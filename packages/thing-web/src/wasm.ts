@@ -262,6 +262,8 @@ export interface GlyphSource {
 
 export interface ThingWebLike extends GlyphSource {
   register_font(bytes: Uint8Array, wght: number, wdth: number, slnt: number): number;
+  set_text_change_debounce_ms?(ms: number): void;
+  set_stream_timeout_ms?(ms: number): void;
   set_theme(
     scrollbar: number,
     color_names: string,
