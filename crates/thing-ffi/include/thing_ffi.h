@@ -72,7 +72,11 @@ extern "C" {
 #define THING_ATLAS_FORMAT_RGBA16I 0u
 #define THING_ATLAS_FORMAT_RGBA32I 1u
 
-/* GpuBatch draw kinds packed into ThingGpuBatch.kind. */
+/* GpuBatch draw kinds packed into ThingGpuBatch.kind.
+ * THING_BATCH_IMAGE and THING_BATCH_BITMAP_GLYPH sample via fs_image (`img_tex`), which expects
+ * straight-alpha RGBA8_UNORM textures (fs_image performs in-shader sRGB conversion + premultiplication;
+ * do NOT bind RGBA8_UNORM_SRGB or premultiplied textures).
+ */
 #define THING_BATCH_SOLID_RECT 0u
 #define THING_BATCH_GRADIENT_RECT 1u
 #define THING_BATCH_HBGPU_DRAW 2u
@@ -498,6 +502,8 @@ typedef struct ThingAtlasChunk {
  * staging_bytes_ptr is byte-aligned (copy via memcpy / Buffer.MemoryCopy).
  * Initial atlas epoch is 1 (full_reset == 0 on Frame 1).
  * Handle full_reset != 0 even when chunks_len == 0.
+ * On full_reset != 0 (or atlas recreation), integrators MUST also drop/recreate
+ * cached bitmap_id textures (matching thing-native's uploaded_bitmaps.clear()).
  */
 typedef struct ThingAtlasDelta {
     const ThingAtlasChunk* chunks_ptr;
@@ -635,6 +641,10 @@ int32_t thing_ffi_shader_source(
  *   HLSL is drop-in SM 5.0 (compiles directly in Unity ShaderLab, DX11 FXC vs_5_0/ps_5_0, and DX12 DXC)
  *   with globals @ b0, cbuffer _NagaConstants { first_vertex, first_instance } @ b1 (set first_instance = batch.start),
  *   img_tex @ t0, img_sampler @ s0, and ByteAddressBuffer storage (clips @ t1, instances @ t2, stops @ t3, hb_gpu_atlas @ t4).
+ *   MSL 2.3 binds globals @ buffer(0), clips @ buffer(1), instances @ buffer(2), stops @ buffer(3),
+ *   hb_gpu_atlas @ buffer(4), runtime array buffer-sizes @ buffer(5), img_tex @ texture(0), img_sampler @ sampler(0).
+ *   fs_image (used by THING_BATCH_IMAGE and THING_BATCH_BITMAP_GLYPH) expects straight-alpha RGBA8_UNORM
+ *   textures (in-shader sRGB conversion + premultiplication — do NOT bind RGBA8_UNORM_SRGB or premultiplied textures).
  * - GLSL 430: entry_point MUST be THING_UI_SHADER_VS_RECT..THING_UI_SHADER_FS_IMAGE (1..=7; ALL returns
  *   THING_ERR_INVALID_ARG). Renders right-side-up on standard OpenGL Y-up framebuffers (no Y-flip, clipping
  *   interpolated via vertex logical_pos), exposes uniform uint naga_vs_first_instance, and documents
