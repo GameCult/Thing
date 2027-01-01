@@ -2281,6 +2281,226 @@ public sealed class AuthoringTests
             await emptyDisplayProvider.ServeAsync("http://127.0.0.1:0/ws/"));
     }
 
+    private sealed class FragmentTimeoutWebSocket : WebSocket
+    {
+        private readonly Queue<(byte[] Bytes, bool EndOfMessage)> _inbound = new();
+        private readonly SemaphoreSlim _signal = new(0);
+        private WebSocketState _state = WebSocketState.Open;
+
+        public WebSocketCloseStatus? ClosedStatus { get; private set; }
+        public string? ClosedReason { get; private set; }
+
+        public override WebSocketCloseStatus? CloseStatus => ClosedStatus;
+        public override string? CloseStatusDescription => ClosedReason;
+        public override WebSocketState State => _state;
+        public override string? SubProtocol => null;
+
+        public void PushInbound(byte[] bytes, bool endOfMessage)
+        {
+            lock (_inbound)
+            {
+                _inbound.Enqueue((bytes, endOfMessage));
+            }
+            _signal.Release();
+        }
+
+        public override void Abort() => _state = WebSocketState.Aborted;
+
+        public override Task CloseAsync(WebSocketCloseStatus closeStatus, string? statusDescription, CancellationToken cancellationToken)
+        {
+            ClosedStatus = closeStatus;
+            ClosedReason = statusDescription;
+            _state = WebSocketState.Closed;
+            return Task.CompletedTask;
+        }
+
+        public override Task CloseOutputAsync(WebSocketCloseStatus closeStatus, string? statusDescription, CancellationToken cancellationToken)
+        {
+            ClosedStatus = closeStatus;
+            ClosedReason = statusDescription;
+            _state = WebSocketState.CloseSent;
+            return Task.CompletedTask;
+        }
+
+        public override void Dispose() => Abort();
+
+        public override async Task<WebSocketReceiveResult> ReceiveAsync(ArraySegment<byte> buffer, CancellationToken cancellationToken)
+        {
+            await _signal.WaitAsync(cancellationToken).ConfigureAwait(false);
+            (byte[] Bytes, bool EndOfMessage) next;
+            lock (_inbound)
+            {
+                next = _inbound.Dequeue();
+            }
+            next.Bytes.CopyTo(buffer.Array!, buffer.Offset);
+            return new WebSocketReceiveResult(next.Bytes.Length, WebSocketMessageType.Binary, next.EndOfMessage);
+        }
+
+        public override Task SendAsync(ArraySegment<byte> buffer, WebSocketMessageType messageType, bool endOfMessage, CancellationToken cancellationToken) =>
+            Task.CompletedTask;
+    }
+
+    [Test]
+    public async Task ThingProviderFragmentCapAndFrameAssemblyTimeoutEvictAndPreserveIdleViewers()
+    {
+        var hostRef = StateRef.Of<HostTelemetry>("ygg.h12a", "host:main");
+        var surface = Ui.Surface("ygg.h12a", "main", 1, "H12a", ui =>
+        {
+            ui.Command("ping");
+            ui.Col(c => c.Text(hostRef.Bind(x => x.StatusLabel)));
+        });
+        var provider = new ThingProvider("ygg.h12a", "H12a")
+            .AddSurface(surface)
+            .AddState(hostRef, new HostTelemetry { CpuPct = 10, StatusLabel = "init" })
+            .OnCommand(inv => CommandResult.Completed(inv, 1, surface.Version, clearDrafts: false, effect: null));
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => provider.FrameAssemblyTimeoutMs = 0);
+        Assert.Throws<ArgumentOutOfRangeException>(() => provider.FrameAssemblyTimeoutMs = -5);
+        provider.FrameAssemblyTimeoutMs = 120;
+        provider.MaxClients = 1;
+
+        // 1a. Mock WebSocket verifies exact 1008 ("Frame timeout") status on mid-frame cancellation.
+        using (var timeoutWs = new FragmentTimeoutWebSocket())
+        {
+            timeoutWs.PushInbound(new byte[] { 0x10 }, endOfMessage: false);
+            using var mockCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            await provider.ServeAsync(timeoutWs, mockCts.Token);
+            Assert.That(timeoutWs.ClosedStatus, Is.EqualTo(WebSocketCloseStatus.PolicyViolation));
+            Assert.That(timeoutWs.ClosedReason, Is.EqualTo("Frame timeout"));
+        }
+
+        var port = AllocateLoopbackPort();
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var serverTask = provider.ServeAsync($"http://127.0.0.1:{port}/ws/", cts.Token);
+
+        // 1b. Healthy idle viewer between complete messages survives past 3 * FrameAssemblyTimeoutMs (390ms > 360ms).
+        using var idleViewer = new ClientWebSocket();
+        await idleViewer.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/ws/"), cts.Token);
+        for (var i = 0; i < 6; i++)
+        {
+            await ReceiveBinaryAsync(idleViewer, cts.Token);
+        }
+
+        for (var tick = 1; tick <= 3; tick++)
+        {
+            await Task.Delay(140, cts.Token);
+            Assert.That(idleViewer.State, Is.EqualTo(WebSocketState.Open));
+            Assert.That(
+                await provider.EmitAsync(
+                    hostRef,
+                    new HostTelemetry { CpuPct = tick * 15, StatusLabel = $"tick-{tick}" },
+                    cts.Token),
+                Is.True);
+            var update = (AdmitStateWsFrame)ThingWsFrame.Decode(await ReceiveBinaryAsync(idleViewer, cts.Token));
+            Assert.That(update.RecordKey, Is.EqualTo("host:main"));
+        }
+
+        // Complete 1024-fragment message succeeds after idling past 3 * FrameAssemblyTimeoutMs.
+        var validInv = new CommandInvocation(
+            "inv-1024",
+            surface.RecordKey,
+            surface.Version,
+            "ping",
+            new RecordPayload(ThingKeys.EmptyPayloadSchema, new byte[] { 0x90 }),
+            ImmutableArray<CapturedInput>.Empty,
+            "test-client",
+            "2027-01-01T00:00:00Z",
+            null,
+            "btn",
+            ImmutableArray<string>.Empty,
+            arg: new string('a', 1024));
+        var validInvBytes = ThingWsFrame.Encode(new CommandInvocationWsFrame(
+            provider.ProviderId,
+            CultDocumentMessagePackSerialization.SerializeUntyped(
+                validInv,
+                typeof(CommandInvocation),
+                CultDocumentRegistry.ForTypes(new[] { typeof(CommandInvocation) }))));
+        Assert.That(validInvBytes.Length, Is.GreaterThanOrEqualTo(1024));
+        for (var i = 0; i < 1023; i++)
+        {
+            await idleViewer.SendAsync(new ArraySegment<byte>(validInvBytes, i, 1), WebSocketMessageType.Binary, endOfMessage: false, cts.Token);
+        }
+        await idleViewer.SendAsync(
+            new ArraySegment<byte>(validInvBytes, 1023, validInvBytes.Length - 1023),
+            WebSocketMessageType.Binary,
+            endOfMessage: true,
+            cts.Token);
+        var cmdReply = (AdmitContractWsFrame)ThingWsFrame.Decode(await ReceiveBinaryAsync(idleViewer, cts.Token));
+        Assert.That(cmdReply.SchemaName, Is.EqualTo(CommandResult.SchemaName));
+
+        // 2. >1024 fragments in one message closes with 1009 (MessageTooBig) and frees the MaxClients=1 slot.
+        var oneByte = new ArraySegment<byte>(new byte[] { 0x10 });
+        for (var i = 0; i < 1025; i++)
+        {
+            try
+            {
+                await idleViewer.SendAsync(oneByte, WebSocketMessageType.Binary, endOfMessage: i == 1024, cts.Token);
+            }
+            catch (WebSocketException)
+            {
+                break;
+            }
+        }
+
+        var closeBuf = new byte[256];
+        WebSocketReceiveResult? fragClose = null;
+        while (idleViewer.State == WebSocketState.Open || idleViewer.State == WebSocketState.CloseSent)
+        {
+            var res = await idleViewer.ReceiveAsync(new ArraySegment<byte>(closeBuf), cts.Token);
+            if (res.MessageType == WebSocketMessageType.Close)
+            {
+                fragClose = res;
+                break;
+            }
+        }
+        Assert.That(fragClose, Is.Not.Null);
+        Assert.That(fragClose!.CloseStatus, Is.EqualTo(WebSocketCloseStatus.MessageTooBig));
+        idleViewer.Dispose();
+
+        // Slot must be freed so a new client connects immediately.
+        using var partialStallClient = await ConnectWithSlotRetryAsync(new Uri($"ws://127.0.0.1:{port}/ws/"), cts.Token);
+        for (var i = 0; i < 6; i++)
+        {
+            await ReceiveBinaryAsync(partialStallClient, cts.Token);
+        }
+
+        // 3. Sending 1 partial fragment (endOfMessage: false) and stalling past FrameAssemblyTimeoutMs (120ms)
+        //    evicts the session and frees the MaxClients=1 slot.
+        await partialStallClient.SendAsync(oneByte, WebSocketMessageType.Binary, endOfMessage: false, cts.Token);
+        await Task.Delay(250, cts.Token);
+
+        using var recoveryClient = await ConnectWithSlotRetryAsync(new Uri($"ws://127.0.0.1:{port}/ws/"), cts.Token);
+        for (var i = 0; i < 6; i++)
+        {
+            await ReceiveBinaryAsync(recoveryClient, cts.Token);
+        }
+        Assert.That(recoveryClient.State, Is.EqualTo(WebSocketState.Open));
+
+        await recoveryClient.CloseAsync(WebSocketCloseStatus.NormalClosure, "done", cts.Token);
+        cts.Cancel();
+        await serverTask;
+    }
+
+    private static async Task<ClientWebSocket> ConnectWithSlotRetryAsync(Uri uri, CancellationToken ct)
+    {
+        for (var attempt = 0; attempt < 40; attempt++)
+        {
+            var attemptWs = new ClientWebSocket();
+            try
+            {
+                await attemptWs.ConnectAsync(uri, ct);
+                return attemptWs;
+            }
+            catch (WebSocketException) when (attempt < 39)
+            {
+                attemptWs.Dispose();
+                await Task.Delay(30, ct);
+            }
+        }
+
+        throw new InvalidOperationException("Failed to acquire freed WebSocket slot within retry budget.");
+    }
+
     private static async Task<byte[]> ReceiveBinaryAsync(ClientWebSocket ws, CancellationToken ct)
     {
         var buffer = new byte[16 * 1024];

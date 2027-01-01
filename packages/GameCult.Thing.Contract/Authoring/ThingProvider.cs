@@ -37,6 +37,7 @@ namespace GameCult.Thing.Contract.Authoring
         private volatile Func<CommandInvocation, CancellationToken, Task<CommandResult>>? _commandHandler;
         private int _maxClients = 64;
         private int _keepAliveIntervalMs = 30_000;
+        private int _frameAssemblyTimeoutMs = 15_000;
 
         public ThingProvider(string providerId, string? displayName = null)
         {
@@ -79,6 +80,20 @@ namespace GameCult.Thing.Contract.Authoring
                 }
 
                 Volatile.Write(ref _keepAliveIntervalMs, value);
+            }
+        }
+
+        public int FrameAssemblyTimeoutMs
+        {
+            get => Volatile.Read(ref _frameAssemblyTimeoutMs);
+            set
+            {
+                if (value < 1)
+                {
+                    throw new ArgumentOutOfRangeException(nameof(value), "FrameAssemblyTimeoutMs must be at least 1.");
+                }
+
+                Volatile.Write(ref _frameAssemblyTimeoutMs, value);
             }
         }
 
@@ -1231,6 +1246,7 @@ namespace GameCult.Thing.Contract.Authoring
         private const int MaxReplyQueueCapacity = 64;
         private const int MaxOutboundQueueBytes = 16 * 1024 * 1024;
         private const int ReceiveStreamShrinkThresholdBytes = 65536;
+        private const int MaxMessageFragments = 1024;
         private readonly ThingProvider _provider;
         private readonly bool _widgetMode;
         private readonly object _queueLock = new();
@@ -1741,33 +1757,72 @@ namespace GameCult.Thing.Contract.Authoring
                         msg.SetLength(0);
                     }
 
+                    var fragmentCount = 0;
+                    CancellationTokenSource? frameTimeoutCts = null;
                     WebSocketReceiveResult result;
-                    do
+                    try
                     {
-                        result = await ws.ReceiveAsync(new ArraySegment<byte>(buffer), ct).ConfigureAwait(false);
-                        if (result.MessageType == WebSocketMessageType.Close)
+                        do
                         {
-                            if (ws.State == WebSocketState.CloseReceived)
+                            var receiveCt = frameTimeoutCts?.Token ?? ct;
+                            try
                             {
-                                await ws.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, string.Empty, ct)
-                                    .ConfigureAwait(false);
+                                result = await ws.ReceiveAsync(new ArraySegment<byte>(buffer), receiveCt).ConfigureAwait(false);
+                            }
+                            catch (OperationCanceledException) when (!ct.IsCancellationRequested && frameTimeoutCts is { IsCancellationRequested: true })
+                            {
+                                if (!await CloseWithStatusAsync(ws, WebSocketCloseStatus.PolicyViolation, "Frame timeout").ConfigureAwait(false))
+                                {
+                                    DetachAndAbort();
+                                }
+                                return;
                             }
 
-                            return;
-                        }
+                            if (result.MessageType == WebSocketMessageType.Close)
+                            {
+                                if (ws.State == WebSocketState.CloseReceived)
+                                {
+                                    await ws.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, string.Empty, ct)
+                                        .ConfigureAwait(false);
+                                }
 
-                        if (msg.Length + result.Count > ThingWsFrame.MaxFrameBytes)
-                        {
-                            await CloseProtocolErrorAsync(ws).ConfigureAwait(false);
-                            return;
-                        }
+                                return;
+                            }
 
-                        if (result.Count > 0)
-                        {
-                            msg.Write(buffer, 0, result.Count);
+                            if (fragmentCount >= MaxMessageFragments)
+                            {
+                                if (!await CloseWithStatusAsync(ws, WebSocketCloseStatus.MessageTooBig, "Too many fragments").ConfigureAwait(false))
+                                {
+                                    DetachAndAbort();
+                                }
+                                return;
+                            }
+
+                            fragmentCount++;
+
+                            if (msg.Length + result.Count > ThingWsFrame.MaxFrameBytes)
+                            {
+                                await CloseProtocolErrorAsync(ws).ConfigureAwait(false);
+                                return;
+                            }
+
+                            if (result.Count > 0)
+                            {
+                                msg.Write(buffer, 0, result.Count);
+                            }
+
+                            if (!result.EndOfMessage && frameTimeoutCts is null)
+                            {
+                                frameTimeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                                frameTimeoutCts.CancelAfter(_provider.FrameAssemblyTimeoutMs);
+                            }
                         }
+                        while (!result.EndOfMessage);
                     }
-                    while (!result.EndOfMessage);
+                    finally
+                    {
+                        frameTimeoutCts?.Dispose();
+                    }
 
                     if (result.MessageType != WebSocketMessageType.Binary)
                     {
@@ -1835,7 +1890,10 @@ namespace GameCult.Thing.Contract.Authoring
             }
         }
 
-        private async Task CloseProtocolErrorAsync(WebSocket ws, string reason = "Malformed Thing WS frame")
+        private Task CloseProtocolErrorAsync(WebSocket ws, string reason = "Malformed Thing WS frame") =>
+            CloseWithStatusAsync(ws, WebSocketCloseStatus.ProtocolError, reason);
+
+        private async Task<bool> CloseWithStatusAsync(WebSocket ws, WebSocketCloseStatus status, string reason)
         {
             using var closeCts = new CancellationTokenSource(BroadcastSendTimeoutMs);
             var lockAcquired = false;
@@ -1846,13 +1904,17 @@ namespace GameCult.Thing.Contract.Authoring
                 if (ws.State == WebSocketState.Open || ws.State == WebSocketState.CloseReceived)
                 {
                     await ws.CloseOutputAsync(
-                        WebSocketCloseStatus.ProtocolError,
+                        status,
                         reason,
                         closeCts.Token).ConfigureAwait(false);
+                    return true;
                 }
+
+                return false;
             }
             catch (Exception ex) when (ex is WebSocketException or OperationCanceledException or ObjectDisposedException or InvalidOperationException)
             {
+                return false;
             }
             finally
             {
