@@ -1518,7 +1518,7 @@ fn f04_chooser_open_golden() {
     );
     assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
     assert!(balanced(&out.ir));
-    let rendered = Rendered { ir: out.ir, placed: Vec::new(), diagnostics: out.diagnostics };
+    let rendered = Rendered { ir: out.ir, placed: Vec::new(), diagnostics: out.diagnostics, hidden_by_host: Default::default() };
     let text = format!("surface {} viewport 800x600 scale 1 pixels\n{}", document.record_key(), text_form(&rendered));
     golden::check(&golden_dir(), "render-f04-form-chooser.txt", text.as_bytes());
 }
@@ -1553,7 +1553,7 @@ fn f02_edit_golden() {
     );
     assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
     assert!(balanced(&out.ir));
-    let rendered = Rendered { ir: out.ir, placed: Vec::new(), diagnostics: out.diagnostics };
+    let rendered = Rendered { ir: out.ir, placed: Vec::new(), diagnostics: out.diagnostics, hidden_by_host: Default::default() };
     let text = format!("surface {} viewport 800x600 scale 1 pixels\n{}", document.record_key(), text_form(&rendered));
     golden::check(&golden_dir(), "render-f02-login-effect-edit.txt", text.as_bytes());
 }
@@ -1585,7 +1585,7 @@ fn f04_edit_golden() {
     );
     assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
     assert!(balanced(&out.ir));
-    let rendered = Rendered { ir: out.ir, placed: Vec::new(), diagnostics: out.diagnostics };
+    let rendered = Rendered { ir: out.ir, placed: Vec::new(), diagnostics: out.diagnostics, hidden_by_host: Default::default() };
     let text = format!("surface {} viewport 800x600 scale 1 pixels\n{}", document.record_key(), text_form(&rendered));
     golden::check(&golden_dir(), "render-f04-form-edit.txt", text.as_bytes());
 }

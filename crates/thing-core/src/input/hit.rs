@@ -272,7 +272,7 @@ pub(super) fn node_claims_surface(
 /// First laid index reachable under the last modal overlay (`0` when none); `floor.checked_sub(1)`
 /// is that overlay root's own index. Pointer hit-testing and keyboard focus share this one floor.
 /// Skips any modal overlay whose `hit_mode == HitMode::Ignore` (defense-in-depth alongside resolve).
-pub(super) fn modal_floor(laid: &LaidTree, index: &HashMap<&String, &Node>) -> usize {
+pub(crate) fn modal_floor(laid: &LaidTree, index: &HashMap<&String, &Node>) -> usize {
     laid.nodes
         .iter()
         .rposition(|node| {
@@ -315,6 +315,7 @@ pub(super) fn reach(
             i >= floor
                 && !ignored(i)
                 && !transparent(i)
+                && !rendered.hidden_by_host.contains(&placed.id)
                 && placed.visible.is_some_and(|seen| covers(seen, point, k))
                 && !in_ignored_subtree(laid, index, i)
                 && index.get(&laid.nodes[i].id).copied().is_some_and(|node| node_claims_surface(tree, theme, &style_map, &laid.nodes[i], placed.rect, node, k))
@@ -906,7 +907,10 @@ pub(super) fn hints(
     let floor = modal_floor(laid, &index);
     let wants_keyboard = session.is_some()
         || floor > 0
-        || focus.is_some_and(|fv| fv.visible || matches!(index.get(fv.node).copied(), Some(Node::TextInput(_))));
+        || focus.is_some_and(|fv| {
+            !rendered.hidden_by_host.contains(fv.node)
+                && (fv.visible || matches!(index.get(fv.node).copied(), Some(Node::TextInput(_))))
+        });
 
     let (point_has_pointer_handler, point_has_wheel) = if let Some(session) = session {
         let hits_session = point.is_some_and(|at| {

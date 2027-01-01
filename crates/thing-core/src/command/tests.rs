@@ -218,6 +218,7 @@ fn rendered_with(placed: Vec<(String, Rect)>) -> Rendered {
             .map(|(laid_index, (id, rect))| Placed { id, rect, visible: Some(rect), content: None, laid_index })
             .collect(),
         diagnostics: vec![],
+        hidden_by_host: Default::default(),
     }
 }
 

@@ -157,7 +157,7 @@ impl Rig {
         let tree = binder.tree(&document.record_key()).expect("bound").clone();
         let mut rig = Self {
             laid: LaidTree { nodes: vec![], diagnostics: vec![] },
-            rendered: Rendered { ir: crate::render::RenderIr::default(), placed: vec![], diagnostics: vec![] },
+            rendered: Rendered { ir: crate::render::RenderIr::default(), placed: vec![], diagnostics: vec![], hidden_by_host: Default::default() },
             tree,
             scale,
             surface: document.record_key(),

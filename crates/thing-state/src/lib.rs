@@ -15,8 +15,8 @@
 mod store;
 
 pub use store::{
-    RecordStore, SchemaCatalogError, is_contract, verify_contract_catalog, verify_contract_catalog_entry,
-    verify_contract_version,
+    RecordStore, SchemaCatalogError, StateAdmitError, is_contract, verify_contract_catalog,
+    verify_contract_catalog_entry, verify_contract_version,
 };
 #[cfg(feature = "store")]
 pub use store::verify_store_catalog;

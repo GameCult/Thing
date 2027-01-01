@@ -5,7 +5,7 @@
 
 use thing_contract::{CommandInvocation, DatabaseEntry, SurfaceDocument};
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::bind::{Binder, BoundTree};
 use crate::command::{Activation, Commands, Confirming, HostEffect, Resume, StreamKind};
@@ -86,6 +86,14 @@ pub struct FrameOutput {
     pub clipboard: Option<String>,
 }
 
+/// Per-node post-Taffy override supplied by the embedding host at 60–120 FPS without relayout.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct NodeTransformOverride {
+    pub translate: Option<(f32, f32)>,
+    pub z_order: Option<f64>,
+    pub visible: Option<bool>,
+}
+
 struct TooltipLayoutCache {
     surface_key: String,
     node_id: String,
@@ -127,6 +135,8 @@ pub struct Core {
     bound_generation: u64,
     tooltip_bound_generation: u64,
     tooltip_cache: Option<TooltipLayoutCache>,
+    host_transforms_surface: Option<String>,
+    host_transforms: HashMap<String, NodeTransformOverride>,
     /// Whether the most recent `draw` actually rendered commands (false on `LayoutError::Frame`,
     /// where `last` is still kept as fallback for a subsequent `LayoutError::OutOfRange`).
     last_drawn: bool,
@@ -163,6 +173,8 @@ impl Core {
             bound_generation: 0,
             tooltip_bound_generation: 0,
             tooltip_cache: None,
+            host_transforms_surface: None,
+            host_transforms: HashMap::new(),
             last_drawn: false,
         }
     }
@@ -206,6 +218,113 @@ impl Core {
     /// Clear the displayed surface. It takes effect at the next frame.
     pub fn clear_surface(&mut self) {
         self.wanted = None;
+    }
+
+    /// Set post-Taffy per-node transform/z-order/visibility overrides for `surface_key` without
+    /// triggering Taffy layout. Switching `surface_key` replaces any prior surface's overrides.
+    pub fn set_node_transforms(
+        &mut self,
+        surface_key: &str,
+        updates: &[(&str, NodeTransformOverride)],
+    ) -> Result<(), &'static str> {
+        if surface_key.is_empty() {
+            return Err("surface_key cannot be empty");
+        }
+        for (id, ov) in updates {
+            if id.is_empty() {
+                return Err("node_id cannot be empty");
+            }
+            if let Some((tx, ty)) = ov.translate
+                && (!tx.is_finite() || !ty.is_finite())
+            {
+                return Err("translate coordinates must be finite");
+            }
+            if let Some(z) = ov.z_order
+                && !z.is_finite()
+            {
+                return Err("z_order must be finite");
+            }
+        }
+        if self.host_transforms_surface.as_deref() != Some(surface_key) {
+            self.host_transforms.clear();
+            self.host_transforms_surface = Some(surface_key.to_string());
+        }
+        for (id, ov) in updates {
+            if ov.translate.is_none() && ov.z_order.is_none() && ov.visible.is_none() {
+                self.host_transforms.remove(*id);
+            } else {
+                self.host_transforms.insert((*id).to_string(), *ov);
+            }
+        }
+        Ok(())
+    }
+
+    /// Clear host node transform overrides for `surface_key` (or all surfaces when `None`),
+    /// optionally scoped to `node_ids` (or all overrides on that surface when `None`).
+    pub fn clear_node_transforms(&mut self, surface_key: Option<&str>, node_ids: Option<&[&str]>) {
+        if let Some(key) = surface_key
+            && self.host_transforms_surface.as_deref() != Some(key)
+        {
+            return;
+        }
+        match node_ids {
+            Some(ids) => {
+                for id in ids {
+                    self.host_transforms.remove(*id);
+                }
+                if self.host_transforms.is_empty() {
+                    self.host_transforms_surface = None;
+                }
+            }
+            None => {
+                self.host_transforms.clear();
+                self.host_transforms_surface = None;
+            }
+        }
+    }
+
+    /// Programmatically set the clamped scroll offset (in logical px) for `node_id` on `surface_key`.
+    /// Takes effect on the next `frame()`/`step()`. Returns `Ok(true)` if the laid node is scrollable.
+    pub fn scroll_to(
+        &mut self,
+        surface_key: &str,
+        node_id: &str,
+        x: f32,
+        y: f32,
+    ) -> Result<bool, &'static str> {
+        if surface_key.is_empty() {
+            return Err("surface_key cannot be empty");
+        }
+        if node_id.is_empty() {
+            return Err("node_id cannot be empty");
+        }
+        if !x.is_finite() || !y.is_finite() {
+            return Err("scroll coordinates must be finite");
+        }
+        let active_key = self
+            .shown
+            .as_ref()
+            .or(self.wanted.as_ref())
+            .map(|addr| addr.key.as_str());
+        if active_key != Some(surface_key) {
+            return Err("surface_key does not match active surface");
+        }
+        if !self.last_drawn {
+            return Ok(false);
+        }
+        let Some((_, laid, _)) = &self.last else {
+            return Ok(false);
+        };
+        let Some(laid_node) = laid.nodes.iter().find(|n| n.id == node_id) else {
+            return Ok(false);
+        };
+        let Some(max) = laid_node.max_scroll else {
+            return Ok(false);
+        };
+        let k = device_scale(self.last_scale);
+        let clamped = crate::render::clamp((x * k, y * k), max);
+        self.scroll.set(node_id.to_string(), clamped);
+        Ok(true)
     }
 
     /// Whether a pointer press is currently active in `Core`'s input state.
@@ -539,7 +658,22 @@ impl Core {
             measure: self.measure.as_mut(),
             clipboard: &mut clipboard,
         };
+        let block_modal_or_session = self.input.session().is_some()
+            || hit::modal_floor(laid, &tree.index()) > 0;
         for event in events {
+            let focus_hidden = !block_modal_or_session
+                && self
+                    .input
+                    .focus_view()
+                    .is_some_and(|fv| rendered.hidden_by_host.contains(fv.node));
+            if focus_hidden
+                && matches!(
+                    event,
+                    InputEvent::Key { .. } | InputEvent::Text(_) | InputEvent::Compose { .. }
+                )
+            {
+                continue;
+            }
             said.extend(self.input.event(event, &seen, &mut owners, now));
         }
         (said, clipboard)
@@ -561,6 +695,10 @@ impl Core {
     fn switch(&mut self, port: &mut dyn StatePort, changes: &mut Vec<Change>) {
         // A resume is for the surface it names: leaving for another one forgets it.
         let wanted = self.wanted.as_ref().map(|address| address.key.as_str().to_string());
+        if wanted.as_deref() != self.host_transforms_surface.as_deref() {
+            self.host_transforms.clear();
+            self.host_transforms_surface = None;
+        }
         for resume in std::mem::take(&mut self.held) {
             if wanted.as_deref() == Some(resume.surface_key.as_str()) {
                 self.held.push(resume);
@@ -745,22 +883,12 @@ impl Core {
         } else {
             None
         };
-        let session = Session::new(&self.drafts, &states)
-            .with_focus(self.input.focus_view())
-            .with_hovered(self.input.hovered_nodes())
-            .with_drag_over(self.input.drag_over_nodes())
-            .with_dragging(self.input.dragging_node())
-            .with_pressed(self.input.pressed_node())
-            .with_tooltip(tooltip)
-            .with_tooltip_laid(tooltip_laid)
-            .with_drag_ghost(self.input.drag_ghost_view());
-        let input = RenderInput { scale, viewport, scroll: &self.scroll, theme: &self.theme, session };
-        let mut rendered = render(active, &laid, &input, self.measure.as_mut());
-        if &self.scroll != scroll_before && self.input.pointer_at().is_some() {
-            let prev_hovered_empty = self.input.hovered_nodes().is_empty();
-            self.input.refresh_hover_after_scroll(&rendered, &laid, active, &self.theme, device_scale(scale));
-            if !prev_hovered_empty || !self.input.hovered_nodes().is_empty() {
-                let session = Session::new(&self.drafts, &states)
+        let active_host_transforms = (self.host_transforms_surface.as_deref() == Some(surface_key)
+            && !self.host_transforms.is_empty())
+        .then_some(&self.host_transforms);
+        macro_rules! build_session {
+            () => {
+                Session::new(&self.drafts, &states)
                     .with_focus(self.input.focus_view())
                     .with_hovered(self.input.hovered_nodes())
                     .with_drag_over(self.input.drag_over_nodes())
@@ -768,7 +896,18 @@ impl Core {
                     .with_pressed(self.input.pressed_node())
                     .with_tooltip(tooltip)
                     .with_tooltip_laid(tooltip_laid)
-                    .with_drag_ghost(self.input.drag_ghost_view());
+                    .with_drag_ghost(self.input.drag_ghost_view())
+                    .with_host_transforms(active_host_transforms)
+            };
+        }
+        let session = build_session!();
+        let input = RenderInput { scale, viewport, scroll: &self.scroll, theme: &self.theme, session };
+        let mut rendered = render(active, &laid, &input, self.measure.as_mut());
+        if &self.scroll != scroll_before && self.input.pointer_at().is_some() {
+            let prev_hovered_empty = self.input.hovered_nodes().is_empty();
+            self.input.refresh_hover_after_scroll(&rendered, &laid, active, &self.theme, device_scale(scale));
+            if !prev_hovered_empty || !self.input.hovered_nodes().is_empty() {
+                let session = build_session!();
                 let input = RenderInput { scale, viewport, scroll: &self.scroll, theme: &self.theme, session };
                 rendered = render(active, &laid, &input, self.measure.as_mut());
             }
@@ -782,18 +921,18 @@ impl Core {
             self.measure.as_mut(),
         );
         if changed {
-            let session = Session::new(&self.drafts, &states)
-                .with_focus(self.input.focus_view())
-                .with_hovered(self.input.hovered_nodes())
-                .with_drag_over(self.input.drag_over_nodes())
-                .with_dragging(self.input.dragging_node())
-                .with_pressed(self.input.pressed_node())
-                .with_tooltip(tooltip)
-                .with_tooltip_laid(tooltip_laid)
-                .with_drag_ghost(self.input.drag_ghost_view());
+            let session = build_session!();
             let input = RenderInput { scale, viewport, scroll: &self.scroll, theme: &self.theme, session };
             rendered = render(active, &laid, &input, self.measure.as_mut());
         }
+        let ime = if ime
+            .as_ref()
+            .is_some_and(|req| rendered.hidden_by_host.contains(&req.node))
+        {
+            None
+        } else {
+            ime
+        };
         diagnostics.extend(rendered.diagnostics.iter().cloned());
         let ir = rendered.ir.clone();
         self.last = Some((drawn_tree, laid, rendered));
@@ -1332,5 +1471,96 @@ mod tests {
         core.reset_drafts(None);
         let after_reset_all = core.frame(frame_in(vec![]), Ports { state: &mut port, ids: &mut ids });
         assert!(after_reset_all.outbound.is_empty(), "reset_drafts(None) must drop shown queued cancels");
+    }
+
+    #[test]
+    fn host_transforms_zero_taffy_relayout_z_order_and_switch_clears() {
+        let mut s_box = style();
+        s_box.size = size2(px(60.0), px(30.0));
+        let a = Node::Box(BoxNode {
+            common: common("a"),
+            style: s_box.clone(),
+            paint: Paint { background: Some(solid(ColorVal::Rgba(rgba_u8(200, 10, 10, 255)))), ..plain_paint() },
+            role: Role::Group,
+            children: vec![],
+            on_pointer: None,
+            on_wheel: None,
+            tooltip_node: None,
+        });
+        let b = Node::Box(BoxNode {
+            common: common("b"),
+            style: s_box,
+            paint: Paint { background: Some(solid(ColorVal::Rgba(rgba_u8(10, 200, 10, 255)))), ..plain_paint() },
+            role: Role::Group,
+            children: vec![],
+            on_pointer: None,
+            on_wheel: None,
+            tooltip_node: None,
+        });
+        let mut s_root = style();
+        s_root.size = size2(px(200.0), px(200.0));
+        let root_a = Node::Box(BoxNode {
+            common: common("root-a"),
+            style: s_root.clone(),
+            paint: plain_paint(),
+            role: Role::Group,
+            children: vec![a, b],
+            on_pointer: None,
+            on_wheel: None,
+            tooltip_node: None,
+        });
+        let doc_a = doc("surf-a", 1, root_a, vec![]);
+        let root_b = Node::Box(BoxNode {
+            common: common("root-b"),
+            style: s_root,
+            paint: plain_paint(),
+            role: Role::Group,
+            children: vec![],
+            on_pointer: None,
+            on_wheel: None,
+            tooltip_node: None,
+        });
+        let doc_b = doc("surf-b", 1, root_b, vec![]);
+
+        let mut port = Port::default();
+        port.put_surface(&doc_a);
+        port.put_surface(&doc_b);
+        let mut ids = Counter::default();
+        let mut core = Core::new(Config::new("test"), Box::new(StubMeasure));
+        core.show(PROVIDER.into(), doc_a.record_key());
+
+        let frame_in = |ms: i64| FrameInput { now: Timestamp(ms), viewport: (200.0, 200.0), scale: 1.0, events: vec![] };
+        let _ = core.frame(frame_in(10), Ports { state: &mut port, ids: &mut ids });
+        let base_layouts = core.layout_count();
+        assert_eq!(base_layouts, 1);
+
+        // 100 calls to set_node_transforms + frame() must trigger ZERO additional Taffy layouts.
+        for i in 0..100 {
+            core.set_node_transforms(
+                &doc_a.record_key(),
+                &[(
+                    "a",
+                    NodeTransformOverride {
+                        translate: Some((i as f32, (i as f32) * 0.5)),
+                        z_order: Some(10.0),
+                        visible: Some(true),
+                    },
+                )],
+            )
+            .unwrap();
+            let out = core.frame(frame_in(20 + i), Ports { state: &mut port, ids: &mut ids });
+            assert_eq!(core.layout_count(), base_layouts, "host_transforms must never trigger Taffy relayout");
+            // With z_order = 10.0 on "a" (> 0.0 on "b"), "b" paints before "a" (last FillRect is "a"'s red fill).
+            let last_fill = out.ir.ops.iter().rev().find_map(|op| match op {
+                crate::render::RenderOp::FillRect { fill: crate::render::FillPaint::Solid(c), .. } => Some(c.r.get()),
+                _ => None,
+            });
+            assert_eq!(last_fill, Some(200), "z_order override must reorder sibling paint order");
+        }
+
+        // Switching to another surface clears prior surface's host_transforms.
+        core.show(PROVIDER.into(), doc_b.record_key());
+        let _ = core.frame(frame_in(200), Ports { state: &mut port, ids: &mut ids });
+        assert!(core.host_transforms.is_empty(), "switching surface must clear host_transforms");
     }
 }
