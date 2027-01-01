@@ -184,6 +184,7 @@ using GameCult.Caching;
 using GameCult.Thing.Contract;
 using GameCult.Thing.Contract.Authoring;
 using MessagePack;
+using Rgba = GameCult.Thing.Contract.Authoring.Rgba;
 
 [CultDocument("demo.host.v1", "demo.host.v1")]
 [MessagePackObject]
@@ -343,7 +344,7 @@ async function main() {
     bind: { host: "127.0.0.1", port: 18890 },
     path: "/ws",
     maxClients: 64,
-    allowedOrigins: ["http://localhost:5173"],
+    // allowedOrigins: ["https://dash.internal.example"], // optional; loopback is allowed by default
     surface,
     manifest,
     states: [
