@@ -156,6 +156,7 @@ fn surface_doc(version: i64, root: Node, commands: Vec<CommandDecl>) -> SurfaceD
         root,
         commands,
         shortcuts: vec![],
+        styles: None,
     }
 }
 
