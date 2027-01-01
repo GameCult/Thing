@@ -58,7 +58,7 @@ fn input(id: &str, kind: InputKind, initial: &str, cmd: &str) -> Node {
 }
 
 fn surface(provider: &str, root: Node, commands: Vec<CommandDecl>) -> SurfaceDocument {
-    SurfaceDocument { provider_id: provider.into(), label: seg("main"), version: ver(1), title: "t".into(), root, commands, shortcuts: vec![] }
+    SurfaceDocument { provider_id: provider.into(), label: seg("main"), version: ver(1), title: "t".into(), root, commands, shortcuts: vec![], styles: None }
 }
 
 fn go_surface() -> SurfaceDocument {

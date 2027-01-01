@@ -1685,6 +1685,7 @@ fn prescan_guards_degenerate_polyline_empty_glyph_plot_image_embed_and_coalescin
         ),
         commands: vec![],
         shortcuts: vec![],
+        styles: None,
     };
 
     let mut state = MemState::new();
@@ -1987,6 +1988,7 @@ fn simultaneous_path_fill_and_stroke_paint_emits_two_draws_and_single_shadow() {
         root: boxed("root", vec![p_both, p_stroke_only]),
         commands: vec![],
         shortcuts: vec![],
+        styles: None,
     };
 
     let mut state = MemState::new();
@@ -2114,6 +2116,7 @@ fn path_gradient_stroke_paint_packs_gradient_stops_cleanly() {
         root: boxed("root", vec![p]),
         commands: vec![],
         shortcuts: vec![],
+        styles: None,
     };
 
     let mut state = MemState::new();
@@ -2182,6 +2185,7 @@ fn two_surfaces_same_caller_cache_key_do_not_collide_in_atlas() {
             root: boxed("root", vec![p]),
             commands: vec![],
             shortcuts: vec![],
+            styles: None,
         }
     };
 

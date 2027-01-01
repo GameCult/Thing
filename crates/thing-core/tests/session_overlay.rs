@@ -47,6 +47,7 @@ fn sample_surface() -> SurfaceDocument {
             confirm: None,
         }],
         shortcuts: vec![],
+        styles: None,
     }
 }
 
@@ -61,6 +62,7 @@ fn test_overlay(owner: &str, scroll_id: &str, row_id: &str, text_id: &str) -> (O
         axes: vec![],
         features: vec![],
         palette: None,
+        ellipsis: None,
     });
     let row_box = Node::Box(BoxNode {
         common: common(row_id),

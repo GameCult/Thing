@@ -245,6 +245,7 @@ fn surface_of(root: Node) -> SurfaceDocument {
         // Declared so an overlay can name it as its dismiss.
         commands: vec![CommandDecl { id: "dismiss".into(), payload_schema: "gamecult.thing3.test.dismiss.v1".into(), captures: vec![], confirm: None }],
         shortcuts: vec![],
+        styles: None,
     }
 }
 

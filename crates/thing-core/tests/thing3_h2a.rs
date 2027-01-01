@@ -56,6 +56,7 @@ fn doc(label: &str, root: Node, commands: Vec<CommandDecl>) -> SurfaceDocument {
         root,
         commands,
         shortcuts: vec![],
+        styles: None,
     }
 }
 

@@ -200,6 +200,7 @@ pub(crate) fn device_scale(scale: f32) -> f32 {
 
 pub fn render(tree: &BoundTree, laid: &LaidTree, input: &RenderInput, text: &mut dyn Measure) -> Rendered {
     let nodes = tree.index();
+    let style_map = build_style_map(tree.resolved().document().styles.as_deref());
     let k = device_scale(input.scale);
     let mut ids = HashMap::new();
     for (i, node) in laid.nodes.iter().enumerate() {
@@ -211,6 +212,7 @@ pub fn render(tree: &BoundTree, laid: &LaidTree, input: &RenderInput, text: &mut
         laid,
         input,
         nodes: &nodes,
+        style_map,
         ids,
         k,
         node_shift: vec![(0.0, 0.0); count],
@@ -238,15 +240,167 @@ pub fn render(tree: &BoundTree, laid: &LaidTree, input: &RenderInput, text: &mut
 }
 
 #[derive(Default)]
-pub(super) struct MergedOverride<'a> {
+pub(crate) struct MergedOverride<'a> {
     pub background: Option<&'a thing_contract::StaticFillPaint>,
     pub border: Option<&'a thing_contract::StaticBorder>,
     pub radii: Option<&'a thing_contract::StaticCornerRadii>,
     pub shadow: Option<&'a thing_contract::StaticDropShadow>,
     pub opacity: Option<f32>,
+    pub opacity_invalid: bool,
     pub text_color: Option<&'a thing_contract::ColorRef>,
     pub path_fill: Option<&'a thing_contract::StaticFillPaint>,
     pub path_stroke_paint: Option<&'a thing_contract::StaticFillPaint>,
+    pub cursor: Option<thing_contract::CursorIcon>,
+}
+
+pub(crate) fn build_style_map<'a>(
+    styles: Option<&'a [thing_contract::StyleClass]>,
+) -> HashMap<&'a str, &'a thing_contract::StyleClass> {
+    let mut map = HashMap::new();
+    if let Some(styles) = styles {
+        for sc in styles {
+            if !sc.name.is_empty() {
+                map.entry(sc.name.as_str()).or_insert(sc);
+            }
+        }
+    }
+    map
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn resolve_node_style<'a>(
+    style_map: &HashMap<&'a str, &'a thing_contract::StyleClass>,
+    id: &str,
+    common: Option<&'a thing_contract::NodeCommon>,
+    tree: &BoundTree,
+    focus: Option<FocusView<'_>>,
+    hovered: &[String],
+    drag_over: &[String],
+    dragging: Option<&str>,
+    pressed: Option<&str>,
+    hover_probe: bool,
+    busy: bool,
+) -> (Option<&'a thing_contract::StyleOverride>, MergedOverride<'a>) {
+    let style_class = common
+        .and_then(|c| c.style_class.as_deref())
+        .and_then(|name| style_map.get(name).copied());
+    let class_base = style_class.and_then(|sc| sc.base.as_ref());
+    let class_states = style_class.and_then(|sc| sc.states.as_ref());
+    let inline_states = common.and_then(|c| c.states.as_ref());
+
+    let mut out = MergedOverride::default();
+    if class_states.is_none() && inline_states.is_none() {
+        return (class_base, out);
+    }
+
+    let is_focused = focus.is_some_and(|f| f.window && f.node == id);
+    let is_hovered = hover_probe || hovered.iter().any(|h| h == id);
+    let is_selected = tree.value(id, Field::NodeSelected) == Some(&Bound::Bool(true));
+    let is_active = pressed.is_some_and(|p| p == id);
+    let is_dragging = dragging.is_some_and(|d| d == id);
+    let is_drag_over = drag_over.iter().any(|d| d == id);
+    let is_disabled = tree.value(id, Field::Enabled) == Some(&Bound::Bool(false)) || busy;
+
+    let apply = |ov: &'a thing_contract::StyleOverride, out: &mut MergedOverride<'a>| {
+        if let Some(v) = &ov.background {
+            out.background = Some(v);
+        }
+        if let Some(v) = &ov.border {
+            out.border = Some(v);
+        }
+        if let Some(v) = &ov.radii {
+            out.radii = Some(v);
+        }
+        if let Some(v) = &ov.shadow {
+            out.shadow = Some(v);
+        }
+        if let Some(v) = ov.opacity {
+            let raw = v.get();
+            let f = raw as f32;
+            if raw.is_finite() && f.is_finite() && (0.0..=1.0).contains(&raw) {
+                out.opacity = Some(if f == 0.0 { 0.0 } else { f });
+                out.opacity_invalid = false;
+            } else {
+                out.opacity_invalid = true;
+            }
+        }
+        if let Some(v) = &ov.text_color {
+            out.text_color = Some(v);
+        }
+        if let Some(v) = &ov.path_fill {
+            out.path_fill = Some(v);
+        }
+        if let Some(v) = &ov.path_stroke_paint {
+            out.path_stroke_paint = Some(v);
+        }
+        if let Some(v) = ov.cursor {
+            out.cursor = Some(v);
+        }
+    };
+
+    if is_focused {
+        if let Some(ov) = class_states.and_then(|s| s.focus.as_ref()) {
+            apply(ov, &mut out);
+        }
+        if let Some(ov) = inline_states.and_then(|s| s.focus.as_ref()) {
+            apply(ov, &mut out);
+        }
+    }
+    if is_hovered {
+        if let Some(ov) = class_states.and_then(|s| s.hover.as_ref()) {
+            apply(ov, &mut out);
+        }
+        if let Some(ov) = inline_states.and_then(|s| s.hover.as_ref()) {
+            apply(ov, &mut out);
+        }
+    }
+    if is_selected {
+        if let Some(ov) = class_states.and_then(|s| s.selected.as_ref()) {
+            apply(ov, &mut out);
+        }
+        if let Some(ov) = inline_states.and_then(|s| s.selected.as_ref()) {
+            apply(ov, &mut out);
+        }
+    }
+    if is_active {
+        if let Some(ov) = class_states.and_then(|s| s.active.as_ref()) {
+            apply(ov, &mut out);
+        }
+        if let Some(ov) = inline_states.and_then(|s| s.active.as_ref()) {
+            apply(ov, &mut out);
+        }
+    }
+    if is_dragging {
+        if let Some(ov) = class_states.and_then(|s| s.dragging.as_ref()) {
+            apply(ov, &mut out);
+        }
+        if let Some(ov) = inline_states.and_then(|s| s.dragging.as_ref()) {
+            apply(ov, &mut out);
+        }
+    }
+    if is_drag_over {
+        if let Some(ov) = class_states.and_then(|s| s.drag_over.as_ref()) {
+            apply(ov, &mut out);
+        }
+        if let Some(ov) = inline_states.and_then(|s| s.drag_over.as_ref()) {
+            apply(ov, &mut out);
+        }
+    }
+    if is_disabled {
+        out.cursor = None;
+        if let Some(ov) = class_states.and_then(|s| s.disabled.as_ref()) {
+            apply(ov, &mut out);
+        }
+        if let Some(ov) = inline_states.and_then(|s| s.disabled.as_ref()) {
+            apply(ov, &mut out);
+        }
+    }
+    (class_base, out)
+}
+
+fn is_default_radii(r: &thing_contract::CornerRadii) -> bool {
+    let is_zero = |v: &ValFiniteF64| matches!(v, ValFiniteF64::Const(c) if c.value.get() == 0.0);
+    is_zero(&r.tl) && is_zero(&r.tr) && is_zero(&r.br) && is_zero(&r.bl)
 }
 
 struct Painter<'a, 'p> {
@@ -254,6 +408,7 @@ struct Painter<'a, 'p> {
     laid: &'p LaidTree,
     input: &'a RenderInput<'a>,
     nodes: &'p HashMap<&'a String, &'a Node>,
+    style_map: HashMap<&'a str, &'a thing_contract::StyleClass>,
     ids: HashMap<&'p String, usize>,
     k: f32,
     /// Per laid node (indexed by `laid_idx`): the node's own translated shift
@@ -701,7 +856,13 @@ impl<'a, 'p> Painter<'a, 'p> {
         Some(DropShadow { offset: (ox, oy), blur_px: blur, color })
     }
 
-    fn lower_path(&mut self, p: &thing_contract::PathNode, rect: Rect, merged: &MergedOverride<'a>) {
+    fn lower_path(
+        &mut self,
+        p: &thing_contract::PathNode,
+        rect: Rect,
+        class_base: Option<&'a thing_contract::StyleOverride>,
+        merged: &MergedOverride<'a>,
+    ) {
         let id = &p.common.id;
         let origin = (rect.x, rect.y);
         if !origin.0.is_finite() || !origin.1.is_finite() {
@@ -977,18 +1138,20 @@ impl<'a, 'p> Painter<'a, 'p> {
                     Some(pf) => Some(pf),
                     None => return,
                 }
-            } else {
-                match &p.stroke_paint {
-                    None => {
-                        self.style_invalid(id, "stroke_paint");
-                        stroke = None;
-                        None
-                    }
-                    Some(sp) => match self.prepare_fill_in(id, sp, path_box) {
-                        Some(pf) => Some(pf),
-                        None => return,
-                    },
+            } else if let Some(sp) = &p.stroke_paint {
+                match self.prepare_fill_in(id, sp, path_box) {
+                    Some(pf) => Some(pf),
+                    None => return,
                 }
+            } else if let Some(ssp) = class_base.and_then(|cb| cb.path_stroke_paint.as_ref()) {
+                match self.prepare_static_fill_in(id, ssp, path_box) {
+                    Some(pf) => Some(pf),
+                    None => return,
+                }
+            } else {
+                self.style_invalid(id, "stroke_paint");
+                stroke = None;
+                None
             }
         } else {
             None
@@ -999,23 +1162,28 @@ impl<'a, 'p> Painter<'a, 'p> {
                 Some(pf) => Some(pf),
                 None => return,
             }
-        } else {
-            match &p.fill {
-                None => None,
-                Some(f) => match self.prepare_fill_in(id, f, path_box) {
-                    Some(pf) => Some(pf),
-                    None => return,
-                },
+        } else if let Some(f) = &p.fill {
+            match self.prepare_fill_in(id, f, path_box) {
+                Some(pf) => Some(pf),
+                None => return,
             }
+        } else if let Some(sf) = class_base.and_then(|cb| cb.path_fill.as_ref()) {
+            match self.prepare_static_fill_in(id, sf, path_box) {
+                Some(pf) => Some(pf),
+                None => return,
+            }
+        } else {
+            None
         };
 
         let shadow = if let Some(ss) = merged.shadow {
             self.lower_static_shadow(id, ss).map(|s| self.out.ir.push_shadow(s))
+        } else if let Some(s) = &p.shadow {
+            self.lower_shadow(id, s).map(|s| self.out.ir.push_shadow(s))
+        } else if let Some(ss) = class_base.and_then(|cb| cb.shadow.as_ref()) {
+            self.lower_static_shadow(id, ss).map(|s| self.out.ir.push_shadow(s))
         } else {
-            p.shadow
-                .as_ref()
-                .and_then(|s| self.lower_shadow(id, s))
-                .map(|s| self.out.ir.push_shadow(s))
+            None
         };
         let fill = prepared_fill.map(|pf| self.commit_fill(pf));
         let stroke_paint = prepared_stroke_paint.map(|pf| self.commit_fill(pf));
@@ -1051,71 +1219,29 @@ impl<'a, 'p> Painter<'a, 'p> {
         }
     }
 
-    fn merged_override(&mut self, id: &str, node: Option<&'a Node>) -> MergedOverride<'a> {
-        let mut out = MergedOverride::default();
-        let Some(states) = node.and_then(common).and_then(|c| c.states.as_ref()) else {
-            return out;
-        };
-        let is_focused = self.input.session.focus.is_some_and(|f| f.window && f.node == id);
-        let is_hovered = self.input.session.hovered.iter().any(|h| h == id);
-        let is_active = self.input.session.pressed.is_some_and(|p| p == id);
-        let is_dragging = self.input.session.dragging.is_some_and(|d| d == id);
-        let is_drag_over = self.input.session.drag_over.iter().any(|d| d == id);
-        let is_disabled = self.tree.value(id, Field::Enabled) == Some(&Bound::Bool(false))
-            || self.input.session.states.is_some_and(|s| s.get(id).busy);
-
-        let mut apply = |ov: &'a thing_contract::StyleOverride| {
-            if let Some(v) = &ov.background {
-                out.background = Some(v);
-            }
-            if let Some(v) = &ov.border {
-                out.border = Some(v);
-            }
-            if let Some(v) = &ov.radii {
-                out.radii = Some(v);
-            }
-            if let Some(v) = &ov.shadow {
-                out.shadow = Some(v);
-            }
-            if let Some(v) = ov.opacity {
-                let raw = v.get();
-                let f = raw as f32;
-                if raw.is_finite() && f.is_finite() && (0.0..=1.0).contains(&raw) {
-                    out.opacity = Some(if f == 0.0 { 0.0 } else { f });
-                } else {
-                    self.style_invalid(id, "opacity");
-                }
-            }
-            if let Some(v) = &ov.text_color {
-                out.text_color = Some(v);
-            }
-            if let Some(v) = &ov.path_fill {
-                out.path_fill = Some(v);
-            }
-            if let Some(v) = &ov.path_stroke_paint {
-                out.path_stroke_paint = Some(v);
-            }
-        };
-
-        if is_focused && let Some(ov) = &states.focus {
-            apply(ov);
+    fn resolve_node_style_for(
+        &mut self,
+        id: &str,
+        node: Option<&'a Node>,
+    ) -> (Option<&'a thing_contract::StyleOverride>, MergedOverride<'a>) {
+        let busy = self.input.session.states.is_some_and(|s| s.get(id).busy);
+        let (class_base, merged) = resolve_node_style(
+            &self.style_map,
+            id,
+            node.and_then(common),
+            self.tree,
+            self.input.session.focus,
+            self.input.session.hovered,
+            self.input.session.drag_over,
+            self.input.session.dragging,
+            self.input.session.pressed,
+            false,
+            busy,
+        );
+        if merged.opacity_invalid {
+            self.style_invalid(id, "opacity");
         }
-        if is_hovered && let Some(ov) = &states.hover {
-            apply(ov);
-        }
-        if is_active && let Some(ov) = &states.active {
-            apply(ov);
-        }
-        if is_dragging && let Some(ov) = &states.dragging {
-            apply(ov);
-        }
-        if is_drag_over && let Some(ov) = &states.drag_over {
-            apply(ov);
-        }
-        if is_disabled && let Some(ov) = &states.disabled {
-            apply(ov);
-        }
-        out
+        (class_base, merged)
     }
 
     fn resolve_z_order(&mut self, id: &str, node: Option<&'a Node>) -> f64 {
@@ -1248,13 +1374,29 @@ impl<'a, 'p> Painter<'a, 'p> {
         self.node_shift[i] = node_shift;
         self.inner[i] = (safe_shift_add(node_shift.0, -own.0).0, safe_shift_add(node_shift.1, -own.1).0);
 
-        let merged = self.merged_override(&laid.id, node);
+        let (class_base, merged) = self.resolve_node_style_for(&laid.id, node);
         let parent_opacity = parent.map_or(1.0, |p| self.effective_opacity[p]);
+        let default_opacity = ValOpacity::Const(thing_contract::ValOpacityConst {
+            value: thing_contract::Opacity::try_new(1.0).expect("1.0"),
+        });
         let own_opacity = match merged.opacity {
             Some(op) => op,
-            None => node
-                .and_then(common)
-                .map_or(1.0, |c| self.resolve_own_opacity(&laid.id, &c.opacity)),
+            None => match node.and_then(common) {
+                Some(c) if c.opacity != default_opacity => self.resolve_own_opacity(&laid.id, &c.opacity),
+                _ => match class_base.and_then(|cb| cb.opacity) {
+                    Some(v) => {
+                        let raw = v.get();
+                        let f = raw as f32;
+                        if raw.is_finite() && f.is_finite() && (0.0..=1.0).contains(&raw) {
+                            if f == 0.0 { 0.0 } else { f }
+                        } else {
+                            self.style_invalid(&laid.id, "opacity");
+                            1.0
+                        }
+                    }
+                    None => 1.0,
+                },
+            },
         };
         let effective = (parent_opacity * own_opacity).clamp(0.0, 1.0);
         self.effective_opacity[i] = effective;
@@ -1263,9 +1405,12 @@ impl<'a, 'p> Painter<'a, 'p> {
             (_, Some(Node::Overlay(_) | Node::Button(_) | Node::TextInput(_) | Node::Select(_))) | (None, _) => None,
             (Some(p), _) => self.inherited_text_color[p],
         };
-        let node_text_color = match merged.text_color {
-            Some(c) => Some(self.static_color(&laid.id, c)),
-            None => base_inherited,
+        let node_text_color = if let Some(c) = merged.text_color {
+            Some(self.static_color(&laid.id, c))
+        } else if let Some(c) = class_base.and_then(|cb| cb.text_color.as_ref()) {
+            Some(self.static_color(&laid.id, c))
+        } else {
+            base_inherited
         };
         self.inherited_text_color[i] = node_text_color;
 
@@ -1296,7 +1441,7 @@ impl<'a, 'p> Painter<'a, 'p> {
             false
         };
 
-        let (box_radii, box_border_width) = self.paint(node, rect, control, text, &merged, node_text_color);
+        let (box_radii, box_border_width) = self.paint(node, rect, control, text, class_base, &merged, node_text_color);
         // A fault commands left on the node shows over its own paint, under what is inside it.
         if self.emit_placed && self.input.session.states.is_some_and(|states| states.get(&laid.id).mark.is_some()) {
             let color = self.named(&laid.id, "thing.error");
@@ -1343,28 +1488,49 @@ impl<'a, 'p> Painter<'a, 'p> {
         rect: Rect,
         control: Option<LaidControl>,
         text: &mut dyn Measure,
+        class_base: Option<&'a thing_contract::StyleOverride>,
         merged: &MergedOverride<'a>,
         node_text_color: Option<Rgba>,
     ) -> (Option<CornerRadii>, f32) {
         match node {
             Node::Box(b) => {
                 let id = &b.common.id;
-                let radii = match merged.radii {
-                    Some(r) => self.lower_static_radii(id, r),
-                    None => self.lower_radii(id, &b.paint.radii),
+                let radii = if let Some(r) = merged.radii {
+                    self.lower_static_radii(id, r)
+                } else if !is_default_radii(&b.paint.radii) {
+                    self.lower_radii(id, &b.paint.radii)
+                } else if let Some(r) = class_base.and_then(|cb| cb.radii.as_ref()) {
+                    self.lower_static_radii(id, r)
+                } else {
+                    CornerRadii::ZERO
                 };
-                let bg = match merged.background {
-                    Some(f) => self.lower_static_fill_in(id, f, rect),
-                    None => b.paint.background.as_ref().and_then(|f| self.lower_fill_in(id, f, rect)),
+                let bg = if let Some(f) = merged.background {
+                    self.lower_static_fill_in(id, f, rect)
+                } else if let Some(f) = &b.paint.background {
+                    self.lower_fill_in(id, f, rect)
+                } else if let Some(f) = class_base.and_then(|cb| cb.background.as_ref()) {
+                    self.lower_static_fill_in(id, f, rect)
+                } else {
+                    None
                 };
-                let border = match merged.border {
-                    Some(sb) => self.lower_static_border(sb).and_then(|(f, w)| self.lower_static_fill_in(id, f, rect).map(|lf| (lf, w))),
-                    None => self.border(b).and_then(|(f, w)| self.lower_fill_in(id, f, rect).map(|lf| (lf, w))),
+                let border = if let Some(sb) = merged.border {
+                    self.lower_static_border(sb).and_then(|(f, w)| self.lower_static_fill_in(id, f, rect).map(|lf| (lf, w)))
+                } else if let Some((f, w)) = self.border(b) {
+                    self.lower_fill_in(id, f, rect).map(|lf| (lf, w))
+                } else if let Some(sb) = class_base.and_then(|cb| cb.border.as_ref()) {
+                    self.lower_static_border(sb).and_then(|(f, w)| self.lower_static_fill_in(id, f, rect).map(|lf| (lf, w)))
+                } else {
+                    None
                 };
                 let border_width = border.as_ref().map_or(0.0, |(_, w)| *w);
-                let shadow = match merged.shadow {
-                    Some(ss) => self.lower_static_shadow(id, ss),
-                    None => b.paint.shadow.as_ref().and_then(|s| self.lower_shadow(id, s)),
+                let shadow = if let Some(ss) = merged.shadow {
+                    self.lower_static_shadow(id, ss)
+                } else if let Some(s) = &b.paint.shadow {
+                    self.lower_shadow(id, s)
+                } else if let Some(ss) = class_base.and_then(|cb| cb.shadow.as_ref()) {
+                    self.lower_static_shadow(id, ss)
+                } else {
+                    None
                 };
                 let shadow_idx = if bg.is_some() || border.is_some() {
                     shadow.map(|s| self.out.ir.push_shadow(s))
@@ -1390,7 +1556,7 @@ impl<'a, 'p> Painter<'a, 'p> {
                 }
                 return (Some(radii), border_width);
             }
-            Node::Path(p) => self.lower_path(p, rect, merged),
+            Node::Path(p) => self.lower_path(p, rect, class_base, merged),
             Node::Overlay(o) if o.modal => {
                 let color = self.named(&o.common.id, "thing.scrim");
                 let (w, h) = self.input.viewport;
@@ -1419,6 +1585,7 @@ impl<'a, 'p> Painter<'a, 'p> {
                             &n.style_token,
                             n.wrap,
                             max_lines,
+                            n.ellipsis.unwrap_or(false),
                             rect,
                             f32::INFINITY,
                             text,
@@ -1444,20 +1611,20 @@ impl<'a, 'p> Painter<'a, 'p> {
             }
             // A control layout states no box for has nothing to draw as.
             Node::Button(n) => match control {
-                Some(_) => self.button(n, rect, merged),
+                Some(_) => self.button(n, rect, class_base, merged),
                 None => self.placeholder(&n.common.id, rect),
             },
             Node::Toggle(n) => match control {
-                Some(c) => self.toggle(n, rect, c, merged),
+                Some(c) => self.toggle(n, rect, c, class_base, merged),
                 None => self.placeholder(&n.common.id, rect),
             },
-            Node::Slider(n) => self.slider(n, rect, merged),
+            Node::Slider(n) => self.slider(n, rect, class_base, merged),
             Node::Select(n) => match control {
-                Some(c) => self.select(n, rect, c, text, merged, node_text_color),
+                Some(c) => self.select(n, rect, c, text, class_base, merged, node_text_color),
                 None => self.placeholder(&n.common.id, rect),
             },
             Node::TextInput(n) => match control {
-                Some(c) => self.text_input(n, rect, c, text, merged, node_text_color),
+                Some(c) => self.text_input(n, rect, c, text, class_base, merged, node_text_color),
                 None => self.placeholder(&n.common.id, rect),
             },
             Node::Image(n) => self.image(n, rect, text),
@@ -1580,8 +1747,12 @@ impl<'a, 'p> Painter<'a, 'p> {
             false
         };
 
+        let class_base = common(node)
+            .and_then(|c| c.style_class.as_deref())
+            .and_then(|name| self.style_map.get(name).copied())
+            .and_then(|sc| sc.base.as_ref());
         let merged = MergedOverride::default();
-        let (box_radii, box_border_width) = self.paint(node, rect, control, text, &merged, base_inherited);
+        let (box_radii, box_border_width) = self.paint(node, rect, control, text, class_base, &merged, base_inherited);
         let (clip_pushed, ir_clip_pushed) = if let (Some(padding), Node::Box(_)) = (laid.clip, node) {
             let clip = self.logical(padding, shift);
             let radii = box_radii.unwrap_or(CornerRadii::ZERO).inset(box_border_width);
@@ -1650,6 +1821,7 @@ impl<'a, 'p> Painter<'a, 'p> {
                     style_token: "thing.tooltip.text",
                     wrap: true,
                     max_lines: None,
+                    ellipsis: false,
                     axes: &[],
                     features: &[],
                 };
@@ -1687,6 +1859,7 @@ impl<'a, 'p> Painter<'a, 'p> {
                     "thing.tooltip.text",
                     true,
                     None,
+                    false,
                     text_rect,
                     th + 1.0,
                     text,
@@ -1741,6 +1914,7 @@ impl<'a, 'p> Painter<'a, 'p> {
                     laid: &tip_laid,
                     input: self.input,
                     nodes: self.nodes,
+                    style_map: self.style_map.clone(),
                     ids,
                     k: self.k,
                     node_shift: vec![(0.0, 0.0); count],
@@ -1892,6 +2066,8 @@ mod tests {
                     translate: None,
                     z_order: None,
                     drag: None,
+                    selected: None,
+                    style_class: None,
                 },
                 content: thing_contract::ValString::Const(thing_contract::ValStringConst { value: "x".into() }),
                 style_token: "body".into(),
@@ -1901,9 +2077,11 @@ mod tests {
                 axes: vec![],
                 features: vec![],
                 palette: None,
+                ellipsis: None,
             }),
             commands: vec![],
             shortcuts: vec![],
+            styles: None,
         };
         let port = EmptyPort;
         let res = resolve(&doc, &port, &Limits::default());

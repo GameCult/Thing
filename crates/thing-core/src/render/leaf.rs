@@ -88,6 +88,7 @@ impl<'a> Painter<'a, '_> {
         token: &str,
         wrap: bool,
         max_lines: Option<u32>,
+        ellipsis: bool,
         at: Rect,
         room: f32,
         text: &mut dyn Measure,
@@ -113,6 +114,7 @@ impl<'a> Painter<'a, '_> {
             style_token: token,
             wrap,
             max_lines,
+            ellipsis,
             geometry: false,
             axes: node_axes,
             features: node_features,
@@ -154,25 +156,37 @@ impl<'a> Painter<'a, '_> {
         default_radii: CornerRadii,
         default_fill: Option<FillPaint>,
         default_border: Option<(FillPaint, f32)>,
+        class_base: Option<&'a thing_contract::StyleOverride>,
         merged: &MergedOverride<'a>,
     ) {
-        let radii = match merged.radii {
-            Some(r) => self.lower_static_radii(id, r),
-            None => default_radii,
+        let radii = if let Some(r) = merged.radii {
+            self.lower_static_radii(id, r)
+        } else if let Some(r) = class_base.and_then(|cb| cb.radii.as_ref()) {
+            self.lower_static_radii(id, r)
+        } else {
+            default_radii
         };
-        let bg = match merged.background {
-            Some(f) => self.lower_static_fill_in(id, f, rect),
-            None => default_fill,
+        let bg = if let Some(f) = merged.background {
+            self.lower_static_fill_in(id, f, rect)
+        } else if let Some(f) = class_base.and_then(|cb| cb.background.as_ref()) {
+            self.lower_static_fill_in(id, f, rect)
+        } else {
+            default_fill
         };
-        let border = match merged.border {
-            Some(sb) => self
-                .lower_static_border(sb)
-                .and_then(|(f, w)| self.lower_static_fill_in(id, f, rect).map(|lf| (lf, w))),
-            None => default_border,
+        let border = if let Some(sb) = merged.border {
+            self.lower_static_border(sb)
+                .and_then(|(f, w)| self.lower_static_fill_in(id, f, rect).map(|lf| (lf, w)))
+        } else if let Some(sb) = class_base.and_then(|cb| cb.border.as_ref()) {
+            self.lower_static_border(sb)
+                .and_then(|(f, w)| self.lower_static_fill_in(id, f, rect).map(|lf| (lf, w)))
+        } else {
+            default_border
         };
+        let shadow_src = merged
+            .shadow
+            .or_else(|| class_base.and_then(|cb| cb.shadow.as_ref()));
         let shadow_idx = if bg.is_some() || border.is_some() {
-            merged
-                .shadow
+            shadow_src
                 .and_then(|ss| self.lower_static_shadow(id, ss))
                 .map(|s| self.out.ir.push_shadow(s))
         } else {
@@ -197,7 +211,13 @@ impl<'a> Painter<'a, '_> {
         }
     }
 
-    pub(super) fn button(&mut self, n: &ButtonNode, rect: Rect, merged: &MergedOverride<'a>) {
+    pub(super) fn button(
+        &mut self,
+        n: &ButtonNode,
+        rect: Rect,
+        class_base: Option<&'a thing_contract::StyleOverride>,
+        merged: &MergedOverride<'a>,
+    ) {
         let id = &n.common.id;
         let busy = self.input.session.states.is_some_and(|states| states.get(id).busy);
         let enabled = self.flag(id, Field::Enabled) != Some(false) && !busy;
@@ -226,24 +246,41 @@ impl<'a> Painter<'a, '_> {
             let border = self.named(id, "thing.control.border");
             (Some(FillPaint::Solid(fill)), Some((FillPaint::Solid(border), 1.0)))
         };
-        self.paint_control_chrome(id, rect, default_radii, default_fill, default_border, merged);
+        self.paint_control_chrome(id, rect, default_radii, default_fill, default_border, class_base, merged);
     }
 
-    pub(super) fn toggle(&mut self, n: &ToggleNode, rect: Rect, control: LaidControl, merged: &MergedOverride<'a>) {
+    pub(super) fn toggle(
+        &mut self,
+        n: &ToggleNode,
+        rect: Rect,
+        control: LaidControl,
+        class_base: Option<&'a thing_contract::StyleOverride>,
+        merged: &MergedOverride<'a>,
+    ) {
         let id = &n.common.id;
         let inner = control.content;
         let border = self.named(id, "thing.control.border");
-        self.paint_control_chrome(id, rect, CornerRadii::ZERO, None, Some((FillPaint::Solid(border), 1.0)), merged);
+        self.paint_control_chrome(id, rect, CornerRadii::ZERO, None, Some((FillPaint::Solid(border), 1.0)), class_base, merged);
         let side = inner.h.min(inner.w / 2.0).max(0.0);
         let checked = self.flag(id, Field::Checked) == Some(true);
         let x = if checked { inner.x + inner.w - side } else { inner.x };
         self.fill(id, Rect { x, y: inner.y + (inner.h - side) / 2.0, w: side, h: side }, "thing.control.accent");
     }
 
-    pub(super) fn slider(&mut self, n: &SliderNode, rect: Rect, merged: &MergedOverride<'a>) {
+    pub(super) fn slider(
+        &mut self,
+        n: &SliderNode,
+        rect: Rect,
+        class_base: Option<&'a thing_contract::StyleOverride>,
+        merged: &MergedOverride<'a>,
+    ) {
         let id = &n.common.id;
-        if merged.background.is_some() || merged.border.is_some() || merged.shadow.is_some() {
-            self.paint_control_chrome(id, rect, CornerRadii::ZERO, None, None, merged);
+        if merged.background.is_some()
+            || merged.border.is_some()
+            || merged.shadow.is_some()
+            || class_base.is_some_and(|cb| cb.background.is_some() || cb.border.is_some() || cb.shadow.is_some())
+        {
+            self.paint_control_chrome(id, rect, CornerRadii::ZERO, None, None, class_base, merged);
         }
         let thickness = rect.h / 4.0;
         self.fill(id, Rect { x: rect.x, y: rect.y + (rect.h - thickness) / 2.0, w: rect.w, h: thickness }, "thing.control.border");
@@ -274,20 +311,21 @@ impl<'a> Painter<'a, '_> {
         rect: Rect,
         control: LaidControl,
         text: &mut dyn Measure,
+        class_base: Option<&'a thing_contract::StyleOverride>,
         merged: &MergedOverride<'a>,
         node_text_color: Option<Rgba>,
     ) {
         let id = &n.common.id;
         let inner = control.content;
         let border = self.named(id, "thing.control.border");
-        self.paint_control_chrome(id, rect, CornerRadii::ZERO, None, Some((FillPaint::Solid(border), 1.0)), merged);
+        self.paint_control_chrome(id, rect, CornerRadii::ZERO, None, Some((FillPaint::Solid(border), 1.0)), class_base, merged);
         let Some(value) = self.shown_text(id, Field::Selected) else { return };
         let tree = self.tree;
         let label = match tree.value(id, Field::Options) {
             Some(Bound::Options(options)) => options.iter().find(|o| o.value == value).map_or(value.as_str(), |o| o.label.as_str()),
             _ => value.as_str(),
         };
-        self.draw_text(id, label, "thing.text", false, Some(1), inner, inner.h, text, &[], &[], None, false, node_text_color);
+        self.draw_text(id, label, "thing.text", false, Some(1), false, inner, inner.h, text, &[], &[], None, false, node_text_color);
     }
 
     pub(super) fn text_input(
@@ -296,13 +334,14 @@ impl<'a> Painter<'a, '_> {
         rect: Rect,
         control: LaidControl,
         text: &mut dyn Measure,
+        class_base: Option<&'a thing_contract::StyleOverride>,
         merged: &MergedOverride<'a>,
         node_text_color: Option<Rgba>,
     ) {
         let id = &n.common.id;
         let inner = control.content;
         let border = self.named(id, "thing.control.border");
-        self.paint_control_chrome(id, rect, CornerRadii::ZERO, None, Some((FillPaint::Solid(border), 1.0)), merged);
+        self.paint_control_chrome(id, rect, CornerRadii::ZERO, None, Some((FillPaint::Solid(border), 1.0)), class_base, merged);
         self.out.ir.push_op(RenderOp::ClipPush { rect: inner, radii: CornerRadii::ZERO });
         let disp = edit::display(self.tree, self.input.session.drafts, id);
         let view = edit::view(self.tree, self.input.session.drafts, id);
@@ -315,6 +354,7 @@ impl<'a> Painter<'a, '_> {
                     "thing.text.placeholder",
                     n.multiline,
                     if n.multiline { None } else { Some(1) },
+                    false,
                     inner,
                     inner.h,
                     text,
@@ -430,7 +470,7 @@ impl<'a> Painter<'a, '_> {
             _ => {
                 self.placeholder(id, rect);
                 if !alt.is_empty() && rect.w > 0.0 {
-                    self.draw_text(id, &alt, "thing.text", true, Some(1), rect, rect.h, text, &[], &[], None, false, None);
+                    self.draw_text(id, &alt, "thing.text", true, Some(1), false, rect, rect.h, text, &[], &[], None, false, None);
                 }
                 return;
             }

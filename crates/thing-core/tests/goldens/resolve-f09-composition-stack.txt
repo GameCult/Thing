@@ -31,6 +31,8 @@ SurfaceDocument {
                 translate: None,
                 z_order: None,
                 drag: None,
+                selected: None,
+                style_class: None,
             },
             style: BoxStyle {
                 display: Flex,
@@ -246,6 +248,8 @@ SurfaceDocument {
                             translate: None,
                             z_order: None,
                             drag: None,
+                            selected: None,
+                            style_class: None,
                         },
                         style: BoxStyle {
                             display: Flex,
@@ -491,6 +495,8 @@ SurfaceDocument {
                                         translate: None,
                                         z_order: None,
                                         drag: None,
+                                        selected: None,
+                                        style_class: None,
                                     },
                                     content: Const(
                                         ValStringConst {
@@ -504,6 +510,7 @@ SurfaceDocument {
                                     axes: [],
                                     features: [],
                                     palette: None,
+                                    ellipsis: None,
                                 },
                             ),
                             Text(
@@ -530,6 +537,8 @@ SurfaceDocument {
                                         translate: None,
                                         z_order: None,
                                         drag: None,
+                                        selected: None,
+                                        style_class: None,
                                     },
                                     content: Bind(
                                         Bind {
@@ -561,6 +570,7 @@ SurfaceDocument {
                                     axes: [],
                                     features: [],
                                     palette: None,
+                                    ellipsis: None,
                                 },
                             ),
                         ],
@@ -593,6 +603,8 @@ SurfaceDocument {
                             translate: None,
                             z_order: None,
                             drag: None,
+                            selected: None,
+                            style_class: None,
                         },
                         style: BoxStyle {
                             display: Flex,
@@ -808,6 +820,8 @@ SurfaceDocument {
                                         translate: None,
                                         z_order: None,
                                         drag: None,
+                                        selected: None,
+                                        style_class: None,
                                     },
                                     content: Const(
                                         ValStringConst {
@@ -821,6 +835,7 @@ SurfaceDocument {
                                     axes: [],
                                     features: [],
                                     palette: None,
+                                    ellipsis: None,
                                 },
                             ),
                             Repeat(
@@ -847,6 +862,8 @@ SurfaceDocument {
                                         translate: None,
                                         z_order: None,
                                         drag: None,
+                                        selected: None,
+                                        style_class: None,
                                     },
                                     collection: Records(
                                         RecordsSource {
@@ -890,6 +907,8 @@ SurfaceDocument {
                                                 translate: None,
                                                 z_order: None,
                                                 drag: None,
+                                                selected: None,
+                                                style_class: None,
                                             },
                                             content: Bind(
                                                 Bind {
@@ -913,6 +932,7 @@ SurfaceDocument {
                                             axes: [],
                                             features: [],
                                             palette: None,
+                                            ellipsis: None,
                                         },
                                     ),
                                 },
@@ -941,6 +961,8 @@ SurfaceDocument {
                                         translate: None,
                                         z_order: None,
                                         drag: None,
+                                        selected: None,
+                                        style_class: None,
                                     },
                                     content: [
                                         Text(
@@ -967,6 +989,8 @@ SurfaceDocument {
                                                     translate: None,
                                                     z_order: None,
                                                     drag: None,
+                                                    selected: None,
+                                                    style_class: None,
                                                 },
                                                 content: Const(
                                                     ValStringConst {
@@ -980,6 +1004,7 @@ SurfaceDocument {
                                                 axes: [],
                                                 features: [],
                                                 palette: None,
+                                                ellipsis: None,
                                             },
                                         ),
                                     ],
@@ -1021,6 +1046,8 @@ SurfaceDocument {
                                         translate: None,
                                         z_order: None,
                                         drag: None,
+                                        selected: None,
+                                        style_class: None,
                                     },
                                     style: BoxStyle {
                                         display: Flex,
@@ -1236,6 +1263,8 @@ SurfaceDocument {
                                                     translate: None,
                                                     z_order: None,
                                                     drag: None,
+                                                    selected: None,
+                                                    style_class: None,
                                                 },
                                                 content: Const(
                                                     ValStringConst {
@@ -1249,6 +1278,7 @@ SurfaceDocument {
                                                 axes: [],
                                                 features: [],
                                                 palette: None,
+                                                ellipsis: None,
                                             },
                                         ),
                                         Repeat(
@@ -1275,6 +1305,8 @@ SurfaceDocument {
                                                     translate: None,
                                                     z_order: None,
                                                     drag: None,
+                                                    selected: None,
+                                                    style_class: None,
                                                 },
                                                 collection: Records(
                                                     RecordsSource {
@@ -1318,6 +1350,8 @@ SurfaceDocument {
                                                             translate: None,
                                                             z_order: None,
                                                             drag: None,
+                                                            selected: None,
+                                                            style_class: None,
                                                         },
                                                         content: Bind(
                                                             Bind {
@@ -1341,6 +1375,7 @@ SurfaceDocument {
                                                         axes: [],
                                                         features: [],
                                                         palette: None,
+                                                        ellipsis: None,
                                                     },
                                                 ),
                                             },
@@ -1369,6 +1404,8 @@ SurfaceDocument {
                                                     translate: None,
                                                     z_order: None,
                                                     drag: None,
+                                                    selected: None,
+                                                    style_class: None,
                                                 },
                                                 content: [
                                                     Text(
@@ -1395,6 +1432,8 @@ SurfaceDocument {
                                                                 translate: None,
                                                                 z_order: None,
                                                                 drag: None,
+                                                                selected: None,
+                                                                style_class: None,
                                                             },
                                                             content: Const(
                                                                 ValStringConst {
@@ -1408,6 +1447,7 @@ SurfaceDocument {
                                                             axes: [],
                                                             features: [],
                                                             palette: None,
+                                                            ellipsis: None,
                                                         },
                                                     ),
                                                 ],
@@ -1449,6 +1489,8 @@ SurfaceDocument {
                                                     translate: None,
                                                     z_order: None,
                                                     drag: None,
+                                                    selected: None,
+                                                    style_class: None,
                                                 },
                                                 content: Const(
                                                     ValStringConst {
@@ -1462,6 +1504,7 @@ SurfaceDocument {
                                                 axes: [],
                                                 features: [],
                                                 palette: None,
+                                                ellipsis: None,
                                             },
                                         ),
                                     ],
@@ -1491,4 +1534,5 @@ SurfaceDocument {
         },
     ],
     shortcuts: [],
+    styles: None,
 }

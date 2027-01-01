@@ -152,7 +152,7 @@ fn press_places_caret_across_scales() {
         stop_m.set_theme(&Theme::std());
         let id = nid("field");
         let tl = stop_m.text(
-            &TextRequest { node: &id, text, style_token: "thing.text", wrap: false, max_lines: Some(1), geometry: true, axes: &[], features: &[] },
+            &TextRequest { node: &id, text, style_token: "thing.text", wrap: false, max_lines: Some(1), ellipsis: false, geometry: true, axes: &[], features: &[] },
             content.w,
         );
         let stops = &tl.lines[0].stops;
@@ -182,7 +182,7 @@ fn multiline_press_selects_correct_line() {
     let mut m = FixedMeasure::pixels();
     m.set_theme(&Theme::std());
     let id = nid("field");
-    let tl = m.text(&TextRequest { node: &id, text: "first\nsecond", style_token: "thing.text", wrap: true, max_lines: None, geometry: true, axes: &[], features: &[] }, content.w);
+    let tl = m.text(&TextRequest { node: &id, text: "first\nsecond", style_token: "thing.text", wrap: true, max_lines: None, ellipsis: false, geometry: true, axes: &[], features: &[] }, content.w);
     assert!(tl.lines.len() >= 2);
     let line1 = &tl.lines[1];
     let stop = line1.stops.iter().find(|s| s.byte == 8).expect("byte 8 on line 1");

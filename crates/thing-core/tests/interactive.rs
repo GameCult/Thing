@@ -144,6 +144,7 @@ fn doc(version: i64, root: Node, commands: Vec<CommandDecl>, shortcuts: Vec<Shor
         root,
         commands,
         shortcuts,
+        styles: None,
     }
 }
 

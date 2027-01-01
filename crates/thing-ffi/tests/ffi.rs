@@ -1084,6 +1084,7 @@ fn multi_instance_send_isolation() {
                 root: boxed("root", vec![text("t", label)]),
                 commands: vec![],
                 shortcuts: vec![],
+                styles: None,
             };
             let bytes = payload(&doc);
             let key = doc.record_key();
@@ -1158,6 +1159,7 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
             root: boxed("root", vec![text("t", "RowSplitTex2D")]),
             commands: vec![],
             shortcuts: vec![],
+            styles: None,
         };
         let td_bytes = payload(&tex2d_doc);
         let td_key = tex2d_doc.record_key();
@@ -1383,6 +1385,7 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
                 axes: vec![],
                 features: vec![],
                 palette: None,
+                ellipsis: None,
             })],
             on_pointer: None,
             on_wheel: None,
@@ -1432,6 +1435,7 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
                         axes: vec![],
                         features: vec![],
                         palette: None,
+                        ellipsis: None,
                     }),
                     Node::TextInput(TextInputNode {
                         common: common("ti"),
@@ -1603,6 +1607,7 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
                 },
             ],
             shortcuts: vec![],
+            styles: None,
         };
         let doc_bytes = payload(&doc);
         let doc_key = doc.record_key();
@@ -1896,6 +1901,7 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
             root: boxed("root", vec![text("t", "Hi")]),
             commands: vec![],
             shortcuts: vec![],
+            styles: None,
         };
         let sd_bytes = payload(&small_doc);
         let sd_key = small_doc.record_key();
@@ -1947,6 +1953,7 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
                 confirm: None,
             }],
             shortcuts: vec![],
+            styles: None,
         };
         let bd_bytes = payload(&big_doc);
         let bd_key = big_doc.record_key();
@@ -2012,6 +2019,7 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
             ),
             commands: big_doc.commands.clone(),
             shortcuts: vec![],
+            styles: None,
         };
         let sbd_bytes = payload(&small_btn_doc);
         let sbd_key = small_btn_doc.record_key();
@@ -2098,6 +2106,7 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
             ),
             commands: vec![],
             shortcuts: vec![],
+            styles: None,
         };
         let st_bytes = payload(&stroked_doc);
         let st_key = stroked_doc.record_key();
@@ -2292,6 +2301,7 @@ fn host_hints_at_and_frame_view_hints_cover_dnd_wheel_pointer_and_errors() {
                 },
             ],
             shortcuts: vec![],
+            styles: None,
         };
 
         let doc_bytes = payload(&doc);
@@ -2524,6 +2534,7 @@ fn abi_v4_cursor_left_buttons_all_12_cursors_and_simultaneous_path_fill_stroke()
                     focus: None,
                     disabled: None,
                     dragging: None,
+                    selected: None,
                 }),
                 ..common("drop-zone")
             },
@@ -2620,6 +2631,7 @@ fn abi_v4_cursor_left_buttons_all_12_cursors_and_simultaneous_path_fill_stroke()
             }),
             commands: vec![],
             shortcuts: vec![],
+            styles: None,
         };
         let doc_bytes = payload(&doc);
         let doc_key = doc.record_key();
@@ -2881,6 +2893,7 @@ fn seq_ids_do_not_collide_across_host_recreations() {
             confirm: None,
         }],
         shortcuts: vec![],
+        styles: None,
     };
     let doc_bytes = payload(&doc);
     let skey = doc.record_key();
@@ -3098,6 +3111,7 @@ fn font_fallback_encodes_fallback_glyphs_into_gpu_atlas() {
             root: boxed("root", vec![text("txt", "a b")]),
             commands: vec![],
             shortcuts: vec![],
+            styles: None,
         };
         let doc_bytes = payload(&doc);
         let skey = doc.record_key();
@@ -3215,6 +3229,7 @@ fn abi_v5_live_drag_active_drag_and_hints() {
                 path_stroke_paint: None,
                 cursor: Some(CursorIcon::Grabbing),
             }),
+            selected: None,
         });
         tile_common.drag = Some(DragConfig {
             payload: ValString::Const(ValStringConst { value: "gem_ruby".into() }),
@@ -3296,6 +3311,7 @@ fn abi_v5_live_drag_active_drag_and_hints() {
             root,
             commands: vec![drag_decl("inv.start"), drag_decl("inv.drop"), drag_decl("inv.cancel")],
             shortcuts: vec![],
+            styles: None,
         };
         let doc_bytes = payload(&doc);
         let skey = doc.record_key();

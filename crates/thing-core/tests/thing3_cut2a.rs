@@ -44,6 +44,7 @@ fn doc(label: &str, root: Node, commands: Vec<CommandDecl>) -> SurfaceDocument {
         root,
         commands,
         shortcuts: vec![],
+        styles: None,
     }
 }
 
@@ -184,6 +185,7 @@ fn reactive_vals_rebind_and_rerender_live_with_zero_surface_version_bump() {
             axes: vec![],
             features: vec![],
             palette: None,
+            ellipsis: None,
         })],
         on_pointer: None,
         on_wheel: None,

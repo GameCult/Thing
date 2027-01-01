@@ -812,6 +812,7 @@ mod tests {
                 style_token: "thing.text",
                 wrap: false,
                 max_lines: Some(1),
+                ellipsis: false,
                 geometry: false,
                 axes: &[],
                 features: &[],

@@ -96,6 +96,8 @@ pub fn common(id: &str) -> NodeCommon {
         translate: None,
         z_order: None,
         drag: None,
+        selected: None,
+        style_class: None,
     }
 }
 
@@ -196,6 +198,7 @@ pub fn text(id: &str, content: &str) -> Node {
         axes: vec![],
         features: vec![],
         palette: None,
+        ellipsis: None,
     })
 }
 

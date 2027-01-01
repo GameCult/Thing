@@ -1958,6 +1958,7 @@ mod tests {
                 tooltip_node: None,
             }),
             shortcuts: vec![],
+            styles: None,
         }
     }
 
@@ -2213,6 +2214,7 @@ mod tests {
                 tooltip_node: None,
             }),
             shortcuts: vec![],
+            styles: None,
         };
         let (key, payload) = wire::encode_surface(&doc).unwrap();
         host.apply_ws_frame(
@@ -2647,6 +2649,7 @@ mod tests {
                 }],
                 features: vec![],
                 palette: None,
+                ellipsis: None,
             })],
             on_activate: build::command("run"),
             enabled: build::lit_bool(true),
@@ -2813,6 +2816,7 @@ mod tests {
                 tooltip_node: None,
             }),
             shortcuts: vec![],
+            styles: None,
         };
         let (surf_key, surf_payload) = wire::encode_surface(&doc).unwrap();
         host.apply_ws_frame(
@@ -2954,6 +2958,7 @@ mod tests {
                 tooltip_node: None,
             }),
             shortcuts: vec![],
+            styles: None,
         };
 
         let (key, payload) = wire::encode_surface(&doc).unwrap();
@@ -3061,6 +3066,7 @@ mod tests {
                 tooltip_node: None,
             }),
             shortcuts: vec![],
+            styles: None,
         };
 
         let (key, payload) = wire::encode_surface(&doc).unwrap();
@@ -3227,6 +3233,7 @@ mod tests {
                 tooltip_node: None,
             }),
             shortcuts: vec![],
+            styles: None,
         };
 
         let (key, payload) = wire::encode_surface(&doc).unwrap();
@@ -3445,12 +3452,14 @@ mod tests {
                     axes: vec![],
                     features: vec![],
                     palette: None,
+                    ellipsis: None,
                 })],
                 on_pointer: None,
                 on_wheel: None,
                 tooltip_node: None,
             }),
             shortcuts: vec![],
+            styles: None,
         };
 
         let (key, payload) = wire::encode_surface(&doc).unwrap();
@@ -3603,6 +3612,7 @@ mod tests {
                 tooltip_node: None,
             }),
             shortcuts: vec![],
+            styles: None,
         };
 
         let (key, payload) = wire::encode_surface(&doc).unwrap();
@@ -3750,6 +3760,7 @@ mod tests {
                 tooltip_node: None,
             }),
             shortcuts: vec![],
+            styles: None,
         };
         let (key, payload) = wire::encode_surface(&doc).unwrap();
         host.apply_ws_frame(

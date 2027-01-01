@@ -353,10 +353,11 @@ fn every_visible_node_is_reached_inside_its_own_visible_rect() {
                     let laid_node = &rig.laid.nodes[i];
                     let node = index.get(&placed.id).copied().expect("placed node in bound tree");
                     let is_transparent_overlay = laid_node.parent.is_none() && matches!(node, Node::Overlay(_));
+                    let style_map = crate::render::build_style_map(rig.tree.resolved().document().styles.as_deref());
                     assert!(
                         is_transparent_overlay
                             || super::hit::in_ignored_subtree(&rig.laid, &index, i)
-                            || !super::hit::node_claims_surface(&rig.tree, laid_node, node, device_k(&rig)),
+                            || !super::hit::node_claims_surface(&rig.tree, &style_map, laid_node, node, device_k(&rig)),
                         "{mode:?} {}: claimed node {} was not hit at {at:?}",
                         document.label.as_str(),
                         placed.id.as_str()

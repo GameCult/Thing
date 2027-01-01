@@ -1902,6 +1902,7 @@ mod tests {
                 tooltip_node: None,
             }),
             shortcuts: vec![],
+            styles: None,
         };
         let (key, payload) = wire::encode_surface(&doc).unwrap();
         let admit = thing_contract::wire::ws::encode(&thing_contract::wire::ws::Frame::AdmitContract {
@@ -2629,6 +2630,7 @@ mod tests {
                 tooltip_node: None,
             }),
             shortcuts: vec![],
+            styles: None,
         };
         let (key, payload) = wire::encode_surface(&doc).unwrap();
         host.apply_ws_frame(

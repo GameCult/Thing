@@ -67,7 +67,7 @@ pub fn overlay(id: &str, modal: bool, children: Vec<Node>) -> Node {
 }
 
 pub fn surface(root: Node, commands: Vec<CommandDecl>) -> SurfaceDocument {
-    SurfaceDocument { provider_id: PROVIDER.into(), label: seg("pointer"), version: ver(1), title: "t".into(), root, commands, shortcuts: vec![] }
+    SurfaceDocument { provider_id: PROVIDER.into(), label: seg("pointer"), version: ver(1), title: "t".into(), root, commands, shortcuts: vec![], styles: None }
 }
 
 /// A main-tree button under a modal overlay whose dialog holds one button.

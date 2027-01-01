@@ -57,6 +57,7 @@ fn doc(label: &str, root: Node, commands: Vec<CommandDecl>) -> SurfaceDocument {
         root,
         commands,
         shortcuts: vec![],
+        styles: None,
     }
 }
 
@@ -137,6 +138,7 @@ fn empty_states() -> InteractionStyles {
         disabled: None,
         drag_over: None,
         dragging: None,
+        selected: None,
     }
 }
 
@@ -818,6 +820,7 @@ fn drag_validation_and_use_scope_expansion() {
                     axes: vec![],
                     features: vec![],
                     palette: None,
+                    ellipsis: None,
                 }),
                 Node::Box(BoxNode {
                     common: ptr_drag_common,

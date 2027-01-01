@@ -449,7 +449,7 @@ impl<B: FontBackend> TextEngine<B> {
     }
 
     pub fn shape_paragraph(&mut self, req: &ShapeParagraph<'_>) -> Result<ShapedParagraph, FontError> {
-        self.shape_paragraph_inner(req, false, true)
+        self.shape_paragraph_inner(req, false, true, false, true)
     }
 
     fn resolve_style(&self, token: &str) -> Option<&ResolvedStyle> {
@@ -525,6 +525,8 @@ impl<B: FontBackend> TextEngine<B> {
         &mut self,
         req: &ShapeParagraph<'_>,
         min_content: bool,
+        allow_wrap: bool,
+        ellipsis: bool,
         collect_stops: bool,
     ) -> Result<ShapedParagraph, FontError> {
         // Upfront validation of fallback chain and spans.
@@ -570,6 +572,8 @@ impl<B: FontBackend> TextEngine<B> {
                 _ => None,
             }
         };
+        let break_wrap = if allow_wrap { effective_wrap } else { None };
+        let ellipsis_bound = if ellipsis { effective_wrap } else { None };
         let cap = req.max_lines.map_or(usize::MAX, |n| n as usize);
 
         // Palette of resolved (face, QuantizedAxes, axes, upem) variants for this call.
@@ -602,7 +606,7 @@ impl<B: FontBackend> TextEngine<B> {
         let mut computed_min_w = 0.0f32;
         let mut pending_min_paragraphs: Vec<PreparedParagraph<'_>> = Vec::new();
 
-        for para in &hard_paras {
+        for (para_idx, para) in hard_paras.iter().enumerate() {
             let para_content = &full_text[para.content_range.clone()];
             let para_global_start = para.content_range.start;
 
@@ -631,27 +635,54 @@ impl<B: FontBackend> TextEngine<B> {
                         base_dir,
                     });
                 } else if shaped_lines.len() < cap {
+                    let has_more_paras = para_idx + 1 < hard_paras.len();
                     let span_idx = span_index_for_byte(&span_ranges, para.full_range.start);
-                    let var = &variants[span_variants[span_idx]];
-                    let fm = self.backend.font_metrics(var.face, &var.axes)?;
-                    let metrics =
-                        TextLineMetrics::from_font_metrics(fm, req.spans[span_idx].size_px);
-                    let byte = para.full_range.start as u32;
-                    shaped_lines.push(ShapedLine {
-                        y: 0.0,
-                        metrics,
-                        source: (byte, para.full_range.end as u32),
-                        base_dir,
-                        width: 0.0,
-                        x_origin: 0.0,
-                        runs: Vec::new(),
-                        stops: if collect_stops {
-                            vec![Stop { byte, x: 0.0 }]
-                        } else {
-                            Vec::new()
-                        },
-                    });
-                    line_hanging_ws.push(0.0);
+                    if ellipsis && shaped_lines.len() + 1 == cap && has_more_paras {
+                        let empty_clusters: [ClusterInfo; 0] = [];
+                        let (shaped, hanging_w) = self.build_ellipsized_line(
+                            "",
+                            para.full_range.start,
+                            base_dir,
+                            req.spans,
+                            &span_variants,
+                            &span_fb_variants,
+                            &mut variants,
+                            &empty_clusters,
+                            0,
+                            0,
+                            (para.full_range.start as u32, para.full_range.end as u32),
+                            para.has_hard_break,
+                            para.full_range.start as u32,
+                            span_idx,
+                            ellipsis_bound,
+                            swe,
+                            prop_names,
+                            collect_stops,
+                        )?;
+                        shaped_lines.push(shaped);
+                        line_hanging_ws.push(hanging_w);
+                    } else {
+                        let var = &variants[span_variants[span_idx]];
+                        let fm = self.backend.font_metrics(var.face, &var.axes)?;
+                        let metrics =
+                            TextLineMetrics::from_font_metrics(fm, req.spans[span_idx].size_px);
+                        let byte = para.full_range.start as u32;
+                        shaped_lines.push(ShapedLine {
+                            y: 0.0,
+                            metrics,
+                            source: (byte, para.full_range.end as u32),
+                            base_dir,
+                            width: 0.0,
+                            x_origin: 0.0,
+                            runs: Vec::new(),
+                            stops: if collect_stops {
+                                vec![Stop { byte, x: 0.0 }]
+                            } else {
+                                Vec::new()
+                            },
+                        });
+                        line_hanging_ws.push(0.0);
+                    }
                 }
                 continue;
             }
@@ -760,29 +791,78 @@ impl<B: FontBackend> TextEngine<B> {
                     para.has_hard_break,
                     &clusters,
                     segmenter,
-                    effective_wrap,
+                    break_wrap,
                 );
                 let remaining = cap - shaped_lines.len();
-                for line in broken.into_iter().take(remaining) {
-                    let (shaped, hanging_w) = build_shaped_line(
-                        &mut self.backend,
-                        &mut self.shape_scratch,
-                        &full_text,
-                        para_content,
-                        para_global_start,
-                        &bidi,
-                        bidi_para,
-                        base_dir,
-                        req.spans,
-                        &span_ranges,
-                        &span_variants,
-                        &variants,
-                        &clusters,
-                        &line,
-                        collect_stops,
-                    )?;
-                    shaped_lines.push(shaped);
-                    line_hanging_ws.push(hanging_w);
+                let has_more_paras = para_idx + 1 < hard_paras.len();
+                let vertical_overflow_on_last =
+                    ellipsis && broken.len() >= remaining && (broken.len() > remaining || has_more_paras);
+                let take_count = broken.len().min(remaining);
+                for (bi, line) in broken.iter().take(take_count).enumerate() {
+                    let is_last_kept = bi + 1 == take_count && vertical_overflow_on_last;
+                    let horiz_overflow = ellipsis
+                        && ellipsis_bound.is_some_and(|w| {
+                            non_hanging_width(&clusters, line.content_ci.start, line.content_ci.end)
+                                > w + 1e-5
+                        });
+                    if is_last_kept || horiz_overflow {
+                        let cand_start = line.content_ci.start;
+                        let cand_end = if is_last_kept {
+                            let mut seg_last = bi;
+                            while seg_last + 1 < broken.len()
+                                && broken[seg_last + 1].content_ci.start
+                                    == broken[seg_last].content_ci.end
+                            {
+                                seg_last += 1;
+                            }
+                            broken[seg_last].content_ci.end
+                        } else {
+                            line.content_ci.end
+                        };
+                        let fallback_span = span_index_for_byte(&span_ranges, line.source.0 as usize);
+                        let (shaped, hanging_w) = self.build_ellipsized_line(
+                            para_content,
+                            para_global_start,
+                            base_dir,
+                            req.spans,
+                            &span_variants,
+                            &span_fb_variants,
+                            &mut variants,
+                            &clusters,
+                            cand_start,
+                            cand_end,
+                            line.source,
+                            line.has_hard_break,
+                            line.newline_global,
+                            fallback_span,
+                            ellipsis_bound,
+                            swe,
+                            prop_names,
+                            collect_stops,
+                        )?;
+                        shaped_lines.push(shaped);
+                        line_hanging_ws.push(hanging_w);
+                    } else {
+                        let (shaped, hanging_w) = build_shaped_line(
+                            &mut self.backend,
+                            &mut self.shape_scratch,
+                            &full_text,
+                            para_content,
+                            para_global_start,
+                            &bidi,
+                            bidi_para,
+                            base_dir,
+                            req.spans,
+                            &span_ranges,
+                            &span_variants,
+                            &variants,
+                            &clusters,
+                            line,
+                            collect_stops,
+                        )?;
+                        shaped_lines.push(shaped);
+                        line_hanging_ws.push(hanging_w);
+                    }
                 }
             }
         }
@@ -908,12 +988,289 @@ impl<B: FontBackend> TextEngine<B> {
     }
 
     #[allow(clippy::too_many_arguments)]
+    fn build_ellipsized_line(
+        &mut self,
+        para_content: &str,
+        para_global_start: usize,
+        base_dir: TextDir,
+        spans: &[RichSpan<'_>],
+        span_variants: &[usize],
+        span_fb_variants: &[Vec<usize>],
+        variants: &mut Vec<ResolvedVariant>,
+        clusters: &[ClusterInfo],
+        cand_start_ci: usize,
+        cand_end_ci: usize,
+        line_source: (u32, u32),
+        has_hard_break: bool,
+        _newline_global: u32,
+        fallback_span: usize,
+        max_w: Option<f32>,
+        swe: ScriptWithExtensionsBorrowed<'_>,
+        prop_names: PropertyNamesShortBorrowed<'_, Script>,
+        collect_stops: bool,
+    ) -> Result<(ShapedLine, f32), FontError> {
+        let span_idx = if cand_end_ci > cand_start_ci {
+            clusters[cand_end_ci - 1].span_index
+        } else {
+            fallback_span
+        };
+        let span = &spans[span_idx];
+        let ellipsis_str = "\u{2026}";
+        let ellipsis_script = resolve_paragraph_scripts(ellipsis_str, swe, prop_names)
+            .first()
+            .map_or(FontTag(*b"Latn"), |x| x.2);
+        let ellipsis_variant_idx = resolve_cluster_variant(
+            &mut self.backend,
+            variants,
+            span_variants[span_idx],
+            &span_fb_variants[span_idx],
+            ellipsis_str,
+        )?;
+        let ev = &variants[ellipsis_variant_idx];
+        self.backend.shape_utf8(
+            ev.face,
+            &ev.axes,
+            ellipsis_str,
+            base_dir,
+            ellipsis_script,
+            &[],
+            &mut self.shape_scratch,
+        )?;
+        let ev_scale = span.size_px / f32::from(ev.upem);
+        let ellipsis_adv: f32 = self
+            .shape_scratch
+            .iter()
+            .map(|sg| (sg.x_adv as f32) * ev_scale)
+            .sum();
+
+        let empty_line = |backend: &mut B,
+                          variants: &[ResolvedVariant],
+                          span_variant: usize,
+                          size_px: f32|
+         -> Result<(ShapedLine, f32), FontError> {
+            let var = &variants[span_variant];
+            let fm = backend.font_metrics(var.face, &var.axes)?;
+            let metrics = TextLineMetrics::from_font_metrics(fm, size_px);
+            Ok((
+                ShapedLine {
+                    y: 0.0,
+                    metrics,
+                    source: line_source,
+                    base_dir,
+                    width: 0.0,
+                    x_origin: 0.0,
+                    runs: Vec::new(),
+                    stops: if collect_stops {
+                        vec![Stop { byte: line_source.0, x: 0.0 }]
+                    } else {
+                        Vec::new()
+                    },
+                },
+                0.0,
+            ))
+        };
+
+        if max_w.is_some_and(|w| w + 1e-5 < ellipsis_adv) {
+            return empty_line(&mut self.backend, variants, span_variants[span_idx], span.size_px);
+        }
+
+        let mut trim_end = cand_end_ci;
+        if let Some(w) = max_w {
+            while trim_end > cand_start_ci {
+                let mut non_ws = trim_end;
+                while non_ws > cand_start_ci && clusters[non_ws - 1].is_whitespace {
+                    non_ws -= 1;
+                }
+                let prefix_w: f32 = clusters[cand_start_ci..non_ws]
+                    .iter()
+                    .map(|c| c.advance)
+                    .sum();
+                if prefix_w + ellipsis_adv <= w + 1e-5 {
+                    trim_end = non_ws;
+                    break;
+                }
+                trim_end = if non_ws < trim_end {
+                    non_ws
+                } else {
+                    trim_end - 1
+                };
+            }
+        } else {
+            while trim_end > cand_start_ci && clusters[trim_end - 1].is_whitespace {
+                trim_end -= 1;
+            }
+        }
+
+        loop {
+            let (kept_str, kept_global_start, kept_global_end) = if trim_end > cand_start_ci {
+                let ks = clusters[cand_start_ci].para_range.start;
+                let ke = clusters[trim_end - 1].para_range.end;
+                (
+                    &para_content[ks..ke],
+                    clusters[cand_start_ci].global_range.0 as usize,
+                    clusters[trim_end - 1].global_range.1,
+                )
+            } else {
+                ("", line_source.0 as usize, line_source.0)
+            };
+            let kept_len = kept_str.len();
+            let mut trunc_text = String::with_capacity(kept_len + ellipsis_str.len());
+            trunc_text.push_str(kept_str);
+            trunc_text.push_str(ellipsis_str);
+
+            let explicit_level = Some(if base_dir == TextDir::Rtl {
+                Level::rtl()
+            } else {
+                Level::ltr()
+            });
+            let trunc_bidi = BidiInfo::new(&trunc_text, explicit_level);
+            let trunc_bidi_para = &trunc_bidi.paragraphs[0];
+            let trunc_scripts = resolve_paragraph_scripts(&trunc_text, swe, prop_names);
+
+            let mut trunc_clusters: Vec<ClusterInfo> = Vec::new();
+            let mut char_cursor = 0usize;
+            for (g_start, g_str) in trunc_text.grapheme_indices(true) {
+                let g_end = g_start + g_str.len();
+                while char_cursor < trunc_scripts.len() && trunc_scripts[char_cursor].0 < g_start {
+                    char_cursor += 1;
+                }
+                let mut script_tag = FontTag(*b"Latn");
+                let mut found_non_ignorable = false;
+                let mut scan = char_cursor;
+                while scan < trunc_scripts.len() && trunc_scripts[scan].0 < g_end {
+                    let (_, ch, tag) = trunc_scripts[scan];
+                    if scan == char_cursor {
+                        script_tag = tag;
+                    }
+                    if !is_default_ignorable(ch) && !found_non_ignorable {
+                        script_tag = tag;
+                        found_non_ignorable = true;
+                    }
+                    scan += 1;
+                }
+                char_cursor = scan;
+
+                let is_ellipsis_cluster = g_start >= kept_len;
+                let variant_idx = if is_ellipsis_cluster {
+                    ellipsis_variant_idx
+                } else {
+                    let orig_para_start =
+                        clusters[cand_start_ci].para_range.start + g_start;
+                    let orig_slice = &clusters[cand_start_ci..trim_end];
+                    let pos = orig_slice
+                        .partition_point(|c| c.para_range.start <= orig_para_start)
+                        .saturating_sub(1);
+                    orig_slice[pos].variant_idx
+                };
+                trunc_clusters.push(ClusterInfo {
+                    para_range: g_start..g_end,
+                    global_range: (g_start as u32, g_end as u32),
+                    span_index: 0,
+                    bidi_level: trunc_bidi.levels[g_start],
+                    script_tag,
+                    variant_idx,
+                    advance: 0.0,
+                    is_whitespace: !is_ellipsis_cluster
+                        && g_str.chars().all(is_hanging_whitespace),
+                    is_line_sep: false,
+                });
+            }
+
+            let trunc_span_ranges = [(0usize, trunc_text.len())];
+            let mut kept_features = Vec::new();
+            if trim_end > cand_start_ci {
+                let rel_s = (para_global_start + clusters[cand_start_ci].para_range.start) as u32;
+                let rel_e = (para_global_start + clusters[trim_end - 1].para_range.end) as u32;
+                slice_features(span.features, rel_s, rel_e, &mut kept_features);
+            }
+            let trunc_spans = [RichSpan {
+                text: &trunc_text,
+                face: span.face,
+                size_px: span.size_px,
+                axes: span.axes,
+                features: &kept_features,
+            }];
+            let trunc_span_variants = [span_variants[span_idx]];
+
+            shape_clusters_logical(
+                &mut self.backend,
+                &mut self.shape_scratch,
+                &trunc_text,
+                0,
+                &trunc_spans,
+                &trunc_span_ranges,
+                variants,
+                &mut trunc_clusters,
+            )?;
+
+            let broken_line = BrokenLine {
+                content_ci: 0..trunc_clusters.len(),
+                source: (0, trunc_text.len() as u32),
+                has_hard_break,
+                newline_global: trunc_text.len() as u32,
+            };
+            let (mut shaped, hanging_w) = build_shaped_line(
+                &mut self.backend,
+                &mut self.shape_scratch,
+                &trunc_text,
+                &trunc_text,
+                0,
+                &trunc_bidi,
+                trunc_bidi_para,
+                base_dir,
+                &trunc_spans,
+                &trunc_span_ranges,
+                &trunc_span_variants,
+                variants,
+                &trunc_clusters,
+                &broken_line,
+                collect_stops,
+            )?;
+
+            if let Some(w) = max_w
+                && shaped.width > w + 1e-5
+            {
+                if trim_end > cand_start_ci {
+                    trim_end -= 1;
+                    while trim_end > cand_start_ci && clusters[trim_end - 1].is_whitespace {
+                        trim_end -= 1;
+                    }
+                    continue;
+                }
+                return empty_line(&mut self.backend, variants, span_variants[span_idx], span.size_px);
+            }
+
+            let map_byte = |b: u32| -> u32 {
+                let u = b as usize;
+                if u <= kept_len {
+                    (kept_global_start + u) as u32
+                } else {
+                    kept_global_end
+                }
+            };
+            for run in &mut shaped.runs {
+                run.span_index = span_idx;
+                run.source = (map_byte(run.source.0), map_byte(run.source.1));
+                for g in &mut run.glyphs {
+                    g.cluster = map_byte(g.cluster);
+                }
+            }
+            for s in &mut shaped.stops {
+                s.byte = map_byte(s.byte);
+            }
+            shaped.source = line_source;
+            return Ok((shaped, hanging_w));
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn measure_text_impl(
         &mut self,
         text: &str,
         style_token: &str,
         wrap: bool,
         max_lines: Option<u32>,
+        ellipsis: bool,
         node_axes: &[FontAxis],
         node_features: &[FontFeature],
         room: Avail,
@@ -926,8 +1283,17 @@ impl<B: FontBackend> TextEngine<B> {
             Some(s) => (s.font, s.size, s.axes.clone(), s.features.clone()),
             None => (FontId(0), 16.0, Vec::new(), Vec::new()),
         };
-        let cap = max_lines.map_or(usize::MAX, |n| n as usize);
+        let effective_max_lines = if ellipsis && !wrap && max_lines.is_none() {
+            Some(1)
+        } else {
+            max_lines
+        };
+        let cap = effective_max_lines.map_or(usize::MAX, |n| n as usize);
         let Some(reg) = self.fonts.get(font_id.0 as usize).cloned() else {
+            if ellipsis && room == Avail::MinContent {
+                let h = if cap == 0 { 0.0 } else { font_size };
+                return ((0.0, h), Vec::new());
+            }
             let boundaries = (collect_lines && geometry).then(|| {
                 text.grapheme_indices(true)
                     .map(|(i, _)| i as u32)
@@ -944,16 +1310,6 @@ impl<B: FontBackend> TextEngine<B> {
             );
         };
 
-        let min_content = wrap && room == Avail::MinContent;
-        let wrap_width = if wrap {
-            match room {
-                Avail::Definite(w) if w.is_finite() => Some(w.max(0.0)),
-                _ => None,
-            }
-        } else {
-            None
-        };
-
         let base = merge_axes(&reg.axes, &style_axes).unwrap_or_else(|_| reg.axes.clone());
         let merged_axes = merge_axes(&base, node_axes).unwrap_or(base);
         let primary_q_axes =
@@ -967,14 +1323,43 @@ impl<B: FontBackend> TextEngine<B> {
             axes: &merged_axes,
             features: &features,
         }];
+
+        if ellipsis && room == Avail::MinContent {
+            let req = ShapeParagraph {
+                spans: &spans,
+                wrap_width: None,
+                max_lines: effective_max_lines,
+                base_dir: None,
+            };
+            return match self.shape_paragraph_inner(&req, false, false, false, false) {
+                Ok(s) => ((0.0, s.height), Vec::new()),
+                Err(_) => ((0.0, 0.0), Vec::new()),
+            };
+        }
+
+        let min_content = wrap && !ellipsis && room == Avail::MinContent;
+        let wrap_width = if wrap || ellipsis {
+            match room {
+                Avail::Definite(w) if w.is_finite() => Some(w.max(0.0)),
+                _ => None,
+            }
+        } else {
+            None
+        };
+
         let req = ShapeParagraph {
             spans: &spans,
             wrap_width,
-            max_lines,
+            max_lines: effective_max_lines,
             base_dir: None,
         };
-        let shaped = match self.shape_paragraph_inner(&req, min_content, collect_lines && geometry)
-        {
+        let shaped = match self.shape_paragraph_inner(
+            &req,
+            min_content,
+            wrap,
+            ellipsis,
+            collect_lines && geometry,
+        ) {
             Ok(s) => s,
             Err(_) => return ((0.0, 0.0), Vec::new()),
         };
@@ -1098,6 +1483,7 @@ impl<B: FontBackend> Measure for TextEngine<B> {
                 style_token,
                 wrap,
                 max_lines,
+                ellipsis,
                 axes,
                 features,
                 ..
@@ -1109,16 +1495,24 @@ impl<B: FontBackend> Measure for TextEngine<B> {
                 let room = constraint.known[0]
                     .map(Avail::Definite)
                     .unwrap_or(constraint.available[0]);
-                let (size, _) = self.measure_text_impl(
+                let (mut size, _) = self.measure_text_impl(
                     text,
                     style_token,
                     *wrap,
                     *max_lines,
+                    *ellipsis,
                     axes,
                     features,
                     room,
                     None,
                 );
+                if *ellipsis
+                    && !*wrap
+                    && let Avail::Definite(w) = room
+                    && w.is_finite()
+                {
+                    size.0 = size.0.min(w.max(0.0));
+                }
                 size
             }
             Leaf::TextInput { multiline, .. } => {
@@ -1150,6 +1544,7 @@ impl<B: FontBackend> Measure for TextEngine<B> {
             request.style_token,
             request.wrap,
             request.max_lines,
+            request.ellipsis,
             request.axes,
             request.features,
             Avail::Definite(width),
@@ -2162,6 +2557,7 @@ mod tests {
                 style_token: "body",
                 wrap: false,
                 max_lines: None,
+                ellipsis: false,
                 axes: &[FontAxis { tag: FontTag::WGHT, value: 700.0 }],
                 features: &[],
             },
@@ -2180,6 +2576,7 @@ mod tests {
                 style_token: "body",
                 wrap: false,
                 max_lines: None,
+                ellipsis: false,
                 geometry: true,
                 axes: &[FontAxis { tag: FontTag::WGHT, value: 700.0 }],
                 features: &[],
@@ -2247,6 +2644,7 @@ mod tests {
                     style_token: "body",
                     wrap: false,
                     max_lines: None,
+                    ellipsis: false,
                     geometry: false,
                     axes: &axes,
                     features: &[],
@@ -2276,6 +2674,7 @@ mod tests {
                 style_token: "body",
                 wrap: false,
                 max_lines: None,
+                ellipsis: false,
                 geometry: false,
                 axes: &[FontAxis { tag: FontTag::WGHT, value: 700.0 }],
                 features: &[],
@@ -2323,6 +2722,7 @@ mod tests {
                 style_token: "body",
                 wrap: false,
                 max_lines: None,
+                ellipsis: false,
                 geometry: true,
                 axes: &[],
                 features: &[],
@@ -2341,6 +2741,7 @@ mod tests {
                 style_token: "body",
                 wrap: true,
                 max_lines: None,
+                ellipsis: false,
                 geometry: true,
                 axes: &[],
                 features: &[],
@@ -2363,6 +2764,7 @@ mod tests {
                 style_token: "body",
                 wrap: false,
                 max_lines: None,
+                ellipsis: false,
                 geometry: false,
                 axes: &[],
                 features: &liga_on,
@@ -2376,6 +2778,7 @@ mod tests {
                 style_token: "body",
                 wrap: false,
                 max_lines: None,
+                ellipsis: false,
                 geometry: false,
                 axes: &[],
                 features: &liga_off,
@@ -2386,5 +2789,274 @@ mod tests {
         let Run::Glyphs { glyphs: g_off, .. } = &lay_off.lines[0].runs[0];
         assert_eq!(g_on.len(), 1);
         assert_eq!(g_off.len(), 2);
+    }
+
+    fn max_glyph_x(line: &thing_core::layout::TextLine) -> f32 {
+        line.runs
+            .iter()
+            .flat_map(|r| match r {
+                Run::Glyphs { glyphs, .. } => glyphs.iter().map(|g| g.x).collect::<Vec<_>>(),
+            })
+            .fold(0.0_f32, f32::max)
+    }
+
+    #[test]
+    fn ellipsis_single_line_wrap_false_and_measure_min_content() {
+        let mut backend = MockBackend::default();
+        let face = backend.add_face(
+            800.0,
+            -200.0,
+            100.0,
+            &[
+                ('a', 1, 500),
+                ('b', 2, 500),
+                ('c', 3, 500),
+                (' ', 4, 300),
+                ('\u{2026}', 50, 1000),
+            ],
+        );
+        let mut engine = TextEngine::new(backend);
+        let fid = engine.register_face_axes(face, &[]).unwrap();
+        let mut theme = Theme::std();
+        theme.text.get_mut("body").unwrap().font = Some(fid);
+        let body_size = theme.text["body"].size;
+        engine.set_theme(&theme);
+
+        let node = "el".to_string();
+        let glyph_w = body_size * 0.5;
+        let ellip_w = body_size;
+        // 1. Text fits without truncation -> no ellipsis glyph emitted.
+        let fits = engine.text(
+            &TextRequest {
+                node: &node,
+                text: "abc",
+                style_token: "body",
+                wrap: false,
+                max_lines: None,
+                ellipsis: true,
+                geometry: false,
+                axes: &[],
+                features: &[],
+            },
+            glyph_w * 4.0,
+        );
+        assert_eq!(fits.lines.len(), 1);
+        let Run::Glyphs { glyphs: fit_g, .. } = &fits.lines[0].runs[0];
+        assert_eq!(fit_g.iter().map(|g| g.id).collect::<Vec<_>>(), vec![1, 2, 3]);
+
+        // 2. Single-line unwrapped overflows wrap_width -> truncated with U+2026.
+        let wrap_w = glyph_w * 3.0 + ellip_w + 0.5;
+        let ellipsized = engine.text(
+            &TextRequest {
+                node: &node,
+                text: "abcabcabc",
+                style_token: "body",
+                wrap: false,
+                max_lines: None,
+                ellipsis: true,
+                geometry: false,
+                axes: &[],
+                features: &[],
+            },
+            wrap_w,
+        );
+        assert_eq!(ellipsized.lines.len(), 1);
+        assert!(max_glyph_x(&ellipsized.lines[0]) <= wrap_w + 0.01);
+        let Run::Glyphs { glyphs: el_g, .. } = &ellipsized.lines[0].runs[0];
+        assert_eq!(el_g.last().map(|g| g.id), Some(50));
+        assert!(el_g.len() >= 2 && el_g.len() <= 4);
+
+        // 3. Measure semantics: MinContent == 0.0, Definite clamps width, MaxContent returns full width.
+        let leaf = thing_core::layout::Leaf::Text {
+            node: &node,
+            content: &thing_core::bind::Bound::Text("abcabcabc".to_string()),
+            style_token: "body",
+            wrap: false,
+            max_lines: None,
+            ellipsis: true,
+            axes: &[],
+            features: &[],
+        };
+        let (min_w, min_h) = engine.measure(
+            &leaf,
+            thing_core::layout::Constraint {
+                known: [None, None],
+                available: [
+                    thing_core::layout::Avail::MinContent,
+                    thing_core::layout::Avail::MaxContent,
+                ],
+            },
+        );
+        assert_eq!(min_w, 0.0);
+        assert!(min_h > 0.0);
+
+        let (def_w, def_h) = engine.measure(
+            &leaf,
+            thing_core::layout::Constraint {
+                known: [None, None],
+                available: [
+                    thing_core::layout::Avail::Definite(wrap_w),
+                    thing_core::layout::Avail::MaxContent,
+                ],
+            },
+        );
+        assert!(def_w <= wrap_w + 0.01);
+        assert!(def_h > 0.0);
+
+        let (max_w, _) = engine.measure(
+            &leaf,
+            thing_core::layout::Constraint {
+                known: [None, None],
+                available: [
+                    thing_core::layout::Avail::MaxContent,
+                    thing_core::layout::Avail::MaxContent,
+                ],
+            },
+        );
+        assert!(max_w > wrap_w);
+    }
+
+    #[test]
+    fn ellipsis_narrow_width_multiline_fallback_and_clusters() {
+        let mut backend = MockBackend::default();
+        let primary = backend.add_face(
+            800.0,
+            -200.0,
+            100.0,
+            &[
+                ('a', 1, 500),
+                ('b', 2, 500),
+                ('c', 3, 500),
+                (' ', 4, 300),
+                ('\u{05D0}', 7, 500),
+                ('\u{05D1}', 8, 500),
+                ('\u{05D2}', 9, 500),
+                ('👨', 20, 1000),
+                ('\u{200D}', 21, 0),
+                ('👩', 22, 1000),
+            ],
+        );
+        let fallback = backend.add_face(
+            800.0,
+            -200.0,
+            100.0,
+            &[('\u{2026}', 77, 1000)],
+        );
+        let mut engine = TextEngine::new(backend);
+        let fid_primary = engine.register_face_axes(primary, &[]).unwrap();
+        let fid_fallback = engine.register_face_axes(fallback, &[]).unwrap();
+        let mut theme = Theme::std();
+        theme.text.get_mut("body").unwrap().font = Some(fid_primary);
+        engine.set_theme(&theme);
+        engine.set_font_fallback(&[fid_fallback], false).unwrap();
+
+        let body_size = theme.text["body"].size;
+        let node = "el2".to_string();
+        let ellip_w = body_size;
+
+        // 1. Width smaller than advance("…") produces 0-width line preserving line height.
+        let tiny = engine.text(
+            &TextRequest {
+                node: &node,
+                text: "abc",
+                style_token: "body",
+                wrap: false,
+                max_lines: None,
+                ellipsis: true,
+                geometry: false,
+                axes: &[],
+                features: &[],
+            },
+            ellip_w * 0.4,
+        );
+        assert_eq!(tiny.lines.len(), 1);
+        assert!(tiny.lines[0].runs.is_empty());
+        assert!(tiny.lines[0].height > 0.0);
+
+        let empty_el = engine.text(
+            &TextRequest {
+                node: &node,
+                text: "",
+                style_token: "body",
+                wrap: false,
+                max_lines: None,
+                ellipsis: true,
+                geometry: false,
+                axes: &[],
+                features: &[],
+            },
+            ellip_w * 0.4,
+        );
+        assert_eq!(empty_el.lines.len(), 1);
+        assert!(empty_el.lines[0].runs.is_empty());
+
+        // 2. Multi-line wrap with max_lines = Some(2) truncates final line using fallback glyph 77.
+        let multi = engine.text(
+            &TextRequest {
+                node: &node,
+                text: "abc abc abc abc abc abc",
+                style_token: "body",
+                wrap: true,
+                max_lines: Some(2),
+                ellipsis: true,
+                geometry: true,
+                axes: &[],
+                features: &[],
+            },
+            body_size * 2.5,
+        );
+        assert_eq!(multi.lines.len(), 2);
+        assert!(max_glyph_x(&multi.lines[1]) <= body_size * 2.5 + 0.01);
+        let has_fallback_ellip = multi.lines[1].runs.iter().any(|r| match r {
+            Run::Glyphs { font, glyphs, .. } => {
+                *font == fid_fallback && glyphs.iter().any(|g| g.id == 77)
+            }
+        });
+        assert!(has_fallback_ellip, "expected fallback U+2026 glyph");
+
+        // 3. Bidi mixed text and ZWJ emoji cluster truncation never splits clusters or panics.
+        let bidi = engine.text(
+            &TextRequest {
+                node: &node,
+                text: "abc \u{05D0}\u{05D1}\u{05D2} abc",
+                style_token: "body",
+                wrap: false,
+                max_lines: None,
+                ellipsis: true,
+                geometry: true,
+                axes: &[],
+                features: &[],
+            },
+            body_size * 3.0,
+        );
+        assert_eq!(bidi.lines.len(), 1);
+        assert!(max_glyph_x(&bidi.lines[0]) <= body_size * 3.0 + 0.01);
+
+        let zwj_text = "a\u{1F468}\u{200D}\u{1F469}bc";
+        let zwj = engine.text(
+            &TextRequest {
+                node: &node,
+                text: zwj_text,
+                style_token: "body",
+                wrap: false,
+                max_lines: None,
+                ellipsis: true,
+                geometry: false,
+                axes: &[],
+                features: &[],
+            },
+            // Only room for 'a' + ellipsis, not the ZWJ cluster (2000 upem = 2 * body_size).
+            body_size * 1.8,
+        );
+        assert_eq!(zwj.lines.len(), 1);
+        let gids: Vec<u32> = zwj.lines[0]
+            .runs
+            .iter()
+            .flat_map(|r| match r {
+                Run::Glyphs { glyphs, .. } => glyphs.iter().map(|g| g.id).collect::<Vec<_>>(),
+            })
+            .collect();
+        assert!(!gids.contains(&20) && !gids.contains(&21) && !gids.contains(&22));
+        assert_eq!(gids.last().copied(), Some(77));
     }
 }

@@ -30,6 +30,7 @@ fn surface(label: &str, version: i64, children: Vec<Node>) -> SurfaceDocument {
         root: boxed("root", children),
         commands: vec![],
         shortcuts: vec![],
+        styles: None,
     }
 }
 

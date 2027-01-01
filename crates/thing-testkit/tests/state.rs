@@ -262,6 +262,7 @@ fn consumer_version_gate_refuses_legacy_and_missing_catalog_before_payload_decod
         root: thing_testkit::build::boxed("root", vec![]),
         commands: vec![],
         shortcuts: vec![],
+        styles: None,
     };
     let cache = thing_testkit::store::memory();
     let (mut env, _) = cache.prepare_entry(&doc.record_key(), &doc).unwrap();
@@ -322,6 +323,7 @@ fn load_store_admits_all_five_thing3_kinds_and_handles_sha256_and_spoofed_versio
         root: thing_testkit::build::boxed("root", vec![]),
         commands: vec![],
         shortcuts: vec![],
+        styles: None,
     };
     let comp = CompositionDocument {
         publisher: PROVIDER.into(),

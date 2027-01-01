@@ -115,6 +115,7 @@ pub fn resolve(document: &SurfaceDocument, port: &dyn StatePort, limits: &Limits
             &root,
             &document.commands,
             &document.shortcuts,
+            document.styles.as_deref(),
             limits,
             &document.record_key(),
         ));
@@ -129,6 +130,7 @@ pub fn resolve(document: &SurfaceDocument, port: &dyn StatePort, limits: &Limits
                 root,
                 commands: document.commands.clone(),
                 shortcuts: document.shortcuts.clone(),
+                styles: document.styles.clone(),
             },
         })
     });

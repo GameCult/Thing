@@ -67,6 +67,7 @@ fn inline(version: i64, root: Node) -> SurfaceDocument {
         root,
         commands: vec![],
         shortcuts: vec![],
+        styles: None,
     }
 }
 
@@ -631,6 +632,7 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
                 axes: vec![],
                 features: vec![],
                 palette: None,
+                ellipsis: None,
             }),
             Node::Text(TextNode {
                 common: common("plain-text"),
@@ -642,6 +644,7 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
                 axes: vec![],
                 features: vec![],
                 palette: None,
+                ellipsis: None,
             }),
             sized_box(
                 "scroller-fit",
@@ -700,6 +703,7 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
         root,
         commands: vec![decl("go"), decl("toggle"), decl("slide"), decl("pick"), decl("dismiss")],
         shortcuts: vec![],
+        styles: None,
     };
 
     let flag_addr = Address {
@@ -1152,6 +1156,7 @@ fn host_hints_handle_borders_media_busy_controls_and_frame_errors() {
         root,
         commands: vec![decl("toggle"), decl("slide"), decl("pick")],
         shortcuts: vec![],
+        styles: None,
     };
     let catalog = AssetCatalog {
         provider_id: PROVIDER.into(),
@@ -1375,6 +1380,7 @@ fn host_hints_reset_on_frame_error_and_recover() {
             confirm: None,
         }],
         shortcuts: vec![],
+        styles: None,
     };
     let mut state = MemState::new();
     state.put(&doc.provider_id, &doc);
@@ -1555,6 +1561,7 @@ fn clear_focus_preserves_modal_trap_ends_compose_restores_slider_and_blocks_ghos
             })
             .collect(),
             shortcuts: vec![],
+            styles: None,
     };
 
     let mut state = MemState::new();
@@ -1846,6 +1853,7 @@ fn reset_drafts_isolates_surfaces_closes_chooser_and_prevents_drag_resurrection(
                 })
                 .collect(),
                 shortcuts: vec![],
+                styles: None,
         }
     };
     let doc_a = make_doc("reset-a");
@@ -2075,6 +2083,7 @@ fn clear_surface_with_drafts_purges_shown_only_immediately_and_survives_mid_drag
             },
         ],
         shortcuts: vec![],
+        styles: None,
     };
     let mut state = MemState::new();
     state.put(&doc.provider_id, &doc);
@@ -2198,6 +2207,7 @@ fn has_active_press_tracks_pointer_press_and_release() {
             confirm: None,
         }],
         shortcuts: vec![],
+        styles: None,
     };
     let mut state = MemState::new();
     state.put(&doc.provider_id, &doc);

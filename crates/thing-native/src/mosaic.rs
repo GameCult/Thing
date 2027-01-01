@@ -750,6 +750,7 @@ fn draw_text_line(
         style_token,
         wrap: false,
         max_lines: Some(1),
+        ellipsis: false,
         geometry: true,
         axes: &[],
         features: &[],

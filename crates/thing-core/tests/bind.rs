@@ -151,6 +151,7 @@ fn bound_text(id: &str, bind: Bind) -> Node {
         axes: vec![],
         features: vec![],
         palette: None,
+        ellipsis: None,
     })
 }
 
@@ -163,6 +164,7 @@ fn page(label: &str, children: Vec<Node>) -> SurfaceDocument {
         root: boxed("root", children),
         commands: vec![],
         shortcuts: vec![],
+        styles: None,
     }
 }
 
@@ -478,6 +480,7 @@ fn nested_repeats_derive_ids_from_ids() {
             axes: vec![],
             features: vec![],
             palette: None,
+            ellipsis: None,
         })),
     });
     let outer = Node::Repeat(RepeatNode {
@@ -1121,6 +1124,7 @@ fn text_overrides_validate_bounds_and_retire_via_owned_and_binder_bind() {
                 FontFeature { tag: FontTag::try_new("kern").unwrap(), value: count(1), start: count(5), end: Some(count(2)) },
             ],
             palette: Some(count(3)),
+            ellipsis: None,
         })
     };
     assert!(FiniteF64::try_new(f64::NAN).is_err());
@@ -1135,6 +1139,7 @@ fn text_overrides_validate_bounds_and_retire_via_owned_and_binder_bind() {
         axes: vec![FontAxis { tag: FontTag::try_new("wght").unwrap(), value: fin(600.0) }],
         features: vec![FontFeature { tag: FontTag::try_new("smcp").unwrap(), value: count(1), start: count(0), end: Some(count(1)) }],
         palette: Some(count(1)),
+        ellipsis: None,
     });
 
     let doc1 = page(

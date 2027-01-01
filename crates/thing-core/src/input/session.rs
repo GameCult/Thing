@@ -74,6 +74,8 @@ fn common(id: String) -> NodeCommon {
         translate: None,
         z_order: None,
         drag: None,
+        selected: None,
+        style_class: None,
     }
 }
 
@@ -184,6 +186,7 @@ impl SessionOverlay {
                 axes: vec![],
                 features: vec![],
                 palette: None,
+                ellipsis: None,
             });
             let background = (idx == self.highlight).then(|| {
                 FillPaint::Solid(SolidFill {

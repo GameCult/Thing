@@ -53,6 +53,7 @@ fn doc(label: &str, root: Node, commands: Vec<CommandDecl>) -> SurfaceDocument {
         root,
         commands,
         shortcuts: vec![],
+        styles: None,
     }
 }
 
@@ -116,6 +117,7 @@ fn empty_states() -> InteractionStyles {
         disabled: None,
         drag_over: None,
         dragging: None,
+        selected: None,
     }
 }
 
@@ -306,6 +308,7 @@ fn interaction_styles_precedence_ladder_and_field_merge_and_opacity_composition(
             ..empty_override()
         }),
         dragging: None,
+        selected: None,
     });
 
     let btn = Node::Button(ButtonNode {
@@ -984,6 +987,7 @@ fn all_12_cursor_icons_and_nearest_cursor_precedence() {
         active: Some(StyleOverride { cursor: Some(CursorIcon::Grabbing), ..empty_override() }),
         disabled: Some(StyleOverride { cursor: Some(CursorIcon::NotAllowed), ..empty_override() }),
         dragging: None,
+        selected: None,
     });
     let mut child_common = common("child-inherit");
     child_common.tooltip = Some(lit_text("inherit"));
@@ -1058,6 +1062,7 @@ fn native_tooltip_lifecycle_zero_spin_clock_guard_placement_and_dismissal() {
         axes: vec![],
         features: vec![],
         palette: None,
+        ellipsis: None,
     });
     let unpainted_card = Node::Box(BoxNode {
         common: NodeCommon { tooltip: Some(ValString::Bind(bind_member("tip", "Msg"))), ..common("kpi-card") },

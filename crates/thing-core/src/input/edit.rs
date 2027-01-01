@@ -479,6 +479,7 @@ pub(crate) fn request<'a>(node: &'a str, multiline: bool, disp: &'a Display) -> 
         style_token: "thing.text",
         wrap: multiline,
         max_lines: if multiline { None } else { Some(1) },
+        ellipsis: false,
         geometry: true,
         axes: &[],
         features: &[],
@@ -922,6 +923,8 @@ mod tests {
             translate: None,
             z_order: None,
             drag: None,
+            selected: None,
+            style_class: None,
         };
         let doc = SurfaceDocument {
             provider_id: "p.disp".into(),
@@ -953,6 +956,7 @@ mod tests {
                 confirm: None,
             }],
             shortcuts: vec![],
+            styles: None,
         };
         let mut port = EmptyPort;
         let resolved = resolve(&doc, &port, &Limits::default()).tree.unwrap();
@@ -1169,6 +1173,8 @@ mod tests {
             translate: None,
             z_order: None,
             drag: None,
+            selected: None,
+            style_class: None,
         };
         let doc = SurfaceDocument {
             provider_id: "p.hist".into(),
@@ -1200,6 +1206,7 @@ mod tests {
                 confirm: None,
             }],
             shortcuts: vec![],
+            styles: None,
         };
         let mut port = EmptyPort;
         let resolved = resolve(&doc, &port, &Limits::default()).tree.unwrap();

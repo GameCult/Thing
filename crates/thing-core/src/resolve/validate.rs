@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 
 use thing_contract::{
     CommandDecl, CommandRef, DragEventPayload, HitMode, KeyModifiers, Node, PointerEventPayload,
-    ShortcutDecl, ShortcutKey, WheelEventPayload,
+    ShortcutDecl, ShortcutKey, StyleClass, WheelEventPayload,
 };
 
 use super::{Limits, canonical_shortcut_key};
@@ -97,6 +97,7 @@ pub(super) fn check(
     root: &Node,
     commands: &[CommandDecl],
     shortcuts: &[ShortcutDecl],
+    styles: Option<&[StyleClass]>,
     limits: &Limits,
     surface: &str,
 ) -> Vec<Diagnostic> {
@@ -107,6 +108,24 @@ pub(super) fn check(
         node: node.map(str::to_string),
         detail,
     };
+    let mut style_names: HashSet<&str> = HashSet::new();
+    if let Some(styles) = styles {
+        for sc in styles {
+            if sc.name.is_empty() {
+                found.push(fault(
+                    Code::StyleValueInvalid,
+                    None,
+                    "style_class name must not be empty".into(),
+                ));
+            } else if !style_names.insert(sc.name.as_str()) {
+                found.push(fault(
+                    Code::StyleValueInvalid,
+                    None,
+                    format!("duplicate style_class '{}'", sc.name),
+                ));
+            }
+        }
+    }
     let decls: HashMap<&str, &CommandDecl> = commands.iter().map(|decl| (decl.id.as_str(), decl)).collect();
     let mut seen: HashSet<&str> = HashSet::new();
     let mut inputs: HashSet<&str> = HashSet::new();
@@ -124,6 +143,15 @@ pub(super) fn check(
             }
             if !seen.insert(id) {
                 found.push(fault(Code::DuplicateNodeId, Some(id), format!("node id '{id}' occurs twice")));
+            }
+            if let Some(class_name) = common(node).and_then(|c| c.style_class.as_deref())
+                && (class_name.is_empty() || !style_names.contains(class_name))
+            {
+                found.push(fault(
+                    Code::StyleValueInvalid,
+                    Some(id),
+                    format!("unknown style_class '{class_name}'"),
+                ));
             }
         }
         let (on_pointer, on_wheel) = pointer_wheel_refs(node);

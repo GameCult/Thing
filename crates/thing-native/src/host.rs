@@ -3088,6 +3088,7 @@ mod tests {
                 axes: vec![],
                 features: vec![],
                 palette: None,
+                ellipsis: None,
             }));
         }
         children.push(Node::Button(ButtonNode {
@@ -3120,6 +3121,7 @@ mod tests {
                 tooltip_node: None,
             }),
             shortcuts: vec![],
+            styles: None,
         }
     }
 
@@ -3177,6 +3179,7 @@ mod tests {
                 style_token: "thing.text",
                 wrap: false,
                 max_lines: Some(1),
+                ellipsis: false,
                 geometry: false,
                 axes: &[],
                 features: &[],
@@ -3440,6 +3443,7 @@ mod tests {
                 tooltip_node: None,
             }),
             shortcuts: vec![],
+            styles: None,
         };
         let modal_surface = button_surface("prov.a", "modal", "ModalConfirm", None, Some("Confirm modal?"));
         let doc_b = button_surface("prov.b", "b", "B", None, None);
@@ -4123,6 +4127,7 @@ mod tests {
                         tooltip_node: None,
                     }),
                     shortcuts: vec![],
+                    styles: None,
                 }
             } else {
                 button_surface("prov.a", &lbl, &format!("Tile {i}"), None, None)
@@ -4338,6 +4343,7 @@ mod tests {
                 tooltip_node: None,
             }),
             shortcuts: vec![],
+            styles: None,
         }
     }
 
@@ -4704,6 +4710,7 @@ mod tests {
                 tooltip_node: None,
             }),
             shortcuts: vec![],
+            styles: None,
         }
     }
 
@@ -4928,6 +4935,7 @@ mod tests {
                 disabled: None,
                 drag_over: None,
                 dragging: None,
+                selected: None,
             });
             SurfaceDocument {
                 provider_id: String::from(provider),
@@ -4955,6 +4963,7 @@ mod tests {
                     tooltip_node: None,
                 }),
                 shortcuts: vec![],
+                styles: None,
             }
         };
 
@@ -5103,6 +5112,7 @@ mod tests {
                 disabled: None,
                 drag_over: None,
                 dragging: None,
+                selected: None,
             });
             SurfaceDocument {
                 provider_id: String::from(provider),
@@ -5130,6 +5140,7 @@ mod tests {
                     tooltip_node: None,
                 }),
                 shortcuts: vec![],
+                styles: None,
             }
         };
 

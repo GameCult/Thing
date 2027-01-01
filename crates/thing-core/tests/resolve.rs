@@ -40,6 +40,7 @@ fn surface(root: Node, commands: &[&str]) -> SurfaceDocument {
             })
             .collect(),
             shortcuts: vec![],
+            styles: None,
     }
 }
 
@@ -84,6 +85,7 @@ fn param_text(id: &str, name: &str) -> Node {
         axes: vec![],
         features: vec![],
         palette: None,
+        ellipsis: None,
     })
 }
 
@@ -692,6 +694,8 @@ fn the_expanded_root_takes_the_uses_visibility_and_label() {
                 translate: None,
                 z_order: None,
                 drag: None,
+                selected: None,
+                style_class: None,
             },
             composition: reference("c"),
             args,
@@ -1215,6 +1219,7 @@ fn interactive_doc(root: Node, commands: Vec<CommandDecl>, shortcuts: Vec<Shortc
         root,
         commands,
         shortcuts,
+        styles: None,
     }
 }
 

@@ -844,6 +844,8 @@ mod tests {
                 translate: None,
                 z_order: None,
                 drag: None,
+                selected: None,
+                style_class: None,
             },
             options: OptionList::Literal(LiteralOptions {
                 options: vec![
@@ -877,6 +879,7 @@ mod tests {
             root,
             commands,
             shortcuts: vec![],
+            styles: None,
         }
     }
 
@@ -1004,6 +1007,8 @@ mod tests {
                 translate: None,
                 z_order: None,
                 drag: None,
+                selected: None,
+                style_class: None,
             },
             anchor: Anchor::Viewport,
             modal: true,
@@ -1078,6 +1083,8 @@ mod tests {
                 translate: None,
                 z_order: None,
                 drag: None,
+                selected: None,
+                style_class: None,
             },
             anchor: Anchor::Viewport,
             modal: true,

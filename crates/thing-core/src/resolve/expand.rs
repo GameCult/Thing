@@ -50,6 +50,8 @@ struct Scope {
     use_translate: Option<TranslateVal>,
     use_z_order: Option<ValFiniteF64>,
     use_drag: Option<DragConfig>,
+    use_selected: Option<ValBool>,
+    use_style_class: Option<String>,
     args: HashMap<String, ArgValue>,
 }
 
@@ -513,6 +515,12 @@ impl<'a> Expander<'a> {
                     (None, Some(d)) => Some(self.drag_config(d, Some(scope))?),
                     (None, None) => None,
                 };
+                let selected = match (&scope.use_selected, &common.selected) {
+                    (Some(sel), _) => Some(sel.clone()),
+                    (None, Some(sel)) => Some(self.val_bool(sel, Some(scope))?),
+                    (None, None) => None,
+                };
+                let style_class = scope.use_style_class.clone().or_else(|| common.style_class.clone());
                 Ok(NodeCommon {
                     id,
                     visible: scope.use_visible.clone(),
@@ -525,6 +533,8 @@ impl<'a> Expander<'a> {
                     translate,
                     z_order,
                     drag,
+                    selected,
+                    style_class,
                 })
             }
             _ => {
@@ -544,6 +554,7 @@ impl<'a> Expander<'a> {
                     .transpose()?;
                 let z_order = common.z_order.as_ref().map(|z| self.val_f64(z, scope)).transpose()?;
                 let drag = common.drag.as_ref().map(|d| self.drag_config(d, scope)).transpose()?;
+                let selected = common.selected.as_ref().map(|sel| self.val_bool(sel, scope)).transpose()?;
                 Ok(NodeCommon {
                     id,
                     visible,
@@ -556,6 +567,8 @@ impl<'a> Expander<'a> {
                     translate,
                     z_order,
                     drag,
+                    selected,
+                    style_class: common.style_class.clone(),
                 })
             }
         }
@@ -932,6 +945,8 @@ impl<'a> Expander<'a> {
             use_translate: common.translate.clone(),
             use_z_order: common.z_order.clone(),
             use_drag: common.drag.clone(),
+            use_selected: common.selected.clone(),
+            use_style_class: common.style_class.clone(),
             args,
         };
         self.stack.push(reference.clone());

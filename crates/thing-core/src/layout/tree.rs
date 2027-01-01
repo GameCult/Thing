@@ -361,6 +361,7 @@ impl<'a> Builder<'a, '_> {
                         style_token: &n.style_token,
                         wrap: n.wrap,
                         max_lines: n.max_lines.map(|lines| lines.get().max(0) as u32),
+                        ellipsis: n.ellipsis.unwrap_or(false),
                         axes: overrides.map_or(&[], |o| o.axes.as_slice()),
                         features: overrides.map_or(&[], |o| o.features.as_slice()),
                     };

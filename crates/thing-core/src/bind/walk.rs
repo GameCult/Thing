@@ -260,6 +260,9 @@ fn sites(node: &Node) -> Vec<(Field, Site<'_>)> {
     if let Some(drag) = &common.drag {
         found.push((Field::DragPayload, Site::Text(&drag.payload)));
     }
+    if let Some(sel) = &common.selected {
+        found.push((Field::NodeSelected, Site::Bool(sel)));
+    }
     match node {
         Node::Text(n) => found.push((Field::Content, Site::Text(&n.content))),
         Node::Image(n) => {
