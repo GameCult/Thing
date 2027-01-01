@@ -1041,7 +1041,9 @@ impl Core {
             if let Some(session) = self.input.session() {
                 let room_below = self.last.as_ref().and_then(|(_, _, rendered)| {
                     rendered.placed.iter().find(|p| p.id == session.owner).map(|p| {
-                        (viewport.1 - p.rect.y.max(0.0)).max(0.0)
+                        let y = crate::render::transform_rect_aabb(p.rect, p.local_to_screen)
+                            .map_or(p.rect.y, |r| r.y);
+                        (viewport.1 - y.max(0.0)).max(0.0)
                     })
                 });
                 let (overlay, texts) = session.build_overlay_in(room_below);

@@ -1050,9 +1050,9 @@ pub(crate) fn reconcile_views(
                 w: cbox.w,
                 h: cbox.h,
             };
-            if rects_overlap(local_caret, visible) {
-                let caret = crate::render::transform_rect_aabb(local_caret, placed.local_to_screen)
-                    .unwrap_or(local_caret);
+            if rects_overlap(local_caret, visible)
+                && let Some(caret) = crate::render::transform_rect_aabb(local_caret, placed.local_to_screen)
+            {
                 ime = Some(ImeRequest {
                     node: placed.id.clone(),
                     multiline: eff_multiline,

@@ -1692,8 +1692,15 @@ impl Input {
                 let (surface_x, surface_y) = sanitize_surface_coords(at);
                 let (over_surface, hit_target) =
                     hit::pointer_hit(seen.rendered, seen.laid, seen.tree, seen.theme, seen.k(), at, self.session.as_ref());
-                let local_rect = hit::placed_for(seen.rendered, node)
-                    .and_then(|p| p.screen_to_local.map(|inv| (p.rect, inv.transform_point(at))));
+                let at_finite = at.0.is_finite() && at.1.is_finite();
+                let local_rect = hit::placed_for(seen.rendered, node).and_then(|p| {
+                    let inv = p.screen_to_local?;
+                    let local_at = inv.transform_point(at);
+                    if at_finite && (!local_at.0.is_finite() || !local_at.1.is_finite()) {
+                        return None;
+                    }
+                    Some((p.rect, local_at))
+                });
                 let (x, y, local_x, local_y, width, height) = match local_rect {
                     Some((r, local_at)) => {
                         let (x, y, lx, ly, w, h) = compute_local_coords(local_at, r);
@@ -1950,9 +1957,15 @@ impl Input {
             let (surface_x, surface_y) = sanitize_surface_coords(at);
             let (over_surface, hit_target) =
                 hit::pointer_hit(seen.rendered, seen.laid, seen.tree, seen.theme, seen.k(), at, self.session.as_ref());
-            let (x, y, local_x, local_y, width, height) = match hit::placed_for(seen.rendered, &node)
-                .and_then(|p| p.screen_to_local.map(|inv| (p.rect, inv.transform_point(at))))
-            {
+            let at_finite = at.0.is_finite() && at.1.is_finite();
+            let (x, y, local_x, local_y, width, height) = match hit::placed_for(seen.rendered, &node).and_then(|p| {
+                let inv = p.screen_to_local?;
+                let local_at = inv.transform_point(at);
+                if at_finite && (!local_at.0.is_finite() || !local_at.1.is_finite()) {
+                    return None;
+                }
+                Some((p.rect, local_at))
+            }) {
                 Some((rect, local_at)) => {
                     let (x, y, lx, ly, w, h) = compute_local_coords(local_at, rect);
                     (fin(x), fin(y), fin(lx), fin(ly), fin(w), fin(h))

@@ -3275,3 +3275,482 @@ fn h15c_rotation_and_scale_transforms_hit_scroll_slider_overlay_modal_opacity0_a
     assert!(!f_zm.ir.ops.iter().any(|op| matches!(op, RenderOp::TransformPush { .. })));
     assert_eq!(click_at(&mut core, &mut state, &mut ids, 18, (160.0, 120.0)).outbound[0].command, "fire");
 }
+
+#[test]
+fn h15c_soul_fixes_hidpi_drag_ghost_singular_reconcile_and_select_room_below() {
+    use std::f32::consts::FRAC_PI_2;
+    use thing_core::NodeTransformOverride;
+
+    let abs = |x: f64, y: f64, w: f64, h: f64| BoxStyle {
+        position: Position::Absolute,
+        inset: InsetVal { left: Some(px(x)), top: Some(px(y)), right: None, bottom: None },
+        size: size2(px(w), px(h)),
+        margin: edges(px(0.0)),
+        padding: edges(px(0.0)),
+        gap: size2(px(0.0), px(0.0)),
+        grow: non_neg(0.0),
+        align_items: ItemAlign::Stretch,
+        justify_content: ContentAlign::Start,
+        ..style()
+    };
+    let abs_box = |id: &str, x: f64, y: f64, w: f64, h: f64, children: Vec<Node>| {
+        Node::Box(BoxNode {
+            common: common(id),
+            style: abs(x, y, w, h),
+            paint: plain_paint(),
+            role: Role::Group,
+            children,
+            on_pointer: None,
+            on_wheel: None,
+            tooltip_node: None,
+        })
+    };
+    let solid_bg = |r: u8, g: u8, b: u8| Paint {
+        background: Some(solid(ColorVal::Rgba(rgba_u8(r, g, b, 255)))),
+        border: None,
+        radii: radii(0.0),
+        shadow: None,
+    };
+
+    // 1. Button for HiDPI scale=2.0 test: 120x40 at (100, 100), center = (160, 120)
+    let btn_box = abs_box(
+        "btn-box",
+        100.0,
+        100.0,
+        120.0,
+        40.0,
+        vec![Node::Button(ButtonNode {
+            common: common("btn"),
+            content: vec![sized_box("btn-fill", 104.0, 32.0, solid_bg(30, 120, 220), Overflow::Visible, vec![text("btn-lbl", "Go")])],
+            on_activate: command("fire"),
+            enabled: lit_bool(true),
+            active: None,
+            tooltip_node: None,
+            arg: None,
+        })],
+    );
+
+    // 2. Draggable card: 80x40 at (100, 100), center = (140, 120)
+    let mut card_common = common("drag-card");
+    card_common.drag = Some(DragConfig {
+        payload: lit_text("item-1"),
+        hide_off_surface: false,
+        threshold_px: non_neg(4.0),
+        on_drop: command("drop"),
+        ghost_opacity: None,
+        on_drag_start: None,
+        on_cancel: None,
+    });
+    let drag_card = Node::Box(BoxNode {
+        common: card_common,
+        style: abs(100.0, 100.0, 80.0, 40.0),
+        paint: solid_bg(200, 80, 40),
+        role: Role::Group,
+        children: vec![text("drag-lbl", "Card")],
+        on_pointer: None,
+        on_wheel: None,
+        tooltip_node: None,
+    });
+
+    // 3. TextInput & selectable Text for subnormal singular-scale reconcile test
+    let ti_box = abs_box(
+        "ti-box",
+        320.0,
+        40.0,
+        120.0,
+        30.0,
+        vec![Node::TextInput(TextInputNode {
+            common: common("ti"),
+            multiline: false,
+            input_kind: InputKind::Text,
+            placeholder: lit_text(""),
+            initial: lit_text("abc"),
+            submit: command("submit"),
+            on_change: None,
+            enabled: None,
+            read_only: None,
+            max_length: None,
+        })],
+    );
+    let sel_txt = match text("sel-txt", "SelectMe") {
+        Node::Text(mut t) => {
+            t.selectable = true;
+            Node::Text(t)
+        }
+        _ => unreachable!(),
+    };
+    let sel_txt_box = abs_box("sel-txt-box", 320.0, 90.0, 120.0, 24.0, vec![sel_txt]);
+
+    // 4. Select inside nested parent/wrap for composed-singular reconcile + transformed room_below
+    let choice_addr = Address {
+        provider: PROVIDER.into(),
+        schema: "gamecult.thing3.test.choice.v1".into(),
+        key: "choice".into(),
+    };
+    let choice_bind = Bind {
+        source: StateSource::Record(StateRef {
+            provider: Some(PROVIDER.into()),
+            schema: "gamecult.thing3.test.choice.v1".into(),
+            key: "choice".into(),
+        }),
+        member: path(&["Choice"]),
+        format: None,
+        transform: None,
+    };
+    let options = (1..=8)
+        .map(|n| SelectOption { value: format!("v{n}"), label: format!("Option {n}") })
+        .collect();
+    let sel_box = abs_box(
+        "sel-parent",
+        20.0,
+        20.0,
+        120.0,
+        30.0,
+        vec![abs_box(
+            "sel-wrap",
+            0.0,
+            0.0,
+            120.0,
+            30.0,
+            vec![Node::Select(SelectNode {
+                common: common("sel"),
+                options: OptionList::Literal(LiteralOptions { options }),
+                value: choice_bind,
+                on_change: command("pick"),
+                enabled: None,
+            })],
+        )],
+    );
+
+    let root = abs_box(
+        "root",
+        0.0,
+        0.0,
+        600.0,
+        300.0,
+        vec![btn_box, drag_card, ti_box, sel_txt_box, sel_box],
+    );
+    let doc = SurfaceDocument {
+        provider_id: PROVIDER.into(),
+        label: seg("h15c-soul"),
+        version: ver(1),
+        title: "H15c Soul".into(),
+        root,
+        commands: vec![
+            CommandDecl { id: "fire".into(), payload_schema: "gamecult.thing3.test.fire.v1".into(), captures: vec![], confirm: None },
+            CommandDecl { id: "drop".into(), payload_schema: DRAG_EVENT_SCHEMA.into(), captures: vec![], confirm: None },
+            CommandDecl { id: "submit".into(), payload_schema: "gamecult.thing3.test.submit.v1".into(), captures: vec![], confirm: None },
+            CommandDecl { id: "pick".into(), payload_schema: "gamecult.thing3.test.pick.v1".into(), captures: vec![], confirm: None },
+        ],
+        shortcuts: vec![],
+        styles: None,
+    };
+
+    let mut state = MemState::new();
+    state.put(&doc.provider_id, &doc);
+    state.put_value(choice_addr, StateValue::Record(vec![("Choice".into(), StateValue::Text("v1".into()))]));
+    let mut core = fresh();
+    show(&mut core, &doc);
+    let key = doc.record_key();
+    let mut ids = SeqIds::new();
+
+    let step = |core: &mut Core, state: &mut MemState, ids: &mut SeqIds, fin: FrameInput| {
+        let out = core.frame(fin, Ports { state, ids });
+        for inv in &out.outbound {
+            state.put(PROVIDER, &CommandResult::completed(inv, Seq::try_new(1).unwrap(), None, false, None));
+        }
+        out
+    };
+    let click = |core: &mut Core, state: &mut MemState, ids: &mut SeqIds, t: i64, scale: f32, at: (f32, f32)| {
+        let _ = step(
+            core,
+            state,
+            ids,
+            FrameInput {
+                now: Timestamp(t * 2),
+                viewport: (600.0, 300.0),
+                scale,
+                events: vec![InputEvent::PointerDown { at, button: PointerButton::Primary, modifiers: Modifiers::default() }],
+            },
+        );
+        step(
+            core,
+            state,
+            ids,
+            FrameInput {
+                now: Timestamp(t * 2 + 1),
+                viewport: (600.0, 300.0),
+                scale,
+                events: vec![InputEvent::PointerUp { at, button: PointerButton::Primary, modifiers: Modifiers::default() }],
+            },
+        )
+    };
+
+    // Initial layout at HiDPI scale=2.0
+    let _ = step(&mut core, &mut state, &mut ids, input((600.0, 300.0), 2.0));
+    let layouts_hidpi = core.layout_count();
+
+    // A) HiDPI scale=2.0 rotated (90 deg) + scaled (2.0, 2.0) + translated (40, 20) button hit-test & TransformPush units
+    core.set_node_transforms(
+        &key,
+        &[(
+            "btn-box",
+            NodeTransformOverride {
+                translate: Some((40.0, 20.0)),
+                rotation_rad: Some(FRAC_PI_2),
+                scale: Some((2.0, 2.0)),
+                ..Default::default()
+            },
+        )],
+    )
+    .unwrap();
+    let f_hidpi = step(&mut core, &mut state, &mut ids, input((600.0, 300.0), 2.0));
+    assert_eq!(core.layout_count(), layouts_hidpi, "HiDPI host transform must trigger ZERO relayout");
+    let push_m = f_hidpi
+        .ir
+        .ops
+        .iter()
+        .find_map(|op| match op {
+            RenderOp::TransformPush { matrix } => Some(*matrix),
+            _ => None,
+        })
+        .expect("HiDPI rotated/scaled btn-box emits TransformPush");
+    let mapped_center = push_m.transform_point((160.0, 120.0));
+    assert!(
+        (mapped_center.0 - 200.0).abs() < 1e-3 && (mapped_center.1 - 140.0).abs() < 1e-3,
+        "TransformPush must stay in logical px under scale=2.0: got {mapped_center:?}"
+    );
+    let mapped_corner = push_m.transform_point((100.0, 100.0));
+    assert!(
+        (mapped_corner.0 - 240.0).abs() < 1e-3 && (mapped_corner.1 - 20.0).abs() < 1e-3,
+        "TransformPush corner mismatch at scale=2.0: got {mapped_corner:?}"
+    );
+    // Logical (230, 30) maps inside rotated+scaled button; old unrotated interior (110, 120) misses.
+    assert_eq!(click(&mut core, &mut state, &mut ids, 1, 2.0, (230.0, 30.0)).outbound[0].command, "fire");
+    assert!(click(&mut core, &mut state, &mut ids, 2, 2.0, (110.0, 120.0)).outbound.is_empty());
+
+    // B) Rotated (90 deg) & 2x-scaled DragConfig card ghost stays anchored to cursor (0 px detachment)
+    core.clear_node_transforms(Some(&key), None);
+    core.set_node_transforms(
+        &key,
+        &[(
+            "drag-card",
+            NodeTransformOverride {
+                rotation_rad: Some(FRAC_PI_2),
+                scale: Some((2.0, 2.0)),
+                ..Default::default()
+            },
+        )],
+    )
+    .unwrap();
+    let _ = step(&mut core, &mut state, &mut ids, input((600.0, 300.0), 1.0));
+    // Local (110, 110) on drag-card (center (140, 120)) maps under 90deg + 2x scale to (160, 60).
+    let grab_at = (160.0f32, 60.0f32);
+    let move_to = (280.0f32, 210.0f32);
+    let _ = step(
+        &mut core,
+        &mut state,
+        &mut ids,
+        FrameInput {
+            now: Timestamp(10),
+            viewport: (600.0, 300.0),
+            scale: 1.0,
+            events: vec![InputEvent::PointerDown { at: grab_at, button: PointerButton::Primary, modifiers: Modifiers::default() }],
+        },
+    );
+    let f_drag = step(
+        &mut core,
+        &mut state,
+        &mut ids,
+        FrameInput {
+            now: Timestamp(11),
+            viewport: (600.0, 300.0),
+            scale: 1.0,
+            events: vec![InputEvent::PointerMove { at: move_to, buttons: 1, modifiers: Modifiers::default() }],
+        },
+    );
+    assert!(core.active_drag().is_some(), "drag ghost must be active past threshold");
+    let ghost_matrix = f_drag
+        .ir
+        .ops
+        .iter()
+        .filter_map(|op| match op {
+            RenderOp::TransformPush { matrix } => Some(*matrix),
+            _ => None,
+        })
+        .last()
+        .expect("transformed drag ghost must emit TransformPush");
+    let ghost_grab_pt = ghost_matrix.transform_point((110.0, 110.0));
+    assert!(
+        (ghost_grab_pt.0 - move_to.0).abs() < 1e-3 && (ghost_grab_pt.1 - move_to.1).abs() < 1e-3,
+        "drag ghost detached from cursor: grabbed local (110,110) mapped to {ghost_grab_pt:?}, expected {move_to:?}"
+    );
+    let _ = step(
+        &mut core,
+        &mut state,
+        &mut ids,
+        FrameInput {
+            now: Timestamp(12),
+            viewport: (600.0, 300.0),
+            scale: 1.0,
+            events: vec![InputEvent::PointerUp { at: move_to, button: PointerButton::Primary, modifiers: Modifiers::default() }],
+        },
+    );
+
+    // C) Subnormal & composed singular scales suppress TextInput/Select & permanently clear TextSelection (zero resurrection)
+    core.clear_node_transforms(Some(&key), None);
+    let f_base = step(&mut core, &mut state, &mut ids, input((600.0, 300.0), 1.0));
+    let base_fills = f_base.ir.ops.iter().filter(|op| matches!(op, RenderOp::FillRect { .. })).count();
+    let base_clips = f_base.ir.ops.iter().filter(|op| matches!(op, RenderOp::ClipPush { .. })).count();
+    let base_glyphs = f_base.ir.glyphs.len();
+
+    // Drag-select selectable Text at (320..440, 90..114) and verify FillRect highlight appears,
+    // then subnormal scale (1e-20, 1e-20) permanently clears text_selection (zero resurrection after clear).
+    let _ = step(
+        &mut core,
+        &mut state,
+        &mut ids,
+        FrameInput {
+            now: Timestamp(20),
+            viewport: (600.0, 300.0),
+            scale: 1.0,
+            events: vec![
+                InputEvent::PointerDown { at: (322.0, 102.0), button: PointerButton::Primary, modifiers: Modifiers::default() },
+                InputEvent::PointerMove { at: (395.0, 102.0), buttons: 1, modifiers: Modifiers::default() },
+            ],
+        },
+    );
+    let f_selected = step(
+        &mut core,
+        &mut state,
+        &mut ids,
+        FrameInput {
+            now: Timestamp(21),
+            viewport: (600.0, 300.0),
+            scale: 1.0,
+            events: vec![InputEvent::PointerUp { at: (395.0, 102.0), button: PointerButton::Primary, modifiers: Modifiers::default() }],
+        },
+    );
+    let selected_fills = f_selected.ir.ops.iter().filter(|op| matches!(op, RenderOp::FillRect { .. })).count();
+    assert!(selected_fills > base_fills, "selectable Text drag must emit selection FillRect");
+    core.set_node_transforms(
+        &key,
+        &[("sel-txt-box", NodeTransformOverride { scale: Some((1e-20, 1e-20)), ..Default::default() })],
+    )
+    .unwrap();
+    let _ = step(&mut core, &mut state, &mut ids, input((600.0, 300.0), 1.0));
+    core.clear_node_transforms(Some(&key), None);
+    let f_after_txt_clear = step(&mut core, &mut state, &mut ids, input((600.0, 300.0), 1.0));
+    let after_txt_fills = f_after_txt_clear.ir.ops.iter().filter(|op| matches!(op, RenderOp::FillRect { .. })).count();
+    assert_eq!(after_txt_fills, base_fills, "clearing subnormal scale must NOT resurrect TextSelection");
+
+    // Focus TextInput and verify subnormal scale (1e-20, 1e-20) suppresses wants_keyboard, IME, and key commits
+    let _ = click(&mut core, &mut state, &mut ids, 15, 1.0, (350.0, 55.0));
+    assert!(core.host_hints(Some((350.0, 55.0))).wants_keyboard, "TextInput must focus before singular hide");
+    core.set_node_transforms(
+        &key,
+        &[("ti-box", NodeTransformOverride { scale: Some((1e-20, 1e-20)), ..Default::default() })],
+    )
+    .unwrap();
+    let f_ti_sync = step(&mut core, &mut state, &mut ids, input((600.0, 300.0), 1.0));
+    assert!(f_ti_sync.ime.is_none(), "subnormal scale (1e-20, 1e-20) must suppress IME");
+    assert!(
+        !core.host_hints(Some((350.0, 55.0))).wants_keyboard,
+        "subnormal scale (1e-20, 1e-20) must suppress wants_keyboard on focused TextInput"
+    );
+    let f_ti_hidden = step(
+        &mut core,
+        &mut state,
+        &mut ids,
+        FrameInput {
+            now: Timestamp(32),
+            viewport: (600.0, 300.0),
+            scale: 1.0,
+            events: vec![
+                InputEvent::Text("Z".into()),
+                InputEvent::Key { key: Key::Enter, modifiers: Modifiers::default(), repeat: false },
+            ],
+        },
+    );
+    assert!(f_ti_hidden.ime.is_none(), "subnormal scale (1e-20, 1e-20) must keep IME suppressed");
+    assert!(f_ti_hidden.outbound.is_empty(), "subnormal-scaled TextInput must ignore Text/Enter commits");
+    core.clear_node_transforms(Some(&key), None);
+
+    // Open Select and hide it via composed singular parent (1e-15) * child (1e-15); note Thing 3 keeps
+    // session alive across host_transforms hide while suppressing keyboard/draw/commits until unhidden
+    // (per host_hiding_open_select_session_suppresses_keyboard_and_blocks_commit).
+    let f_top_open = click(&mut core, &mut state, &mut ids, 18, 1.0, (80.0, 35.0));
+    assert!(core.host_hints(Some((80.0, 35.0))).wants_keyboard, "Select must open");
+    assert!(f_top_open.ir.glyphs.len() > base_glyphs, "open Select renders option glyphs");
+    let top_clips = f_top_open.ir.ops.iter().filter(|op| matches!(op, RenderOp::ClipPush { .. })).count();
+    assert_eq!(top_clips, base_clips, "untransformed Select at top has ample room_below and emits no scroll ClipPush");
+
+    core.set_node_transforms(
+        &key,
+        &[
+            ("sel-parent", NodeTransformOverride { scale: Some((1e-15, 1e-15)), ..Default::default() }),
+            ("sel-wrap", NodeTransformOverride { scale: Some((1e-15, 1e-15)), ..Default::default() }),
+        ],
+    )
+    .unwrap();
+    let f_sel_sync = step(&mut core, &mut state, &mut ids, input((600.0, 300.0), 1.0));
+    assert!(
+        f_sel_sync.ir.glyphs.len() < base_glyphs,
+        "composed singular scale must hide Select and suppress dropdown glyphs (base={base_glyphs}, got={})",
+        f_sel_sync.ir.glyphs.len()
+    );
+    assert!(
+        !core.host_hints(Some((80.0, 35.0))).wants_keyboard,
+        "composed singular scale (1e-15 * 1e-15) must suppress open Select wants_keyboard"
+    );
+    let f_sel_hidden = step(
+        &mut core,
+        &mut state,
+        &mut ids,
+        FrameInput {
+            now: Timestamp(40),
+            viewport: (600.0, 300.0),
+            scale: 1.0,
+            events: vec![
+                InputEvent::Key { key: Key::Down, modifiers: Modifiers::default(), repeat: false },
+                InputEvent::Key { key: Key::Enter, modifiers: Modifiers::default(), repeat: false },
+            ],
+        },
+    );
+    assert_eq!(
+        f_sel_hidden.ir.glyphs.len(),
+        f_sel_sync.ir.glyphs.len(),
+        "composed singular scale must keep Select dropdown suppressed"
+    );
+    assert!(f_sel_hidden.outbound.is_empty(), "composed singular Select must ignore Down/Enter commits");
+    core.clear_node_transforms(Some(&key), None);
+    // Light-dismiss Select before D) so we open fresh after moving sel-parent to the bottom.
+    let _ = click(&mut core, &mut state, &mut ids, 22, 1.0, (550.0, 10.0));
+    assert!(!core.host_hints(Some((550.0, 10.0))).wants_keyboard, "Select light-dismissed cleanly");
+
+    // D) Select dropdown room_below under transformed parent near viewport bottom
+    core.set_node_transforms(
+        &key,
+        &[("sel-parent", NodeTransformOverride { translate: Some((0.0, 200.0)), ..Default::default() })],
+    )
+    .unwrap();
+    let _ = step(&mut core, &mut state, &mut ids, input((600.0, 300.0), 1.0));
+    let f_bottom_open = click(&mut core, &mut state, &mut ids, 25, 1.0, (80.0, 235.0));
+    assert!(core.host_hints(Some((80.0, 235.0))).wants_keyboard, "translated Select must open at screen coords");
+    let bottom_clips = f_bottom_open.ir.ops.iter().filter(|op| matches!(op, RenderOp::ClipPush { .. })).count();
+    let bottom_clip_h = f_bottom_open
+        .ir
+        .ops
+        .iter()
+        .filter_map(|op| match op {
+            RenderOp::ClipPush { rect, .. } => Some(rect.h),
+            _ => None,
+        })
+        .last()
+        .expect("translated open Select dropdown emits ClipPush");
+    assert_eq!(bottom_clips, base_clips + 1, "translated Select near bottom must emit scroll ClipPush");
+    assert!(
+        bottom_clip_h <= 85.0,
+        "Select translated near viewport bottom must cap dropdown ClipPush height to screen room_below (got {bottom_clip_h})"
+    );
+}

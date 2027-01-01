@@ -298,6 +298,7 @@ pub fn render(tree: &BoundTree, laid: &LaidTree, input: &RenderInput, text: &mut
         node_shift: vec![(0.0, 0.0); count],
         inner: vec![(0.0, 0.0); count],
         world: vec![Affine2D::IDENTITY; count],
+        local_transform: vec![None; count],
         effective_opacity: vec![1.0; count],
         inherited_text_color: vec![None; count],
         pushed: vec![(false, false, false, false); count],
@@ -506,6 +507,8 @@ struct Painter<'a, 'p> {
     inner: Vec<(f32, f32)>,
     /// Per laid node: composed `local_to_screen` affine transform.
     world: Vec<Affine2D>,
+    /// Per laid node: own `local_matrix` when `has_rot_or_scale` is true (used by descendants in drag ghost).
+    local_transform: Vec<Option<Affine2D>>,
     /// Per laid node so far: effective composed opacity in [0.0, 1.0].
     effective_opacity: Vec<f32>,
     /// Per laid node so far: inherited text color override (if any).
@@ -1517,7 +1520,7 @@ impl<'a, 'p> Painter<'a, 'p> {
         let params_finite = rot.is_finite() && sx.is_finite() && sy.is_finite();
         let has_rot_or_scale = params_finite && (rot != 0.0 || sx != 1.0 || sy != 1.0);
 
-        let (node_shift, rect, world_i, local_push_matrix) = if has_rot_or_scale {
+        let (node_shift, rect, world_i, own_local_matrix, local_push_matrix) = if has_rot_or_scale {
             let rect = self.logical(laid.rect, parent_shift);
             let tx_log = tr.0 / self.k;
             let ty_log = tr.1 / self.k;
@@ -1539,7 +1542,7 @@ impl<'a, 'p> Painter<'a, 'p> {
             } else {
                 local_matrix
             };
-            (parent_shift, rect, world_i, Some(push))
+            (parent_shift, rect, world_i, Some(local_matrix), Some(push))
         } else {
             let (nx, x_bad) = safe_shift_add(parent_shift.0, tr.0);
             let (ny, y_bad) = safe_shift_add(parent_shift.1, tr.1);
@@ -1549,12 +1552,13 @@ impl<'a, 'p> Painter<'a, 'p> {
             let node_shift = (nx, ny);
             let rect = self.logical(laid.rect, node_shift);
             let push = (parent.is_none() && parent_world != Affine2D::IDENTITY).then_some(parent_world);
-            (node_shift, rect, parent_world, push)
+            (node_shift, rect, parent_world, None, push)
         };
         let own = self.input.scroll.of(laid);
         self.node_shift[i] = node_shift;
         self.inner[i] = (safe_shift_add(node_shift.0, -own.0).0, safe_shift_add(node_shift.1, -own.1).0);
         self.world[i] = world_i;
+        self.local_transform[i] = own_local_matrix;
         let screen_to_local = if params_finite && world_i.is_finite() {
             world_i.inverse()
         } else {
@@ -1943,14 +1947,6 @@ impl<'a, 'p> Painter<'a, 'p> {
         if ghost_opacity == 0.0 {
             return;
         }
-        let src_rect = self.laid.nodes[src_idx].rect;
-        let (gx, _) = safe_shift_add((ghost.cursor_at.0 - ghost.grab_offset.0) * self.k, -src_rect.x);
-        let (gy, _) = safe_shift_add((ghost.cursor_at.1 - ghost.grab_offset.1) * self.k, -src_rect.y);
-        let delta = (
-            safe_shift_add(gx, -self.node_shift[src_idx].0).0,
-            safe_shift_add(gy, -self.node_shift[src_idx].1).0,
-        );
-
         let count = self.laid.nodes.len();
         let mut in_subtree = vec![false; count];
         let mut subtree_order = Vec::new();
@@ -1964,8 +1960,46 @@ impl<'a, 'p> Painter<'a, 'p> {
             return;
         }
 
+        let src_world = self.world[src_idx];
+        let any_transformed = src_world != Affine2D::IDENTITY
+            || subtree_order.iter().any(|&idx| self.world[idx] != Affine2D::IDENTITY);
+
+        let (ghost_transform, delta) = if any_transformed {
+            if src_world.inverse().is_none() {
+                return;
+            }
+            let src_placed_rect = self.logical(self.laid.nodes[src_idx].rect, self.node_shift[src_idx]);
+            let Some(src_aabb) = transform_rect_aabb(src_placed_rect, src_world) else {
+                return;
+            };
+            let desired_x = ghost.cursor_at.0 - ghost.grab_offset.0;
+            let desired_y = ghost.cursor_at.1 - ghost.grab_offset.1;
+            let dx = desired_x - src_aabb.x;
+            let dy = desired_y - src_aabb.y;
+            if !dx.is_finite() || !dy.is_finite() {
+                return;
+            }
+            let ghost_matrix = src_world.then(Affine2D::translate(dx, dy));
+            if !ghost_matrix.is_finite() || ghost_matrix.inverse().is_none() {
+                return;
+            }
+            (Some(ghost_matrix), (0.0, 0.0))
+        } else {
+            let src_rect = self.laid.nodes[src_idx].rect;
+            let (gx, _) = safe_shift_add((ghost.cursor_at.0 - ghost.grab_offset.0) * self.k, -src_rect.x);
+            let (gy, _) = safe_shift_add((ghost.cursor_at.1 - ghost.grab_offset.1) * self.k, -src_rect.y);
+            let delta = (
+                safe_shift_add(gx, -self.node_shift[src_idx].0).0,
+                safe_shift_add(gy, -self.node_shift[src_idx].1).0,
+            );
+            (None, delta)
+        };
+
         let diag_len = self.out.diagnostics.len();
         self.ghost_mode = true;
+        if let Some(matrix) = ghost_transform {
+            self.out.ir.push_op(RenderOp::TransformPush { matrix });
+        }
         if ghost_opacity < 1.0 {
             self.out.ir.push_op(RenderOp::OpacityPush { alpha: ghost_opacity });
         }
@@ -1977,6 +2011,9 @@ impl<'a, 'p> Painter<'a, 'p> {
         }
         if ghost_opacity < 1.0 {
             self.out.ir.push_op(RenderOp::OpacityPop);
+        }
+        if ghost_transform.is_some() {
+            self.out.ir.push_op(RenderOp::TransformPop);
         }
         self.ghost_mode = false;
         self.out.diagnostics.truncate(diag_len);
@@ -2035,6 +2072,15 @@ impl<'a, 'p> Painter<'a, 'p> {
             return;
         }
 
+        let transform_pushed = if i != src_idx
+            && let Some(matrix) = self.local_transform[i]
+        {
+            self.out.ir.push_op(RenderOp::TransformPush { matrix });
+            true
+        } else {
+            false
+        };
+
         let op_pushed = if own_opacity < 1.0 {
             self.out.ir.push_op(RenderOp::OpacityPush { alpha: own_opacity });
             true
@@ -2052,16 +2098,19 @@ impl<'a, 'p> Painter<'a, 'p> {
         } else {
             false
         };
-        self.pushed[i] = (false, op_pushed, false, ir_clip_pushed);
+        self.pushed[i] = (transform_pushed, op_pushed, false, ir_clip_pushed);
     }
 
     fn close_ghost(&mut self, i: usize) {
-        let (_, op_pushed, _, ir_clip_pushed) = self.pushed[i];
+        let (transform_pushed, op_pushed, _, ir_clip_pushed) = self.pushed[i];
         if ir_clip_pushed {
             self.out.ir.push_op(RenderOp::ClipPop);
         }
         if op_pushed {
             self.out.ir.push_op(RenderOp::OpacityPop);
+        }
+        if transform_pushed {
+            self.out.ir.push_op(RenderOp::TransformPop);
         }
     }
 
@@ -2240,6 +2289,7 @@ impl<'a, 'p> Painter<'a, 'p> {
                     node_shift: vec![(0.0, 0.0); count],
                     inner: vec![(0.0, 0.0); count],
                     world: vec![Affine2D::IDENTITY; count],
+                    local_transform: vec![None; count],
                     effective_opacity: vec![1.0; count],
                     inherited_text_color: vec![None; count],
                     pushed: vec![(false, false, false, false); count],
@@ -2345,16 +2395,49 @@ fn compute_hidden_by_host(
     if ht.is_empty() {
         return hidden;
     }
+    let mut world = vec![Affine2D::IDENTITY; count];
     for (i, laid_node) in laid.nodes.iter().enumerate() {
-        let self_hidden = ht.get(&laid_node.id).is_some_and(|ov| {
-            ov.visible == Some(false)
-                || ov.scale.is_some_and(|(sx, sy)| {
-                    let det = sx * sy;
-                    !sx.is_finite() || !sy.is_finite() || sx == 0.0 || sy == 0.0 || !det.is_finite() || det == 0.0
-                })
-        });
-        let parent_hidden = laid_node.parent.is_some_and(|p| hidden[p as usize]);
-        if self_hidden || parent_hidden {
+        let node = nodes.get(&laid_node.id).copied();
+        let (parent_world, parent_hidden) = match (laid_node.parent, node) {
+            (Some(p), _) => (world[p as usize], hidden[p as usize]),
+            (None, Some(Node::Overlay(o))) => match &o.anchor {
+                Anchor::Node(anchor) => match ids.get(&anchor.node) {
+                    Some(&a) if a < i => (world[a], hidden[a]),
+                    _ => (Affine2D::IDENTITY, false),
+                },
+                Anchor::Viewport => (Affine2D::IDENTITY, false),
+            },
+            (None, _) => (Affine2D::IDENTITY, false),
+        };
+        let host_ov = ht.get(&laid_node.id).copied();
+        let self_hidden = host_ov.and_then(|ov| ov.visible) == Some(false);
+        if parent_hidden || self_hidden {
+            hidden[i] = true;
+            continue;
+        }
+        let raw_rot = host_ov.and_then(|ov| ov.rotation_rad).unwrap_or(0.0);
+        let (raw_sx, raw_sy) = host_ov.and_then(|ov| ov.scale).unwrap_or((1.0, 1.0));
+        let (tx, ty) = host_ov.and_then(|ov| ov.translate).unwrap_or((0.0, 0.0));
+        let rot = if raw_rot == 0.0 { 0.0 } else { raw_rot };
+        let sx = if raw_sx == 0.0 { 0.0 } else { raw_sx };
+        let sy = if raw_sy == 0.0 { 0.0 } else { raw_sy };
+        if !rot.is_finite() || !sx.is_finite() || !sy.is_finite() || !tx.is_finite() || !ty.is_finite() {
+            hidden[i] = true;
+            continue;
+        }
+        let world_i = if rot != 0.0 || sx != 1.0 || sy != 1.0 {
+            let cx = laid_node.rect.x + laid_node.rect.w * 0.5;
+            let cy = laid_node.rect.y + laid_node.rect.h * 0.5;
+            let local = Affine2D::translate(-cx, -cy)
+                .then(Affine2D::scale(sx, sy))
+                .then(Affine2D::rotate(rot))
+                .then(Affine2D::translate(cx + tx, cy + ty));
+            local.then(parent_world)
+        } else {
+            parent_world
+        };
+        world[i] = world_i;
+        if world_i.inverse().is_none() {
             hidden[i] = true;
         }
     }

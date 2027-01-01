@@ -4508,6 +4508,26 @@ fn host_transforms_scroll_to_would_start_press_and_paste_falsification() {
         assert_eq!(hints.over_surface, 0, "zero-scaled marker must be un-hittable");
         assert_eq!(thing_host_compile_gpu(host, 2, 1, &mut gpu_view, &mut cerr), THING_OK);
 
+        // Non-finite garbage in rotation_rad/scale_x/scale_y MUST be ignored when HAS_ROTATION / HAS_SCALE flag bits are 0.
+        let unflagged_garbage = [ThingNodeTransform {
+            node_id_ptr: b"marker".as_ptr(),
+            node_id_len: 6,
+            flags: THING_TRANSFORM_HAS_TRANSLATE,
+            tx: 0.0,
+            ty: 0.0,
+            rotation_rad: f32::NAN,
+            scale_x: f32::INFINITY,
+            scale_y: f32::NEG_INFINITY,
+            ..Default::default()
+        }];
+        assert_eq!(
+            thing_host_set_node_transforms(host, doc_key.as_ptr(), doc_key.len() as u32, unflagged_garbage.as_ptr(), 1),
+            THING_OK
+        );
+        assert_eq!(thing_host_step(host, 1145, 400.0, 300.0, 1.0, &mut fv), THING_OK);
+        assert_eq!(thing_host_host_hints_at(host, 50.0, 140.0, &mut hints), THING_OK);
+        assert_eq!(hints.over_surface, 1, "unflagged NaN/Inf rotation/scale garbage must be ignored and marker restored");
+
         thing_host_destroy(host);
     }
 }
