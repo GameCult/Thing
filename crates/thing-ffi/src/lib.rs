@@ -1990,6 +1990,8 @@ pub unsafe extern "C" fn thing_host_set_theme(
                         palette,
                         shadow,
                         underline: s.underline != 0,
+                        bold: false,
+                        italic: false,
                     },
                 );
             }

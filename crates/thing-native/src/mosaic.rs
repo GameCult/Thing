@@ -619,12 +619,14 @@ pub fn merge_render_ir(
                         glyphs,
                         axes,
                         palette,
+                        synth,
                     } => TextRunRef::Glyphs {
                         font,
                         size,
                         glyphs: shift_span(glyphs, glyph_base),
                         axes: shift_span(axes, axis_base),
                         palette,
+                        synth,
                     },
                 };
                 RenderOp::Text {
@@ -754,6 +756,7 @@ fn draw_text_line(
         geometry: true,
         axes: &[],
         features: &[],
+        spans: &[],
     };
     let (axes, palette) = match theme.text.get(style_token) {
         Some(s) => (s.axes.as_slice(), s.palette),
@@ -1545,6 +1548,7 @@ url = "ws://10.77.0.12:18890/ws"
                 glyphs: src_glyphs,
                 axes: src_axes,
                 palette: None,
+                synth: 0,
             },
             color: rgba_u8(255, 255, 255, 255 ),
             shadow: Some(src_shadow),

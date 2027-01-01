@@ -385,6 +385,7 @@ mod tests {
             geometry: true,
             axes: &light,
             features: &[],
+            spans: &[],
         };
         let req_heavy = TextRequest { axes: &heavy, ..req_light };
 
@@ -423,6 +424,7 @@ mod tests {
             geometry: true,
             axes: &[],
             features: &liga_on,
+            spans: &[],
         };
         let req_off = TextRequest { features: &liga_off, ..req_on };
 
@@ -454,6 +456,7 @@ mod tests {
                 geometry: true,
                 axes: &[],
                 features: &[],
+                spans: &[],
             },
             70.0,
         );
@@ -472,6 +475,8 @@ mod tests {
                     size_px: 16.0,
                     axes: &[],
                     features: &[],
+                    bold: false,
+                    italic: false,
                 }],
                 wrap_width: Some(200.0),
                 max_lines: None,
@@ -507,6 +512,7 @@ mod tests {
                     geometry: false,
                     axes: &axes,
                     features: &[],
+                    spans: &[],
                 },
                 500.0,
             );

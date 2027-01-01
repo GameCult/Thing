@@ -816,12 +816,13 @@ mod tests {
                 geometry: false,
                 axes: &[],
                 features: &[],
+                spans: &[],
             },
             300.0,
         );
         let line = layout.lines.into_iter().next().expect("shaped line");
         let mut ir = RenderIr::default();
-        let Run::Glyphs { font, glyphs, .. } = line.runs.into_iter().next().expect("shaped run");
+        let Run::Glyphs { font, glyphs, synth, .. } = line.runs.into_iter().next().expect("shaped run");
         let span = ir.push_glyphs(&glyphs);
         ir.push_op(RenderOp::Text {
             origin: (16.0, 16.0),
@@ -831,6 +832,7 @@ mod tests {
                 glyphs: span,
                 axes: IrSpan::EMPTY,
                 palette: None,
+                synth,
             },
             color: crate::commands::rgba_u8(255, 255, 255, 255 ),
             shadow: None,

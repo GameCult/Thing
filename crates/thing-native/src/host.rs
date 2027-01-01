@@ -3142,6 +3142,7 @@ mod tests {
                 features: vec![],
                 palette: None,
                 ellipsis: None,
+                spans: None,
             }));
         }
         children.push(Node::Button(ButtonNode {
@@ -3237,6 +3238,7 @@ mod tests {
                 geometry: false,
                 axes: &[],
                 features: &[],
+                spans: &[],
             },
             400.0,
         );

@@ -116,30 +116,30 @@ fn variation_axes_change_advances() {
     theme.text.get_mut("body").unwrap().font = Some(light);
     theme.text.insert(
         "heavy".to_string(),
-        TextStyle { color: rgba_u8(255, 255, 255, 255 ), font: Some(heavy), size: 16.0, axes: Vec::new(), features: Vec::new(), palette: None, shadow: None, underline: false },
+        TextStyle { color: rgba_u8(255, 255, 255, 255 ), font: Some(heavy), size: 16.0, axes: Vec::new(), features: Vec::new(), palette: None, shadow: None, underline: false, bold: false, italic: false },
     );
     theme.text.insert(
         "condensed".to_string(),
-        TextStyle { color: rgba_u8(255, 255, 255, 255 ), font: Some(condensed), size: 16.0, axes: Vec::new(), features: Vec::new(), palette: None, shadow: None, underline: false },
+        TextStyle { color: rgba_u8(255, 255, 255, 255 ), font: Some(condensed), size: 16.0, axes: Vec::new(), features: Vec::new(), palette: None, shadow: None, underline: false, bold: false, italic: false },
     );
     theme.text.insert(
         "slanted".to_string(),
-        TextStyle { color: rgba_u8(255, 255, 255, 255 ), font: Some(slanted), size: 16.0, axes: Vec::new(), features: Vec::new(), palette: None, shadow: None, underline: false },
+        TextStyle { color: rgba_u8(255, 255, 255, 255 ), font: Some(slanted), size: 16.0, axes: Vec::new(), features: Vec::new(), palette: None, shadow: None, underline: false, bold: false, italic: false },
     );
     m.set_theme(&theme);
 
     let node = nid("n");
     let sample = "MMMMMM wwwwww";
     let w_light = m.measure(
-        &Leaf::Text { node: &node, content: &Bound::Text(sample.into()), style_token: "body", wrap: false, max_lines: None, ellipsis: false, axes: &[], features: &[] },
+        &Leaf::Text { node: &node, content: &Bound::Text(sample.into()), style_token: "body", wrap: false, max_lines: None, ellipsis: false, axes: &[], features: &[], spans: std::borrow::Cow::Borrowed(&[]) },
         Constraint { known: [None, None], available: [Avail::MaxContent, Avail::MaxContent] },
     ).0;
     let w_heavy = m.measure(
-        &Leaf::Text { node: &node, content: &Bound::Text(sample.into()), style_token: "heavy", wrap: false, max_lines: None, ellipsis: false, axes: &[], features: &[] },
+        &Leaf::Text { node: &node, content: &Bound::Text(sample.into()), style_token: "heavy", wrap: false, max_lines: None, ellipsis: false, axes: &[], features: &[], spans: std::borrow::Cow::Borrowed(&[]) },
         Constraint { known: [None, None], available: [Avail::MaxContent, Avail::MaxContent] },
     ).0;
     let w_condensed = m.measure(
-        &Leaf::Text { node: &node, content: &Bound::Text(sample.into()), style_token: "condensed", wrap: false, max_lines: None, ellipsis: false, axes: &[], features: &[] },
+        &Leaf::Text { node: &node, content: &Bound::Text(sample.into()), style_token: "condensed", wrap: false, max_lines: None, ellipsis: false, axes: &[], features: &[], spans: std::borrow::Cow::Borrowed(&[]) },
         Constraint { known: [None, None], available: [Avail::MaxContent, Avail::MaxContent] },
     ).0;
 
@@ -147,7 +147,7 @@ fn variation_axes_change_advances() {
     assert!(w_condensed < w_light, "wdth=75 ({w_condensed}) should be narrower than wdth=100 ({w_light})");
 
     let laid_heavy = m.text(
-        &TextRequest { node: &node, text: sample, style_token: "heavy", wrap: false, max_lines: None, ellipsis: false, geometry: false, axes: &[], features: &[] },
+        &TextRequest { node: &node, text: sample, style_token: "heavy", wrap: false, max_lines: None, ellipsis: false, geometry: false, axes: &[], features: &[], spans: &[] },
         500.0,
     );
     let Run::Glyphs { font, size, glyphs, .. } = &laid_heavy.lines[0].runs[0];
@@ -156,7 +156,7 @@ fn variation_axes_change_advances() {
     assert!(!glyphs.is_empty());
 
     let laid_slanted = m.text(
-        &TextRequest { node: &node, text: sample, style_token: "slanted", wrap: false, max_lines: None, ellipsis: false, geometry: false, axes: &[], features: &[] },
+        &TextRequest { node: &node, text: sample, style_token: "slanted", wrap: false, max_lines: None, ellipsis: false, geometry: false, axes: &[], features: &[], spans: &[] },
         500.0,
     );
     let Run::Glyphs { font: sf, glyphs: sg, .. } = &laid_slanted.lines[0].runs[0];
@@ -170,7 +170,7 @@ fn glyph_coordinate_parity_and_bidi_merge() {
     let node = nid("n");
 
     let laid = m.text(
-        &TextRequest { node: &node, text: "AB\nCD", style_token: "body", wrap: false, max_lines: None, ellipsis: false, geometry: false, axes: &[], features: &[] },
+        &TextRequest { node: &node, text: "AB\nCD", style_token: "body", wrap: false, max_lines: None, ellipsis: false, geometry: false, axes: &[], features: &[], spans: &[] },
         400.0,
     );
     assert_eq!(laid.lines.len(), 2);
@@ -195,7 +195,7 @@ fn glyph_coordinate_parity_and_bidi_merge() {
 
     // Mixed bidi runs on one line stay one TextLine with one merged Run::Glyphs.
     let bidi = m.text(
-        &TextRequest { node: &node, text: "Hello \u{5e9}\u{5dc}\u{5d5}\u{5dd} end", style_token: "body", wrap: false, max_lines: None, ellipsis: false, geometry: true, axes: &[], features: &[] },
+        &TextRequest { node: &node, text: "Hello \u{5e9}\u{5dc}\u{5d5}\u{5dd} end", style_token: "body", wrap: false, max_lines: None, ellipsis: false, geometry: true, axes: &[], features: &[], spans: &[] },
         600.0,
     );
     assert_eq!(bidi.lines.len(), 1);
@@ -222,11 +222,11 @@ fn measure_agrees_with_text_and_controls() {
             for max_lines in [None, Some(1), Some(2)] {
                 for width in [40.0, 120.0, 400.0] {
                     let measured = m.measure(
-                        &Leaf::Text { node: &node, content: &Bound::Text(text.into()), style_token: "body", wrap, max_lines, ellipsis: false, axes: &[], features: &[] },
+                        &Leaf::Text { node: &node, content: &Bound::Text(text.into()), style_token: "body", wrap, max_lines, ellipsis: false, axes: &[], features: &[], spans: std::borrow::Cow::Borrowed(&[]) },
                         Constraint { known: [None, None], available: [Avail::Definite(width), Avail::MaxContent] },
                     );
                     let laid = m.text(
-                        &TextRequest { node: &node, text, style_token: "body", wrap, max_lines, ellipsis: false, geometry: false, axes: &[], features: &[] },
+                        &TextRequest { node: &node, text, style_token: "body", wrap, max_lines, ellipsis: false, geometry: false, axes: &[], features: &[], spans: &[] },
                         width,
                     );
                     let max_line_w = laid
@@ -235,7 +235,7 @@ fn measure_agrees_with_text_and_controls() {
                         .map(|l| {
                             let slice = text[l.source.0 as usize..l.source.1 as usize].trim_end_matches(|c: char| c.is_whitespace());
                             m.measure(
-                                &Leaf::Text { node: &node, content: &Bound::Text(slice.into()), style_token: "body", wrap: false, max_lines: None, ellipsis: false, axes: &[], features: &[] },
+                                &Leaf::Text { node: &node, content: &Bound::Text(slice.into()), style_token: "body", wrap: false, max_lines: None, ellipsis: false, axes: &[], features: &[], spans: std::borrow::Cow::Borrowed(&[]) },
                                 Constraint { known: [None, None], available: [Avail::MaxContent, Avail::MaxContent] },
                             )
                             .0
@@ -248,17 +248,17 @@ fn measure_agrees_with_text_and_controls() {
 
                 // MinContent <= MaxContent width.
                 let min_m = m.measure(
-                    &Leaf::Text { node: &node, content: &Bound::Text(text.into()), style_token: "body", wrap, max_lines, ellipsis: false, axes: &[], features: &[] },
+                    &Leaf::Text { node: &node, content: &Bound::Text(text.into()), style_token: "body", wrap, max_lines, ellipsis: false, axes: &[], features: &[], spans: std::borrow::Cow::Borrowed(&[]) },
                     Constraint { known: [None, None], available: [Avail::MinContent, Avail::MaxContent] },
                 );
                 let max_m = m.measure(
-                    &Leaf::Text { node: &node, content: &Bound::Text(text.into()), style_token: "body", wrap, max_lines, ellipsis: false, axes: &[], features: &[] },
+                    &Leaf::Text { node: &node, content: &Bound::Text(text.into()), style_token: "body", wrap, max_lines, ellipsis: false, axes: &[], features: &[], spans: std::borrow::Cow::Borrowed(&[]) },
                     Constraint { known: [None, None], available: [Avail::MaxContent, Avail::MaxContent] },
                 );
                 assert!(min_m.0 <= max_m.0 + 1e-4, "{text:?}: min={} max={}", min_m.0, max_m.0);
                 if max_lines.is_none() {
                     let laid_max = m.text(
-                        &TextRequest { node: &node, text, style_token: "body", wrap, max_lines, ellipsis: false, geometry: false, axes: &[], features: &[] },
+                        &TextRequest { node: &node, text, style_token: "body", wrap, max_lines, ellipsis: false, geometry: false, axes: &[], features: &[], spans: &[] },
                         f32::INFINITY,
                     );
                     let laid_max_h = laid_max.lines.last().map_or(0.0, |l| l.y + l.height);
@@ -305,7 +305,7 @@ fn measure_agrees_with_text_and_controls() {
         Constraint { known: [None, None], available: [Avail::MaxContent, Avail::MaxContent] },
     );
 
-    let line_h = m.text(&TextRequest { node: &node, text: "A", style_token: "thing.text", wrap: false, max_lines: Some(1), ellipsis: false, geometry: false, axes: &[], features: &[] }, 200.0).lines[0].height;
+    let line_h = m.text(&TextRequest { node: &node, text: "A", style_token: "thing.text", wrap: false, max_lines: Some(1), ellipsis: false, geometry: false, axes: &[], features: &[], spans: &[] }, 200.0).lines[0].height;
     assert_eq!(single.0, 200.0);
     assert!(single.1 >= line_h + 4.0 && single.1 >= 24.0);
     assert_eq!(multi.0, 200.0);
@@ -320,34 +320,34 @@ fn measure_agrees_with_text_and_controls() {
     // Edge cases: max_lines = Some(0), negative/infinite width, Bound::Absent, unknown token, invalid theme size.
     assert_eq!(
         m.measure(
-            &Leaf::Text { node: &node, content: &Bound::Text("hello".into()), style_token: "body", wrap: true, max_lines: Some(0), ellipsis: false, axes: &[], features: &[] },
+            &Leaf::Text { node: &node, content: &Bound::Text("hello".into()), style_token: "body", wrap: true, max_lines: Some(0), ellipsis: false, axes: &[], features: &[], spans: std::borrow::Cow::Borrowed(&[]) },
             Constraint { known: [None, None], available: [Avail::Definite(100.0), Avail::MaxContent] },
         ),
         (0.0, 0.0)
     );
     let absent_w = m.measure(
-        &Leaf::Text { node: &node, content: &Bound::Absent, style_token: "unknown.token", wrap: true, max_lines: None, ellipsis: false, axes: &[], features: &[] },
+        &Leaf::Text { node: &node, content: &Bound::Absent, style_token: "unknown.token", wrap: true, max_lines: None, ellipsis: false, axes: &[], features: &[], spans: std::borrow::Cow::Borrowed(&[]) },
         Constraint { known: [None, None], available: [Avail::Definite(-10.0), Avail::MaxContent] },
     );
     assert_eq!(absent_w.0, 0.0);
     assert!(absent_w.1 > 0.0);
 
     let min_capped = m.measure(
-        &Leaf::Text { node: &node, content: &Bound::Text("hi supercalifragilistic".into()), style_token: "body", wrap: true, max_lines: Some(1), ellipsis: false, axes: &[], features: &[] },
+        &Leaf::Text { node: &node, content: &Bound::Text("hi supercalifragilistic".into()), style_token: "body", wrap: true, max_lines: Some(1), ellipsis: false, axes: &[], features: &[], spans: std::borrow::Cow::Borrowed(&[]) },
         Constraint { known: [None, None], available: [Avail::MinContent, Avail::MaxContent] },
     );
     let word_w = m.measure(
-        &Leaf::Text { node: &node, content: &Bound::Text("supercalifragilistic".into()), style_token: "body", wrap: false, max_lines: None, ellipsis: false, axes: &[], features: &[] },
+        &Leaf::Text { node: &node, content: &Bound::Text("supercalifragilistic".into()), style_token: "body", wrap: false, max_lines: None, ellipsis: false, axes: &[], features: &[], spans: std::borrow::Cow::Borrowed(&[]) },
         Constraint { known: [None, None], available: [Avail::MaxContent, Avail::MaxContent] },
     );
     assert!((min_capped.0 - word_w.0).abs() < 1e-3);
 
     let mut bad_theme = Theme::std();
-    bad_theme.text.insert("zero".into(), TextStyle { color: rgba_u8(0, 0, 0, 255 ), font: None, size: 0.0, axes: Vec::new(), features: Vec::new(), palette: None, shadow: None, underline: false });
-    bad_theme.text.insert("nan".into(), TextStyle { color: rgba_u8(0, 0, 0, 255 ), font: None, size: f32::NAN, axes: Vec::new(), features: Vec::new(), palette: None, shadow: None, underline: false });
+    bad_theme.text.insert("zero".into(), TextStyle { color: rgba_u8(0, 0, 0, 255 ), font: None, size: 0.0, axes: Vec::new(), features: Vec::new(), palette: None, shadow: None, underline: false, bold: false, italic: false });
+    bad_theme.text.insert("nan".into(), TextStyle { color: rgba_u8(0, 0, 0, 255 ), font: None, size: f32::NAN, axes: Vec::new(), features: Vec::new(), palette: None, shadow: None, underline: false, bold: false, italic: false });
     m.set_theme(&bad_theme);
-    let laid_zero = m.text(&TextRequest { node: &node, text: "A", style_token: "zero", wrap: false, max_lines: None, ellipsis: false, geometry: false, axes: &[], features: &[] }, 100.0);
-    let laid_nan = m.text(&TextRequest { node: &node, text: "A", style_token: "nan", wrap: false, max_lines: None, ellipsis: false, geometry: false, axes: &[], features: &[] }, 100.0);
+    let laid_zero = m.text(&TextRequest { node: &node, text: "A", style_token: "zero", wrap: false, max_lines: None, ellipsis: false, geometry: false, axes: &[], features: &[], spans: &[] }, 100.0);
+    let laid_nan = m.text(&TextRequest { node: &node, text: "A", style_token: "nan", wrap: false, max_lines: None, ellipsis: false, geometry: false, axes: &[], features: &[], spans: &[] }, 100.0);
     let Run::Glyphs { size: s0, .. } = laid_zero.lines[0].runs[0];
     let Run::Glyphs { size: s1, .. } = laid_nan.lines[0].runs[0];
     assert_eq!(s0, 16.0);
@@ -357,7 +357,7 @@ fn measure_agrees_with_text_and_controls() {
     let mut big_theme = Theme::std();
     big_theme.text.get_mut("thing.text").unwrap().size = 28.0;
     m.set_theme(&big_theme);
-    let big_lh = m.text(&TextRequest { node: &node, text: "A", style_token: "thing.text", wrap: false, max_lines: Some(1), ellipsis: false, geometry: false, axes: &[], features: &[] }, 200.0).lines[0].height;
+    let big_lh = m.text(&TextRequest { node: &node, text: "A", style_token: "thing.text", wrap: false, max_lines: Some(1), ellipsis: false, geometry: false, axes: &[], features: &[], spans: &[] }, 200.0).lines[0].height;
     let big_single = m.measure(
         &Leaf::TextInput { node: &node, multiline: false, placeholder: &Bound::Absent, value: &Bound::Absent },
         Constraint { known: [None, None], available: [Avail::MaxContent, Avail::MaxContent] },
@@ -378,15 +378,15 @@ fn measure_agrees_with_text_and_controls() {
     m.set_theme(&Theme::std());
     let nan_sample = "hello world this wraps cleanly";
     let max_m = m.measure(
-        &Leaf::Text { node: &node, content: &Bound::Text(nan_sample.into()), style_token: "body", wrap: true, max_lines: None, ellipsis: false, axes: &[], features: &[] },
+        &Leaf::Text { node: &node, content: &Bound::Text(nan_sample.into()), style_token: "body", wrap: true, max_lines: None, ellipsis: false, axes: &[], features: &[], spans: std::borrow::Cow::Borrowed(&[]) },
         Constraint { known: [None, None], available: [Avail::MaxContent, Avail::MaxContent] },
     );
     let nan_m = m.measure(
-        &Leaf::Text { node: &node, content: &Bound::Text(nan_sample.into()), style_token: "body", wrap: true, max_lines: None, ellipsis: false, axes: &[], features: &[] },
+        &Leaf::Text { node: &node, content: &Bound::Text(nan_sample.into()), style_token: "body", wrap: true, max_lines: None, ellipsis: false, axes: &[], features: &[], spans: std::borrow::Cow::Borrowed(&[]) },
         Constraint { known: [None, None], available: [Avail::Definite(f32::NAN), Avail::MaxContent] },
     );
     let nan_laid = m.text(
-        &TextRequest { node: &node, text: nan_sample, style_token: "body", wrap: true, max_lines: None, ellipsis: false, geometry: false, axes: &[], features: &[] },
+        &TextRequest { node: &node, text: nan_sample, style_token: "body", wrap: true, max_lines: None, ellipsis: false, geometry: false, axes: &[], features: &[], spans: &[] },
         f32::NAN,
     );
     assert_eq!(nan_m, max_m);
@@ -395,8 +395,8 @@ fn measure_agrees_with_text_and_controls() {
 
 fn check_stops_invariants(m: &mut HbGpuMeasure, text: &str, wrap: bool, max_lines: Option<u32>, width: f32) {
     let node = nid("n");
-    let off = m.text(&TextRequest { node: &node, text, style_token: "body", wrap, max_lines, ellipsis: false, geometry: false, axes: &[], features: &[] }, width);
-    let on = m.text(&TextRequest { node: &node, text, style_token: "body", wrap, max_lines, ellipsis: false, geometry: true, axes: &[], features: &[] }, width);
+    let off = m.text(&TextRequest { node: &node, text, style_token: "body", wrap, max_lines, ellipsis: false, geometry: false, axes: &[], features: &[], spans: &[] }, width);
+    let on = m.text(&TextRequest { node: &node, text, style_token: "body", wrap, max_lines, ellipsis: false, geometry: true, axes: &[], features: &[], spans: &[] }, width);
     assert_eq!(off.lines.len(), on.lines.len(), "{text:?} at {width}");
 
     let boundaries: BTreeSet<u32> = text
@@ -447,26 +447,26 @@ fn stops_invariants_over_f12_and_edges() {
     let node = nid("n");
 
     // Empty string: one line 0..0 with Stop { byte: 0, x: 0.0 }.
-    let empty = m.text(&TextRequest { node: &node, text: "", style_token: "body", wrap: true, max_lines: None, ellipsis: false, geometry: true, axes: &[], features: &[] }, 200.0);
+    let empty = m.text(&TextRequest { node: &node, text: "", style_token: "body", wrap: true, max_lines: None, ellipsis: false, geometry: true, axes: &[], features: &[], spans: &[] }, 200.0);
     assert_eq!(empty.lines.len(), 1);
     assert_eq!(empty.lines[0].source, (0, 0));
     assert_eq!(empty.lines[0].stops, [Stop { byte: 0, x: 0.0 }]);
 
     // Soft-wrap downstream affinity: trailing source.1 is on next line, not previous.
-    let wrapped = m.text(&TextRequest { node: &node, text: "hello world", style_token: "body", wrap: true, max_lines: None, ellipsis: false, geometry: true, axes: &[], features: &[] }, 60.0);
+    let wrapped = m.text(&TextRequest { node: &node, text: "hello world", style_token: "body", wrap: true, max_lines: None, ellipsis: false, geometry: true, axes: &[], features: &[], spans: &[] }, 60.0);
     assert_eq!(wrapped.lines.len(), 2, "expected 2 wrapped lines: {:?}", wrapped.lines);
     assert_ne!(wrapped.lines[0].stops.last().map(|s| s.byte), Some(wrapped.lines[0].source.1));
     assert_eq!(wrapped.lines[1].stops.first().map(|s| s.byte), Some(wrapped.lines[1].source.0));
     assert_eq!(wrapped.lines[1].stops.last().map(|s| s.byte), Some(11));
 
     // Paragraph ends before newline kept on line; trailing newline keeps line 0 without duplicate stop 2.
-    let para = m.text(&TextRequest { node: &node, text: "a\nb", style_token: "body", wrap: true, max_lines: None, ellipsis: false, geometry: true, axes: &[], features: &[] }, 200.0);
+    let para = m.text(&TextRequest { node: &node, text: "a\nb", style_token: "body", wrap: true, max_lines: None, ellipsis: false, geometry: true, axes: &[], features: &[], spans: &[] }, 200.0);
     assert_eq!(para.lines.len(), 2);
     assert_eq!(para.lines[0].stops.iter().map(|s| s.byte).collect::<Vec<_>>(), vec![0, 1]);
     assert_eq!(para.lines[1].stops.iter().map(|s| s.byte).collect::<Vec<_>>(), vec![2, 3]);
     assert!(para.lines[1].stops[1].x > 0.0, "non-empty LTR end_x must be > 0");
 
-    let trailing_nl = m.text(&TextRequest { node: &node, text: "a\n", style_token: "body", wrap: true, max_lines: None, ellipsis: false, geometry: true, axes: &[], features: &[] }, 200.0);
+    let trailing_nl = m.text(&TextRequest { node: &node, text: "a\n", style_token: "body", wrap: true, max_lines: None, ellipsis: false, geometry: true, axes: &[], features: &[], spans: &[] }, 200.0);
     assert_eq!(trailing_nl.lines.len(), 2);
     assert_eq!(trailing_nl.lines[0].source, (0, 2));
     assert_eq!(trailing_nl.lines[0].stops.iter().map(|s| s.byte).collect::<Vec<_>>(), vec![0, 1]);
@@ -553,7 +553,7 @@ fn core_frame_and_set_theme_round_trip() {
     let custom_color = rgba_u8(0x11, 0x22, 0x33, 0xff );
     theme.text.insert(
         "body".to_string(),
-        TextStyle { color: custom_color, font: Some(f1), size: 22.0, axes: Vec::new(), features: Vec::new(), palette: None, shadow: None, underline: false },
+        TextStyle { color: custom_color, font: Some(f1), size: 22.0, axes: Vec::new(), features: Vec::new(), palette: None, shadow: None, underline: false, bold: false, italic: false },
     );
     core.set_theme(theme);
 
@@ -692,11 +692,11 @@ fn rtl_and_mixed_bidi_stops_match_visual_edges() {
     // Pure RTL: logical byte 0 sits at right edge (line width), descending to byte 8 at x = 0.0.
     let rtl = "\u{5e9}\u{5dc}\u{5d5}\u{5dd}";
     let rtl_w = m.measure(
-        &Leaf::Text { node: &node, content: &Bound::Text(rtl.into()), style_token: "body", wrap: false, max_lines: None, ellipsis: false, axes: &[], features: &[] },
+        &Leaf::Text { node: &node, content: &Bound::Text(rtl.into()), style_token: "body", wrap: false, max_lines: None, ellipsis: false, axes: &[], features: &[], spans: std::borrow::Cow::Borrowed(&[]) },
         Constraint { known: [None, None], available: [Avail::MaxContent, Avail::MaxContent] },
     ).0;
     let rtl_laid = m.text(
-        &TextRequest { node: &node, text: rtl, style_token: "body", wrap: false, max_lines: None, ellipsis: false, geometry: true, axes: &[], features: &[] },
+        &TextRequest { node: &node, text: rtl, style_token: "body", wrap: false, max_lines: None, ellipsis: false, geometry: true, axes: &[], features: &[], spans: &[] },
         400.0,
     );
     assert_eq!(rtl_laid.lines.len(), 1);
@@ -712,7 +712,7 @@ fn rtl_and_mixed_bidi_stops_match_visual_edges() {
     // Byte 6 (logical start of RTL) and byte 14 (logical start of " end") share the LTR->RTL seam x.
     let mixed = "Hello \u{5e9}\u{5dc}\u{5d5}\u{5dd} end";
     let mixed_laid = m.text(
-        &TextRequest { node: &node, text: mixed, style_token: "body", wrap: false, max_lines: None, ellipsis: false, geometry: true, axes: &[], features: &[] },
+        &TextRequest { node: &node, text: mixed, style_token: "body", wrap: false, max_lines: None, ellipsis: false, geometry: true, axes: &[], features: &[], spans: &[] },
         600.0,
     );
     assert_eq!(mixed_laid.lines.len(), 1);
@@ -726,7 +726,7 @@ fn rtl_and_mixed_bidi_stops_match_visual_edges() {
     // Byte 14 sits at the left edge of the RTL run (< stop_x(12) and > stop_x(5)).
     let tail_rtl = "Hello \u{5e9}\u{5dc}\u{5d5}\u{5dd}";
     let tail_laid = m.text(
-        &TextRequest { node: &node, text: tail_rtl, style_token: "body", wrap: false, max_lines: None, ellipsis: false, geometry: true, axes: &[], features: &[] },
+        &TextRequest { node: &node, text: tail_rtl, style_token: "body", wrap: false, max_lines: None, ellipsis: false, geometry: true, axes: &[], features: &[], spans: &[] },
         600.0,
     );
     let tail_x = |b: u32| tail_laid.lines[0].stops.iter().find(|s| s.byte == b).unwrap().x;
@@ -746,12 +746,12 @@ fn unregistered_font_fallback_preserves_source_and_stops() {
 
     for m in [&mut empty_m, &mut unknown_m] {
         let meas_abc = m.measure(
-            &Leaf::Text { node: &node, content: &Bound::Text("abc".into()), style_token: "body", wrap: true, max_lines: None, ellipsis: false, axes: &[], features: &[] },
+            &Leaf::Text { node: &node, content: &Bound::Text("abc".into()), style_token: "body", wrap: true, max_lines: None, ellipsis: false, axes: &[], features: &[], spans: std::borrow::Cow::Borrowed(&[]) },
             Constraint { known: [None, None], available: [Avail::Definite(200.0), Avail::MaxContent] },
         );
         assert_eq!(meas_abc, (0.0, 16.0));
         let laid_abc = m.text(
-            &TextRequest { node: &node, text: "abc", style_token: "body", wrap: true, max_lines: None, ellipsis: false, geometry: true, axes: &[], features: &[] },
+            &TextRequest { node: &node, text: "abc", style_token: "body", wrap: true, max_lines: None, ellipsis: false, geometry: true, axes: &[], features: &[], spans: &[] },
             200.0,
         );
         assert_eq!(laid_abc.lines.len(), 1);
@@ -768,12 +768,12 @@ fn unregistered_font_fallback_preserves_source_and_stops() {
         );
 
         let meas_para = m.measure(
-            &Leaf::Text { node: &node, content: &Bound::Text("a\nb".into()), style_token: "body", wrap: true, max_lines: None, ellipsis: false, axes: &[], features: &[] },
+            &Leaf::Text { node: &node, content: &Bound::Text("a\nb".into()), style_token: "body", wrap: true, max_lines: None, ellipsis: false, axes: &[], features: &[], spans: std::borrow::Cow::Borrowed(&[]) },
             Constraint { known: [None, None], available: [Avail::Definite(200.0), Avail::MaxContent] },
         );
         assert_eq!(meas_para, (0.0, 32.0));
         let laid_para = m.text(
-            &TextRequest { node: &node, text: "a\nb", style_token: "body", wrap: true, max_lines: None, ellipsis: false, geometry: true, axes: &[], features: &[] },
+            &TextRequest { node: &node, text: "a\nb", style_token: "body", wrap: true, max_lines: None, ellipsis: false, geometry: true, axes: &[], features: &[], spans: &[] },
             200.0,
         );
         assert_eq!(laid_para.lines.len(), 2);
@@ -785,7 +785,7 @@ fn unregistered_font_fallback_preserves_source_and_stops() {
         assert_eq!(laid_para.lines[1].stops, vec![Stop { byte: 2, x: 0.0 }, Stop { byte: 3, x: 0.0 }]);
 
         let laid_crlf = m.text(
-            &TextRequest { node: &node, text: "a\r\n\nb", style_token: "body", wrap: true, max_lines: None, ellipsis: false, geometry: true, axes: &[], features: &[] },
+            &TextRequest { node: &node, text: "a\r\n\nb", style_token: "body", wrap: true, max_lines: None, ellipsis: false, geometry: true, axes: &[], features: &[], spans: &[] },
             200.0,
         );
         assert_eq!(laid_crlf.lines.len(), 3);
@@ -799,7 +799,7 @@ fn unregistered_font_fallback_preserves_source_and_stops() {
         assert_eq!(laid_crlf.lines[2].stops, vec![Stop { byte: 4, x: 0.0 }, Stop { byte: 5, x: 0.0 }]);
 
         let laid_empty = m.text(
-            &TextRequest { node: &node, text: "", style_token: "body", wrap: true, max_lines: None, ellipsis: false, geometry: true, axes: &[], features: &[] },
+            &TextRequest { node: &node, text: "", style_token: "body", wrap: true, max_lines: None, ellipsis: false, geometry: true, axes: &[], features: &[], spans: &[] },
             200.0,
         );
         assert_eq!(laid_empty.lines.len(), 1);
@@ -807,7 +807,7 @@ fn unregistered_font_fallback_preserves_source_and_stops() {
         assert_eq!(laid_empty.lines[0].stops, vec![Stop { byte: 0, x: 0.0 }]);
 
         let laid_cap0 = m.text(
-            &TextRequest { node: &node, text: "abc", style_token: "body", wrap: true, max_lines: Some(0), ellipsis: false, geometry: true, axes: &[], features: &[] },
+            &TextRequest { node: &node, text: "abc", style_token: "body", wrap: true, max_lines: Some(0), ellipsis: false, geometry: true, axes: &[], features: &[], spans: &[] },
             200.0,
         );
         assert!(laid_cap0.lines.is_empty());
@@ -871,6 +871,7 @@ fn matrix_button_content_box_max_lines_and_controls_never_overflow_or_clip() {
                                 features: vec![],
                                 palette: None,
                                 ellipsis: None,
+                                spans: None,
                             })],
                             on_activate: command("go"),
                             enabled: lit_bool(true),
@@ -891,6 +892,7 @@ fn matrix_button_content_box_max_lines_and_controls_never_overflow_or_clip() {
                                 features: vec![],
                                 palette: None,
                                 ellipsis: None,
+                                spans: None,
                             })],
                             on_activate: command("go"),
                             enabled: lit_bool(true),
@@ -919,6 +921,7 @@ fn matrix_button_content_box_max_lines_and_controls_never_overflow_or_clip() {
                         features: vec![],
                         palette: None,
                         ellipsis: None,
+                        spans: None,
                     })],
                     on_pointer: None,
                     on_wheel: None,
@@ -935,6 +938,7 @@ fn matrix_button_content_box_max_lines_and_controls_never_overflow_or_clip() {
                     features: vec![],
                     palette: None,
                     ellipsis: None,
+                    spans: None,
                 }),
                 Node::TextInput(TextInputNode {
                     common: common("single-in"),
@@ -1125,7 +1129,7 @@ fn rtl_trailing_newline_and_empty_line_stops() {
     let rtl_nl = "\u{5e9}\u{5dc}\u{5d5}\u{5dd}\n";
     for wrap in [true, false] {
         let laid = m.text(
-            &TextRequest { node: &node, text: rtl_nl, style_token: "body", wrap, max_lines: None, ellipsis: false, geometry: true, axes: &[], features: &[] },
+            &TextRequest { node: &node, text: rtl_nl, style_token: "body", wrap, max_lines: None, ellipsis: false, geometry: true, axes: &[], features: &[], spans: &[] },
             400.0,
         );
         assert_eq!(laid.lines.len(), 2, "wrap={wrap}");
@@ -1146,7 +1150,7 @@ fn rtl_trailing_newline_and_empty_line_stops() {
     // Mid-text blank RTL line and trailing RTL paragraph: "שלום\n\nעולם".
     let rtl_blank = "\u{5e9}\u{5dc}\u{5d5}\u{5dd}\n\n\u{5e2}\u{5d5}\u{5dc}\u{5dd}";
     let laid_blank = m.text(
-        &TextRequest { node: &node, text: rtl_blank, style_token: "body", wrap: true, max_lines: None, ellipsis: false, geometry: true, axes: &[], features: &[] },
+        &TextRequest { node: &node, text: rtl_blank, style_token: "body", wrap: true, max_lines: None, ellipsis: false, geometry: true, axes: &[], features: &[], spans: &[] },
         400.0,
     );
     assert_eq!(laid_blank.lines.len(), 3);
@@ -1157,7 +1161,7 @@ fn rtl_trailing_newline_and_empty_line_stops() {
     // LTR trailing newline: "hello\n" ends at x = 0.0 on line 1.
     let ltr_nl = "hello\n";
     let laid_ltr = m.text(
-        &TextRequest { node: &node, text: ltr_nl, style_token: "body", wrap: true, max_lines: None, ellipsis: false, geometry: true, axes: &[], features: &[] },
+        &TextRequest { node: &node, text: ltr_nl, style_token: "body", wrap: true, max_lines: None, ellipsis: false, geometry: true, axes: &[], features: &[], spans: &[] },
         200.0,
     );
     assert_eq!(laid_ltr.lines.len(), 2);
@@ -1167,14 +1171,14 @@ fn rtl_trailing_newline_and_empty_line_stops() {
 
     // "" and "\n": clusterless empty lines sit at x = 0.0.
     let laid_empty = m.text(
-        &TextRequest { node: &node, text: "", style_token: "body", wrap: true, max_lines: None, ellipsis: false, geometry: true, axes: &[], features: &[] },
+        &TextRequest { node: &node, text: "", style_token: "body", wrap: true, max_lines: None, ellipsis: false, geometry: true, axes: &[], features: &[], spans: &[] },
         200.0,
     );
     assert_eq!(laid_empty.lines.len(), 1);
     assert_eq!(laid_empty.lines[0].stops, vec![Stop { byte: 0, x: 0.0 }]);
 
     let laid_just_nl = m.text(
-        &TextRequest { node: &node, text: "\n", style_token: "body", wrap: true, max_lines: None, ellipsis: false, geometry: true, axes: &[], features: &[] },
+        &TextRequest { node: &node, text: "\n", style_token: "body", wrap: true, max_lines: None, ellipsis: false, geometry: true, axes: &[], features: &[], spans: &[] },
         200.0,
     );
     assert_eq!(laid_just_nl.lines.len(), 2);
@@ -1425,7 +1429,7 @@ fn shape_paragraph_rich_spans_features_and_validation() {
     // Invalid size / unknown face / invalid feature rejected up front.
     assert_eq!(
         m.shape_paragraph(&ShapeParagraph {
-            spans: &[RichSpan { text: "a", face: mono, size_px: 0.0, axes: &[], features: &[] }],
+            spans: &[RichSpan { text: "a", face: mono, size_px: 0.0, axes: &[], features: &[], bold: false, italic: false }],
             wrap_width: None,
             max_lines: None,
             base_dir: None,
@@ -1434,7 +1438,7 @@ fn shape_paragraph_rich_spans_features_and_validation() {
     );
     assert_eq!(
         m.shape_paragraph(&ShapeParagraph {
-            spans: &[RichSpan { text: "a", face: mono, size_px: f32::NAN, axes: &[], features: &[] }],
+            spans: &[RichSpan { text: "a", face: mono, size_px: f32::NAN, axes: &[], features: &[], bold: false, italic: false }],
             wrap_width: None,
             max_lines: None,
             base_dir: None,
@@ -1449,6 +1453,8 @@ fn shape_paragraph_rich_spans_features_and_validation() {
                 size_px: 16.0,
                 axes: &[],
                 features: &[FontFeature { tag: FontTag::LIGA, value: 1, start: 5, end: 2 }],
+                bold: false,
+                italic: false,
             }],
             wrap_width: None,
             max_lines: None,
@@ -1464,6 +1470,8 @@ fn shape_paragraph_rich_spans_features_and_validation() {
                 size_px: 16.0,
                 axes: &[],
                 features: &[],
+                bold: false,
+                italic: false,
             }],
             wrap_width: None,
             max_lines: None,
@@ -1482,8 +1490,8 @@ fn shape_paragraph_rich_spans_features_and_validation() {
     let shaped = m
         .shape_paragraph(&ShapeParagraph {
             spans: &[
-                RichSpan { text: "Title\n", face: var, size_px: 32.0, axes: &wght_700, features: &[] },
-                RichSpan { text: "Body שלום end", face: mono, size_px: 16.0, axes: &[], features: &feats },
+                RichSpan { text: "Title\n", face: var, size_px: 32.0, axes: &wght_700, features: &[], bold: false, italic: false },
+                RichSpan { text: "Body שלום end", face: mono, size_px: 16.0, axes: &[], features: &feats, bold: false, italic: false },
             ],
             wrap_width: Some(480.0),
             max_lines: None,
@@ -1558,7 +1566,7 @@ fn per_grapheme_fallback_keeps_clusters_intact_and_merges_line_metrics() {
     let text = "a\ne\u{0301} \u{1F468}\u{200D}\u{1F469}";
     let shaped = m
         .shape_paragraph(&ShapeParagraph {
-            spans: &[RichSpan { text, face: primary, size_px: 20.0, axes: &[], features: &[] }],
+            spans: &[RichSpan { text, face: primary, size_px: 20.0, axes: &[], features: &[], bold: false, italic: false }],
             wrap_width: None,
             max_lines: None,
             base_dir: None,
@@ -1592,7 +1600,7 @@ fn u2028_keeps_paragraph_base_dir_and_hard_vs_soft_stops() {
     let ls_text = "\u{5e9}\u{5dc}\u{5d5}\u{5dd}\u{2028}hello";
     let ls_shaped = m
         .shape_paragraph(&ShapeParagraph {
-            spans: &[RichSpan { text: ls_text, face: mono, size_px: 16.0, axes: &[], features: &[] }],
+            spans: &[RichSpan { text: ls_text, face: mono, size_px: 16.0, axes: &[], features: &[], bold: false, italic: false }],
             wrap_width: Some(400.0),
             max_lines: None,
             base_dir: None,
@@ -1611,7 +1619,7 @@ fn u2028_keeps_paragraph_base_dir_and_hard_vs_soft_stops() {
     let ps_text = "\u{5e9}\u{5dc}\u{5d5}\u{5dd}\u{2029}hello";
     let ps_shaped = m
         .shape_paragraph(&ShapeParagraph {
-            spans: &[RichSpan { text: ps_text, face: mono, size_px: 16.0, axes: &[], features: &[] }],
+            spans: &[RichSpan { text: ps_text, face: mono, size_px: 16.0, axes: &[], features: &[], bold: false, italic: false }],
             wrap_width: Some(400.0),
             max_lines: None,
             base_dir: None,
@@ -1625,7 +1633,7 @@ fn u2028_keeps_paragraph_base_dir_and_hard_vs_soft_stops() {
     // Soft wrap omits source.1; wrap_width edge guards (NaN/Inf/negative).
     let soft = m
         .shape_paragraph(&ShapeParagraph {
-            spans: &[RichSpan { text: "hello world", face: mono, size_px: 16.0, axes: &[], features: &[] }],
+            spans: &[RichSpan { text: "hello world", face: mono, size_px: 16.0, axes: &[], features: &[], bold: false, italic: false }],
             wrap_width: Some(60.0),
             max_lines: None,
             base_dir: None,
@@ -1637,7 +1645,7 @@ fn u2028_keeps_paragraph_base_dir_and_hard_vs_soft_stops() {
     for non_finite in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
         let unwrapped = m
             .shape_paragraph(&ShapeParagraph {
-                spans: &[RichSpan { text: "hello world again", face: mono, size_px: 16.0, axes: &[], features: &[] }],
+                spans: &[RichSpan { text: "hello world again", face: mono, size_px: 16.0, axes: &[], features: &[], bold: false, italic: false }],
                 wrap_width: Some(non_finite),
                 max_lines: None,
                 base_dir: None,
@@ -1648,7 +1656,7 @@ fn u2028_keeps_paragraph_base_dir_and_hard_vs_soft_stops() {
 
     let neg_wrap = m
         .shape_paragraph(&ShapeParagraph {
-            spans: &[RichSpan { text: "abc", face: mono, size_px: 16.0, axes: &[], features: &[] }],
+            spans: &[RichSpan { text: "abc", face: mono, size_px: 16.0, axes: &[], features: &[], bold: false, italic: false }],
             wrap_width: Some(-25.0),
             max_lines: None,
             base_dir: None,
@@ -1670,7 +1678,7 @@ fn rtl_trailing_whitespace_hangs_left_without_overflow() {
 
     let base_rtl = m
         .shape_paragraph(&ShapeParagraph {
-            spans: &[RichSpan { text: "\u{5e9}\u{5dc}\u{5d5}\u{5dd}", face: mono_face, size_px: 16.0, axes: &[], features: &[] }],
+            spans: &[RichSpan { text: "\u{5e9}\u{5dc}\u{5d5}\u{5dd}", face: mono_face, size_px: 16.0, axes: &[], features: &[], bold: false, italic: false }],
             wrap_width: None,
             max_lines: None,
             base_dir: None,
@@ -1679,7 +1687,7 @@ fn rtl_trailing_whitespace_hangs_left_without_overflow() {
     let body_w = base_rtl.lines[0].width;
     let space_w = m
         .shape_paragraph(&ShapeParagraph {
-            spans: &[RichSpan { text: "   ", face: mono_face, size_px: 16.0, axes: &[], features: &[] }],
+            spans: &[RichSpan { text: "   ", face: mono_face, size_px: 16.0, axes: &[], features: &[], bold: false, italic: false }],
             wrap_width: None,
             max_lines: None,
             base_dir: Some(TextDir::Ltr),
@@ -1693,7 +1701,7 @@ fn rtl_trailing_whitespace_hangs_left_without_overflow() {
     // spaces hang left of the non-hanging body so body & stop[0] align cleanly to 200.0.
     let wide = m
         .shape_paragraph(&ShapeParagraph {
-            spans: &[RichSpan { text: "\u{5e9}\u{5dc}\u{5d5}\u{5dd}   ", face: mono_face, size_px: 16.0, axes: &[], features: &[] }],
+            spans: &[RichSpan { text: "\u{5e9}\u{5dc}\u{5d5}\u{5dd}   ", face: mono_face, size_px: 16.0, axes: &[], features: &[], bold: false, italic: false }],
             wrap_width: Some(200.0),
             max_lines: None,
             base_dir: None,
@@ -1714,7 +1722,7 @@ fn rtl_trailing_whitespace_hangs_left_without_overflow() {
     // 2. Tight wrap_width == body_w: hanging spaces sit at [-space_w, 0.0], body at [0.0, body_w].
     let tight = m
         .shape_paragraph(&ShapeParagraph {
-            spans: &[RichSpan { text: "\u{5e9}\u{5dc}\u{5d5}\u{5dd}   ", face: mono_face, size_px: 16.0, axes: &[], features: &[] }],
+            spans: &[RichSpan { text: "\u{5e9}\u{5dc}\u{5d5}\u{5dd}   ", face: mono_face, size_px: 16.0, axes: &[], features: &[], bold: false, italic: false }],
             wrap_width: Some(body_w),
             max_lines: None,
             base_dir: None,
@@ -1729,7 +1737,7 @@ fn rtl_trailing_whitespace_hangs_left_without_overflow() {
     // 3. Hard-broken RTL ("שלום   \nעולם") via Measure::text: both lines align right edge to 200.0.
     let node = nid("n");
     let hard = m.text(
-        &TextRequest { node: &node, text: "\u{5e9}\u{5dc}\u{5d5}\u{5dd}   \n\u{5e2}\u{5d5}\u{5dc}\u{5dd}", style_token: "body", wrap: true, max_lines: None, ellipsis: false, geometry: true, axes: &[], features: &[] },
+        &TextRequest { node: &node, text: "\u{5e9}\u{5dc}\u{5d5}\u{5dd}   \n\u{5e2}\u{5d5}\u{5dc}\u{5dd}", style_token: "body", wrap: true, max_lines: None, ellipsis: false, geometry: true, axes: &[], features: &[], spans: &[] },
         200.0,
     );
     assert_eq!(hard.lines.len(), 2);
@@ -1739,7 +1747,7 @@ fn rtl_trailing_whitespace_hangs_left_without_overflow() {
     // 4. Soft-wrapped RTL ("שלום   hello" at wrap_width=60.0): line 0 and line 1 both align to 60.0.
     let soft = m
         .shape_paragraph(&ShapeParagraph {
-            spans: &[RichSpan { text: "\u{5e9}\u{5dc}\u{5d5}\u{5dd}   hello", face: mono_face, size_px: 16.0, axes: &[], features: &[] }],
+            spans: &[RichSpan { text: "\u{5e9}\u{5dc}\u{5d5}\u{5dd}   hello", face: mono_face, size_px: 16.0, axes: &[], features: &[], bold: false, italic: false }],
             wrap_width: Some(60.0),
             max_lines: None,
             base_dir: None,
@@ -1754,7 +1762,7 @@ fn rtl_trailing_whitespace_hangs_left_without_overflow() {
     // 5. U+2028 line separator inside RTL paragraph ("שלום  \u{2028}hello" at 300.0): line 0 aligns to 300.0.
     let ls = m
         .shape_paragraph(&ShapeParagraph {
-            spans: &[RichSpan { text: "\u{5e9}\u{5dc}\u{5d5}\u{5dd}  \u{2028}hello", face: mono_face, size_px: 16.0, axes: &[], features: &[] }],
+            spans: &[RichSpan { text: "\u{5e9}\u{5dc}\u{5d5}\u{5dd}  \u{2028}hello", face: mono_face, size_px: 16.0, axes: &[], features: &[], bold: false, italic: false }],
             wrap_width: Some(300.0),
             max_lines: None,
             base_dir: None,
@@ -1769,7 +1777,7 @@ fn rtl_trailing_whitespace_hangs_left_without_overflow() {
     // 6. LTR control: trailing spaces stay right-hanging with x_origin == 0.0 and width == body_w.
     let ltr = m
         .shape_paragraph(&ShapeParagraph {
-            spans: &[RichSpan { text: "abcd   ", face: mono_face, size_px: 16.0, axes: &[], features: &[] }],
+            spans: &[RichSpan { text: "abcd   ", face: mono_face, size_px: 16.0, axes: &[], features: &[], bold: false, italic: false }],
             wrap_width: Some(200.0),
             max_lines: None,
             base_dir: None,
@@ -1790,7 +1798,7 @@ fn uax9_class_b_separators_fs_gs_rs_split_hard_paragraphs() {
         let ltr_then_rtl = format!("hello{sep}\u{5e9}\u{5dc}\u{5d5}\u{5dd}");
         let res1 = m
             .shape_paragraph(&ShapeParagraph {
-                spans: &[RichSpan { text: &ltr_then_rtl, face: mono, size_px: 16.0, axes: &[], features: &[] }],
+                spans: &[RichSpan { text: &ltr_then_rtl, face: mono, size_px: 16.0, axes: &[], features: &[], bold: false, italic: false }],
                 wrap_width: Some(200.0),
                 max_lines: None,
                 base_dir: None,
@@ -1806,7 +1814,7 @@ fn uax9_class_b_separators_fs_gs_rs_split_hard_paragraphs() {
         let rtl_then_ltr = format!("\u{5e9}\u{5dc}\u{5d5}\u{5dd}{sep}hello");
         let res2 = m
             .shape_paragraph(&ShapeParagraph {
-                spans: &[RichSpan { text: &rtl_then_ltr, face: mono, size_px: 16.0, axes: &[], features: &[] }],
+                spans: &[RichSpan { text: &rtl_then_ltr, face: mono, size_px: 16.0, axes: &[], features: &[], bold: false, italic: false }],
                 wrap_width: Some(200.0),
                 max_lines: None,
                 base_dir: None,
@@ -1841,7 +1849,7 @@ fn non_breaking_spaces_are_not_treated_as_hanging_whitespace() {
         // At size_px=10.0, each glyph is 10px wide (30px total). Must wrap at 25.0 instead of hanging!
         let wrapped = m
             .shape_paragraph(&ShapeParagraph {
-                spans: &[RichSpan { text: &text, face, size_px: 10.0, axes: &[], features: &[] }],
+                spans: &[RichSpan { text: &text, face, size_px: 10.0, axes: &[], features: &[], bold: false, italic: false }],
                 wrap_width: Some(25.0),
                 max_lines: None,
                 base_dir: None,
@@ -1853,7 +1861,7 @@ fn non_breaking_spaces_are_not_treated_as_hanging_whitespace() {
 
         let unwrapped = m
             .shape_paragraph(&ShapeParagraph {
-                spans: &[RichSpan { text: &text, face, size_px: 10.0, axes: &[], features: &[] }],
+                spans: &[RichSpan { text: &text, face, size_px: 10.0, axes: &[], features: &[], bold: false, italic: false }],
                 wrap_width: None,
                 max_lines: None,
                 base_dir: None,
@@ -1880,6 +1888,8 @@ fn feature_slicing_produces_real_liga_and_kern_deltas() {
                 size_px: 16.0,
                 axes: &[],
                 features: &[FontFeature { tag: FontTag::LIGA, value: 0, start: 0, end: u32::MAX }],
+                bold: false,
+                italic: false,
             }],
             wrap_width: None,
             max_lines: None,
@@ -1897,6 +1907,8 @@ fn feature_slicing_produces_real_liga_and_kern_deltas() {
                     FontFeature { tag: FontTag::LIGA, value: 0, start: 0, end: 2 },
                     FontFeature { tag: FontTag::LIGA, value: 1, start: 5, end: u32::MAX },
                 ],
+                bold: false,
+                italic: false,
             }],
             wrap_width: None,
             max_lines: None,
@@ -1929,6 +1941,8 @@ fn feature_slicing_produces_real_liga_and_kern_deltas() {
                 size_px: 32.0,
                 axes: &[],
                 features: &[FontFeature { tag: FontTag::KERN, value: 0, start: 0, end: u32::MAX }],
+                bold: false,
+                italic: false,
             }],
             wrap_width: None,
             max_lines: None,
@@ -1946,6 +1960,8 @@ fn feature_slicing_produces_real_liga_and_kern_deltas() {
                     FontFeature { tag: FontTag::KERN, value: 1, start: 0, end: 2 },
                     FontFeature { tag: FontTag::KERN, value: 0, start: 5, end: u32::MAX },
                 ],
+                bold: false,
+                italic: false,
             }],
             wrap_width: None,
             max_lines: None,
@@ -1988,7 +2004,7 @@ fn leading_u3001_before_hiragana_keeps_single_script_run() {
     for single in ["\u{3001}\u{3042}", " \u{3001}\u{3042}", "\u{3042}\u{3001}"] {
         let shaped = m
             .shape_paragraph(&ShapeParagraph {
-                spans: &[RichSpan { text: single, face, size_px: 16.0, axes: &[], features: &[] }],
+                spans: &[RichSpan { text: single, face, size_px: 16.0, axes: &[], features: &[], bold: false, italic: false }],
                 wrap_width: None,
                 max_lines: None,
                 base_dir: None,
@@ -2007,7 +2023,7 @@ fn leading_u3001_before_hiragana_keeps_single_script_run() {
     // Mid-paragraph U+3001 before Hiragana switches once into Hiragana (2 runs, not 3).
     let mixed = m
         .shape_paragraph(&ShapeParagraph {
-            spans: &[RichSpan { text: "hello\u{3001}\u{3042}", face, size_px: 16.0, axes: &[], features: &[] }],
+            spans: &[RichSpan { text: "hello\u{3001}\u{3042}", face, size_px: 16.0, axes: &[], features: &[], bold: false, italic: false }],
             wrap_width: None,
             max_lines: None,
             base_dir: None,
@@ -2054,6 +2070,8 @@ fn merge_axes_preserves_base_and_set_theme_records_validation_errors_with_fallba
             palette: None,
             shadow: None,
             underline: false,
+            bold: false,
+            italic: false,
         },
     );
     theme.text.insert(
@@ -2067,6 +2085,8 @@ fn merge_axes_preserves_base_and_set_theme_records_validation_errors_with_fallba
             palette: None,
             shadow: None,
             underline: false,
+            bold: false,
+            italic: false,
         },
     );
     theme.text.insert(
@@ -2080,6 +2100,8 @@ fn merge_axes_preserves_base_and_set_theme_records_validation_errors_with_fallba
             palette: None,
             shadow: None,
             underline: false,
+            bold: false,
+            italic: false,
         },
     );
     m.set_theme(&theme);
@@ -2088,15 +2110,15 @@ fn merge_axes_preserves_base_and_set_theme_records_validation_errors_with_fallba
     let node = nid("n");
     let sample = "MMMMMM wwwwww";
     let w_light = m.measure(
-        &Leaf::Text { node: &node, content: &Bound::Text(sample.into()), style_token: "light_base", wrap: false, max_lines: None, ellipsis: false, axes: &[], features: &[] },
+        &Leaf::Text { node: &node, content: &Bound::Text(sample.into()), style_token: "light_base", wrap: false, max_lines: None, ellipsis: false, axes: &[], features: &[], spans: std::borrow::Cow::Borrowed(&[]) },
         Constraint { known: [None, None], available: [Avail::MaxContent, Avail::MaxContent] },
     ).0;
     let w_heavy_slnt = m.measure(
-        &Leaf::Text { node: &node, content: &Bound::Text(sample.into()), style_token: "light_plus_slnt", wrap: false, max_lines: None, ellipsis: false, axes: &[], features: &[] },
+        &Leaf::Text { node: &node, content: &Bound::Text(sample.into()), style_token: "light_plus_slnt", wrap: false, max_lines: None, ellipsis: false, axes: &[], features: &[], spans: std::borrow::Cow::Borrowed(&[]) },
         Constraint { known: [None, None], available: [Avail::MaxContent, Avail::MaxContent] },
     ).0;
     let w_heavy_direct = m.measure(
-        &Leaf::Text { node: &node, content: &Bound::Text(sample.into()), style_token: "heavy_direct", wrap: false, max_lines: None, ellipsis: false, axes: &[], features: &[] },
+        &Leaf::Text { node: &node, content: &Bound::Text(sample.into()), style_token: "heavy_direct", wrap: false, max_lines: None, ellipsis: false, axes: &[], features: &[], spans: std::borrow::Cow::Borrowed(&[]) },
         Constraint { known: [None, None], available: [Avail::MaxContent, Avail::MaxContent] },
     ).0;
     assert!(w_heavy_slnt > w_light, "overriding SLNT must preserve registered wght=800 ({w_heavy_slnt} vs {w_light})");
@@ -2115,6 +2137,8 @@ fn merge_axes_preserves_base_and_set_theme_records_validation_errors_with_fallba
             palette: None,
             shadow: None,
             underline: false,
+            bold: false,
+            italic: false,
         },
     );
     bad_theme.text.insert(
@@ -2128,6 +2152,8 @@ fn merge_axes_preserves_base_and_set_theme_records_validation_errors_with_fallba
             palette: None,
             shadow: None,
             underline: false,
+            bold: false,
+            italic: false,
         },
     );
     m.set_theme(&bad_theme);
@@ -2139,8 +2165,8 @@ fn merge_axes_preserves_base_and_set_theme_records_validation_errors_with_fallba
         ]
     );
 
-    let laid_axis = m.text(&TextRequest { node: &node, text: "Hello", style_token: "bad_axis", wrap: false, max_lines: None, ellipsis: false, geometry: false, axes: &[], features: &[] }, 200.0);
-    let laid_feat = m.text(&TextRequest { node: &node, text: "Hello", style_token: "bad_feat", wrap: false, max_lines: None, ellipsis: false, geometry: false, axes: &[], features: &[] }, 200.0);
+    let laid_axis = m.text(&TextRequest { node: &node, text: "Hello", style_token: "bad_axis", wrap: false, max_lines: None, ellipsis: false, geometry: false, axes: &[], features: &[], spans: &[] }, 200.0);
+    let laid_feat = m.text(&TextRequest { node: &node, text: "Hello", style_token: "bad_feat", wrap: false, max_lines: None, ellipsis: false, geometry: false, axes: &[], features: &[], spans: &[] }, 200.0);
     assert!(!laid_axis.lines.is_empty());
     assert!(!laid_feat.lines.is_empty());
 
@@ -2184,6 +2210,7 @@ fn v2_surface_e2e_gpu_frame_compile_and_two_step_node_axis_feature_overrides() {
             ellipsis: false, geometry: false,
             axes: &[],
             features: &[],
+            spans: &[],
         },
         200.0,
     );
@@ -2199,6 +2226,7 @@ fn v2_surface_e2e_gpu_frame_compile_and_two_step_node_axis_feature_overrides() {
             ellipsis: false, geometry: false,
             axes: &bad_node_axes,
             features: &bad_feat_only,
+            spans: &[],
         },
         200.0,
     );
@@ -2221,6 +2249,7 @@ fn v2_surface_e2e_gpu_frame_compile_and_two_step_node_axis_feature_overrides() {
             ellipsis: false, geometry: false,
             axes: &[],
             features: &good_feat,
+            spans: &[],
         },
         200.0,
     );
@@ -2339,6 +2368,7 @@ fn v2_surface_e2e_gpu_frame_compile_and_two_step_node_axis_feature_overrides() {
             ellipsis: false, geometry: false,
             axes: &[FontAxis { tag: FontTag::WGHT, value: 500.0 }],
             features: &[],
+            spans: &[],
         },
         200.0,
     );
@@ -2352,6 +2382,7 @@ fn v2_surface_e2e_gpu_frame_compile_and_two_step_node_axis_feature_overrides() {
             ellipsis: false, geometry: false,
             axes: &[],
             features: &[],
+            spans: &[],
         },
         200.0,
     );
@@ -2423,6 +2454,7 @@ fn multi_font_fallback_preserves_distinct_font_ids_axes_and_compiles_to_gpu() {
             ellipsis: false, geometry: true,
             axes: &[FontAxis { tag: FontTag::WGHT, value: 700.0 }],
             features: &[],
+            spans: &[],
         },
         500.0,
     );
@@ -2606,6 +2638,7 @@ fn variable_axis_sweeps_over_fallback_text_keep_font_count_bounded() {
                 max_lines: None,
                 ellipsis: false, axes: &axes,
                 features: &[],
+                spans: std::borrow::Cow::Borrowed(&[]),
             },
             Constraint {
                 known: [None, None],
@@ -2629,6 +2662,7 @@ fn variable_axis_sweeps_over_fallback_text_keep_font_count_bounded() {
                 ellipsis: false, geometry: false,
                 axes: &axes,
                 features: &[],
+                spans: &[],
             },
             500.0,
         );
@@ -2677,6 +2711,7 @@ fn non_variable_fallback_axes_empty_not_clobbered_in_text_and_text_input() {
             ellipsis: false, geometry: true,
             axes: &[],
             features: &[],
+            spans: &[],
         },
         400.0,
     );

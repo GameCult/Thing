@@ -390,7 +390,7 @@ pub(crate) fn push_text_line_op(
     let mut primary_span: Option<IrSpan<FontAxis>> = None;
     for run in runs {
         match run {
-            Run::Glyphs { font, size, axes, glyphs } => {
+            Run::Glyphs { font, size, axes, glyphs, synth, .. } => {
                 let glyphs = ir.push_glyphs(&glyphs);
                 let axes = match axes {
                     Some(v) => {
@@ -416,6 +416,7 @@ pub(crate) fn push_text_line_op(
                         glyphs,
                         axes,
                         palette,
+                        synth,
                     },
                     color,
                     shadow,
@@ -499,6 +500,7 @@ pub fn confirm_bar_ops(
         geometry: false,
         axes: &[],
         features: &[],
+        spans: &[],
     };
     let layout: TextLayout = measure_text(&req, (viewport_w - 24.0).max(1.0));
     if let Some(line) = layout.lines.into_iter().next() {
@@ -712,6 +714,7 @@ pub fn widget_chrome_ops(
                     geometry: true,
                     axes: &[],
                     features: &[],
+                    spans: &[],
                 };
                 let layout = measure_text(&req, btn.rect.w);
                 if let Some(line) = layout.lines.into_iter().next() {
@@ -1034,12 +1037,16 @@ mod tests {
                 size: 16.0,
                 axes: None,
                 glyphs: vec![Glyph { id: 1, x: 0.0, y: 12.0 }],
+                synth: 0,
+                span_index: None,
             },
             Run::Glyphs {
                 font: FontId(1),
                 size: 16.0,
                 axes: Some(Vec::new()),
                 glyphs: vec![Glyph { id: 2, x: 8.0, y: 12.0 }],
+                synth: 0,
+                span_index: None,
             },
         ];
         push_text_line_op(
