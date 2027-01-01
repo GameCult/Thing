@@ -1594,12 +1594,19 @@ public sealed class AuthoringTests
         private readonly TaskCompletionSource _abortTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly List<byte[]> _sentFrames = new();
         private readonly int _slowSendDelayMs;
+        private readonly bool _throwOnCloseOutput;
+        private readonly bool _stallOnCloseOutput;
         private int _sendCount;
         private WebSocketState _state = WebSocketState.Open;
 
-        public PolicyCloseTrackingWebSocket(int slowSendDelayMs = 0)
+        public PolicyCloseTrackingWebSocket(
+            int slowSendDelayMs = 0,
+            bool throwOnCloseOutput = false,
+            bool stallOnCloseOutput = false)
         {
             _slowSendDelayMs = slowSendDelayMs;
+            _throwOnCloseOutput = throwOnCloseOutput;
+            _stallOnCloseOutput = stallOnCloseOutput;
         }
 
         public Task SendGateEntered => _sendGateEntered.Task;
@@ -1641,12 +1648,21 @@ public sealed class AuthoringTests
             return Task.CompletedTask;
         }
 
-        public override Task CloseOutputAsync(WebSocketCloseStatus closeStatus, string? statusDescription, CancellationToken cancellationToken)
+        public override async Task CloseOutputAsync(WebSocketCloseStatus closeStatus, string? statusDescription, CancellationToken cancellationToken)
         {
+            if (_throwOnCloseOutput)
+            {
+                throw new WebSocketException("simulated CloseOutputAsync failure");
+            }
+
+            if (_stallOnCloseOutput)
+            {
+                await Task.Delay(Timeout.Infinite, cancellationToken).ConfigureAwait(false);
+            }
+
             ClosedStatus = closeStatus;
             ClosedReason = statusDescription;
             _state = WebSocketState.CloseSent;
-            return Task.CompletedTask;
         }
 
         public override void Dispose() => Abort();
@@ -1850,6 +1866,51 @@ public sealed class AuthoringTests
         await replySessionTask;
         cts.Cancel();
         await serverTask;
+    }
+
+    [Test]
+    public async Task ThingProviderSlowConsumerCloseOutputFailureOrTimeoutAbortsSessionCleanly()
+    {
+        var hostRef = StateRef.Of<HostTelemetry>("ygg.abort", "host:main");
+        var blobRef = StateRef.Of<BigBlobTelemetry>("ygg.abort", "blob:main", "ygg.abort.blob.v1");
+        var surface = Ui.Surface("ygg.abort", "main", 1, "Main", ui => ui.Col(c => c.Text(hostRef.Bind(x => x.StatusLabel))));
+        var provider = new ThingProvider("ygg.abort", "Abort")
+            .AddSurface(surface)
+            .AddState(hostRef, new HostTelemetry { StatusLabel = "ready" });
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+
+        // 1. CloseOutputAsync throws WebSocketException during slow-consumer eviction -> must Abort() and exit.
+        using var throwCloseWs = new PolicyCloseTrackingWebSocket(slowSendDelayMs: 60, throwOnCloseOutput: true);
+        var throwTask = provider.ServeAsync(throwCloseWs, cts.Token);
+        Assert.That(
+            await provider.EmitAsync(blobRef, new BigBlobTelemetry { Data = new byte[] { 1 } }, cts.Token),
+            Is.True);
+        await throwCloseWs.SendGateEntered.WaitAsync(cts.Token);
+        for (var i = 0; i < 4; i++)
+        {
+            var payload = new byte[5 * 1024 * 1024];
+            payload[0] = (byte)(i + 2);
+            await provider.EmitAsync(blobRef, new BigBlobTelemetry { Data = payload }, cts.Token);
+        }
+        await throwTask.WaitAsync(TimeSpan.FromSeconds(3), cts.Token);
+        Assert.That(throwCloseWs.WasAborted, Is.True, "CloseOutputAsync exception must fall back to ws.Abort()");
+
+        // 2. CloseOutputAsync stalls past SlowConsumerCloseTimeoutMs -> must time out, Abort(), and exit cleanly.
+        using var stallCloseWs = new PolicyCloseTrackingWebSocket(slowSendDelayMs: 60, stallOnCloseOutput: true);
+        var stallTask = provider.ServeAsync(stallCloseWs, cts.Token);
+        Assert.That(
+            await provider.EmitAsync(blobRef, new BigBlobTelemetry { Data = new byte[] { 99 } }, cts.Token),
+            Is.True);
+        await stallCloseWs.SendGateEntered.WaitAsync(cts.Token);
+        for (var i = 0; i < 4; i++)
+        {
+            var payload = new byte[5 * 1024 * 1024];
+            payload[0] = (byte)(i + 20);
+            await provider.EmitAsync(blobRef, new BigBlobTelemetry { Data = payload }, cts.Token);
+        }
+        await stallTask.WaitAsync(TimeSpan.FromSeconds(3), cts.Token);
+        Assert.That(stallCloseWs.WasAborted, Is.True, "stalled CloseOutputAsync timeout must fall back to ws.Abort()");
     }
 
     private static async Task<byte[]> ReceiveBinaryAsync(ClientWebSocket ws, CancellationToken ct)

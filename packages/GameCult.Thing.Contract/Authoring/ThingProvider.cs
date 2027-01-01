@@ -1292,6 +1292,7 @@ namespace GameCult.Thing.Contract.Authoring
             }
             catch (Exception ex) when (ex is WebSocketException or OperationCanceledException or ObjectDisposedException or InvalidOperationException)
             {
+                DetachAndAbort();
                 return false;
             }
         }
@@ -1366,7 +1367,7 @@ namespace GameCult.Thing.Contract.Authoring
 
                     if (!closeSent && Volatile.Read(ref _slowCloseHandled) == 0)
                     {
-                        try { ws.Abort(); } catch { }
+                        DetachAndAbort();
                     }
                 }
             });
@@ -1401,6 +1402,8 @@ namespace GameCult.Thing.Contract.Authoring
                 {
                 }
             }
+
+            try { _sessionCts?.Cancel(); } catch (ObjectDisposedException) { }
         }
 
         private async Task SendRawLockedAsync(byte[] frameBytes, CancellationToken ct)
