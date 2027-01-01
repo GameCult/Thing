@@ -7,7 +7,11 @@ import {
   encodeDocumentPayload,
 } from "@gamecult/cultcache-ts";
 
-import { pointerEventPayloadCodec, wheelEventPayloadCodec } from "./gen/codecs";
+import {
+  dragEventPayloadCodec,
+  pointerEventPayloadCodec,
+  wheelEventPayloadCodec,
+} from "./gen/codecs";
 import {
   assetCatalogDocument,
   commandInvocationDocument,
@@ -15,11 +19,17 @@ import {
   compositionDocumentDocument,
   surfaceDocumentDocument,
 } from "./gen/documents";
-import type { PointerEventPayload, RecordPayload, WheelEventPayload } from "./gen/types";
+import type {
+  DragEventPayload,
+  PointerEventPayload,
+  RecordPayload,
+  WheelEventPayload,
+} from "./gen/types";
 
 export const EMPTY_PAYLOAD_SCHEMA = "gamecult.thing3.empty.v1";
 export const POINTER_EVENT_SCHEMA = "gamecult.thing3.pointer_event.v1";
 export const WHEEL_EVENT_SCHEMA = "gamecult.thing3.wheel_event.v1";
+export const DRAG_EVENT_SCHEMA = "gamecult.thing3.drag_event.v1";
 
 const pointerEventDef = defineDocumentType({
   type: POINTER_EVENT_SCHEMA,
@@ -35,6 +45,14 @@ const wheelEventDef = defineDocumentType({
   schemaVersion: WHEEL_EVENT_SCHEMA,
   schema: { parse: (input: unknown) => input as WheelEventPayload },
   codec: wheelEventPayloadCodec,
+});
+
+const dragEventDef = defineDocumentType({
+  type: DRAG_EVENT_SCHEMA,
+  schemaName: DRAG_EVENT_SCHEMA,
+  schemaVersion: DRAG_EVENT_SCHEMA,
+  schema: { parse: (input: unknown) => input as DragEventPayload },
+  codec: dragEventPayloadCodec,
 });
 
 export function encodePointerEvent(payload: PointerEventPayload): RecordPayload {
@@ -75,6 +93,26 @@ export function decodeWheelEvent(payload: RecordPayload): WheelEventPayload {
     throw new Error("WheelEventPayload bytes must be a non-empty Uint8Array");
   }
   return decodeDocumentPayload(wheelEventDef, documentPayloadFromBytes(payload.bytes));
+}
+
+export function encodeDragEvent(payload: DragEventPayload): RecordPayload {
+  const bytes = documentPayloadBytes(encodeDocumentPayload(dragEventDef, payload));
+  return { schema: DRAG_EVENT_SCHEMA, bytes };
+}
+
+export function decodeDragEvent(payload: RecordPayload): DragEventPayload {
+  if (payload === null || typeof payload !== "object") {
+    throw new Error("DragEventPayload RecordPayload must be present");
+  }
+  if (payload.schema !== DRAG_EVENT_SCHEMA) {
+    throw new Error(
+      `DragEventPayload schema mismatch: got ${JSON.stringify(payload.schema)}, expected ${JSON.stringify(DRAG_EVENT_SCHEMA)}`,
+    );
+  }
+  if (!(payload.bytes instanceof Uint8Array) || payload.bytes.length === 0) {
+    throw new Error("DragEventPayload bytes must be a non-empty Uint8Array");
+  }
+  return decodeDocumentPayload(dragEventDef, documentPayloadFromBytes(payload.bytes));
 }
 
 /** The five contract document types (WidgetManifest rides 0x01/0x03 state). */

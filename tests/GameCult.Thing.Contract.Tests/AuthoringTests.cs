@@ -589,6 +589,118 @@ public sealed class AuthoringTests
         return ((IPEndPoint)listener.LocalEndpoint).Port;
     }
 
+    [CultDocument("aetheria.hud.v1", "aetheria.hud.v1")]
+    [MessagePackObject]
+    public sealed class HudTelemetry
+    {
+        [Key(0)]
+        public double ScreenX { get; set; }
+
+        [Key(1)]
+        public double ScreenY { get; set; }
+
+        [Key(2)]
+        public double SortDepth { get; set; }
+
+        [Key(3)]
+        public string SearchQuery { get; set; } = string.Empty;
+
+        [Key(4)]
+        public double MasterVolume { get; set; }
+
+        [Key(5)]
+        public string ItemId { get; set; } = string.Empty;
+    }
+
+    [Test]
+    public void H2bBridgeAuthoringDragEventAndThreeLanguageParityMatchDeterministicBytes()
+    {
+        var hud = StateRef.Of<HudTelemetry>("aetheria.hud", "hud:main");
+        var surface = Ui.Surface("aetheria.hud", "h2b_parity", 1, "H2b Parity", ui =>
+        {
+            ui.Command("search.submit")
+              .Command("search.change")
+              .Command("vol.commit")
+              .Command("vol.scrub")
+              .Command("inv.drag_start", ThingKeys.DragEventSchema)
+              .Command("inv.drop", ThingKeys.DragEventSchema)
+              .Command("inv.drag_cancel", ThingKeys.DragEventSchema);
+
+            ui.Col(c =>
+            {
+                c.Box()
+                 .Position(Position.Absolute)
+                 .Translate(hud.Bind(x => x.ScreenX), hud.Bind(x => x.ScreenY))
+                 .ZOrder(hud.Bind(x => x.SortDepth))
+                 .HitMode(HitMode.Ignore)
+                 .Bg(Rgba.Hex("#0f172a"));
+
+                c.TextInput(hud.Bind(x => x.SearchQuery), "search.submit")
+                 .Placeholder("Search...")
+                 .OnChange("search.change");
+
+                c.Slider(0.0, 1.0, 0.01, hud.Bind(x => x.MasterVolume), "vol.commit")
+                 .OnScrub("vol.scrub");
+
+                c.Box()
+                 .HitMode(HitMode.DropTarget)
+                 .Dragging(s => s.Opacity(0.4))
+                 .DragOver(s => s.Border(2.0, Rgba.Hex("#38bdf8")))
+                 .Drag(new DragSpec(
+                     payload: hud.Bind(x => x.ItemId),
+                     hideOffSurface: true,
+                     thresholdPx: 4.0,
+                     ghostOpacity: 0.6,
+                     onDragStart: "inv.drag_start",
+                     onDrop: "inv.drop",
+                     onCancel: "inv.drag_cancel"));
+            });
+        });
+
+        var hex = Convert.ToHexString(surface.EncodePayload()).ToLowerInvariant();
+        const string expectedH2bParityHex =
+            "97ac61657468657269612e687564aa6832625f70617269747901aa483262205061726974799200979ba26e30920091c3920091cb3ff0000000000000c0c0920090920090c0c0c0c0dc001a92009092019092009092920091920091cb0000000000000000920091920091cb000000000000000094920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb000000000000000094920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb000000000000000092920390920390929203909203909292039092039092009094c0c0c0c0920090920490920090920090920190cb0000000000000000cb3ff00000000000009203909090920090920390920390010194c0c094920091cb0000000000000000920091cb0000000000000000920091cb0000000000000000920091cb0000000000000000c0920090949200979ba26e31920091c3920091cb3ff0000000000000c0c0920190920090c092920193920093ac61657468657269612e687564af61657468657269612e6875642e7631a86875643a6d61696e9191920091a753637265656e58c0920193920093ac61657468657269612e687564af61657468657269612e6875642e7631a86875643a6d61696e9191920091a753637265656e59c0920193920093ac61657468657269612e687564af61657468657269612e6875642e7631a86875643a6d61696e9191920091a9536f72744465707468c0c0dc001a92009092019092009092920091920091cb0000000000000000920091920091cb000000000000000094920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb000000000000000094920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb000000000000000092920390920390929203909203909292039092039092019094c0c0c0c0920090920490920090920090920190cb0000000000000000cb3ff000000000000092039090909200909203909203900101949200919201940f172accffc094920091cb0000000000000000920091cb0000000000000000920091cb0000000000000000920091cb0000000000000000c092009090c0c09206979ba26e32920091c3920091cb3ff0000000000000c0c0920090920090c0c0c0c0c2920090920091a95365617263682e2e2e920193920093ac61657468657269612e687564af61657468657269612e6875642e7631a86875643a6d61696e9191920091ab5365617263685175657279c0920091ad7365617263682e7375626d6974920091ad7365617263682e6368616e67659205979ba26e33920091c3920091cb3ff0000000000000c0c0920090920090c0c0c0c0cb0000000000000000cb3ff0000000000000cb3f847ae147ae147b920193920093ac61657468657269612e687564af61657468657269612e6875642e7631a86875643a6d61696e9191920091ac4d6173746572566f6c756d65c0920091aa766f6c2e636f6d6d6974920091a9766f6c2e73637275629200979ba26e34920091c3920091cb3ff0000000000000c0c092029092009096c0c0c0c099c09292009192019438ccbdccf8ccffcb4000000000000000c0c0c0c0c0c0c099c0c0c0c0cb3fd999999999999ac0c0c0c0c0c097920193920093ac61657468657269612e687564af61657468657269612e6875642e7631a86875643a6d61696e9191920091a64974656d4964c0c3cb4010000000000000920091a8696e762e64726f70cb3fe3333333333333920091ae696e762e647261675f7374617274920091af696e762e647261675f63616e63656cdc001a92009092019092009092920091920091cb0000000000000000920091920091cb000000000000000094920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb000000000000000094920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb000000000000000092920390920390929203909203909292039092039092009094c0c0c0c0920090920490920090920090920190cb0000000000000000cb3ff00000000000009203909090920090920390920390010194c0c094920091cb0000000000000000920091cb0000000000000000920091cb0000000000000000920091cb0000000000000000c092009090c0c0c0c09794ad7365617263682e7375626d6974b867616d6563756c742e7468696e67332e656d7074792e763190c094ad7365617263682e6368616e6765b867616d6563756c742e7468696e67332e656d7074792e763190c094aa766f6c2e636f6d6d6974b867616d6563756c742e7468696e67332e656d7074792e763190c094a9766f6c2e7363727562b867616d6563756c742e7468696e67332e656d7074792e763190c094ae696e762e647261675f7374617274bd67616d6563756c742e7468696e67332e647261675f6576656e742e763190c094a8696e762e64726f70bd67616d6563756c742e7468696e67332e647261675f6576656e742e763190c094af696e762e647261675f63616e63656cbd67616d6563756c742e7468696e67332e647261675f6576656e742e763190c090";
+        Assert.That(hex, Is.EqualTo(expectedH2bParityHex));
+
+        // Verify PathBuilder drag/dragging/translate/zOrder + Id/OnChange/OnScrub guards
+        var pathSurface = Ui.Surface("aetheria.hud", "path_drag", 1, "Path Drag", ui =>
+        {
+            ui.Command("drop", ThingKeys.DragEventSchema);
+            ui.Path(24, 24, p => p
+                .Id("badge")
+                .Translate(1.0, 2.0)
+                .ZOrder(3.0)
+                .Dragging(s => s.Opacity(0.5))
+                .Drag("badge", "drop")
+                .Circle(12, 12, 10));
+        });
+        var pathNode = (PathNode)pathSurface.Document.Root;
+        Assert.That(pathNode.Common.Id, Is.EqualTo("badge"));
+        Assert.That(pathNode.Common.Translate, Is.Not.Null);
+        Assert.That(pathNode.Common.ZOrder, Is.Not.Null);
+        Assert.That(pathNode.Common.Drag, Is.Not.Null);
+        Assert.That(pathNode.Common.States?.Dragging, Is.Not.Null);
+
+        // Verify DragEventPayload encode/decode & schema guards
+        Assert.That(DragEventPayload.SchemaName, Is.EqualTo(ThingKeys.DragEventSchema));
+        var dragEv = new DragEventPayload(
+            DragPhase.Drop,
+            "item:sword",
+            140.0,
+            40.0,
+            true,
+            new PointerHitTarget("drop_slot", ImmutableArray.Create("slot_0"), 100.0, 0.0, 40.0, 40.0, 100.0, 80.0),
+            new KeyModifiers(true, false, false, false));
+        var recordPayload = ThingWsFrame.EncodeDragEvent(dragEv);
+        Assert.That(recordPayload.Schema, Is.EqualTo(ThingKeys.DragEventSchema));
+        Assert.That(ThingWsFrame.DecodeDragEvent(recordPayload), Is.EqualTo(dragEv));
+        Assert.That(DragEventPayload.Decode(recordPayload), Is.EqualTo(dragEv));
+        Assert.Throws<ArgumentException>(() => ThingWsFrame.DecodeDragEvent(new RecordPayload("wrong.schema", recordPayload.Bytes)));
+        Assert.Throws<ArgumentException>(() => ThingWsFrame.DecodeDragEvent(new RecordPayload(ThingKeys.DragEventSchema, Array.Empty<byte>())));
+        var trailing = recordPayload.Bytes.ToArray().Concat(new byte[] { 0x00 }).ToArray();
+        Assert.Throws<MessagePackSerializationException>(() => ThingWsFrame.DecodeDragEvent(new RecordPayload(ThingKeys.DragEventSchema, trailing)));
+    }
+
     private static async Task<byte[]> ReceiveBinaryAsync(ClientWebSocket ws, CancellationToken ct)
     {
         var buffer = new byte[16 * 1024];

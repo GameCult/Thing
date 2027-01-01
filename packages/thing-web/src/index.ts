@@ -49,6 +49,40 @@ export interface ConfirmState {
   text: string;
 }
 
+export interface HostHints {
+  readonly wantsPointer: boolean;
+  readonly wantsWheel: boolean;
+  readonly wantsPointerHandler: boolean;
+  readonly overSurface: boolean;
+  readonly wantsKeyboard: boolean;
+  readonly cursorShape: number;
+  readonly dragging: boolean;
+  readonly dragOverSurface: boolean;
+}
+
+export function readHostHintsAt(
+  host: Pick<ThingWebLike, "host_hints_at">,
+  x: number,
+  y: number,
+): HostHints | null {
+  if (!host.host_hints_at) return null;
+  const hints = host.host_hints_at(x, y);
+  try {
+    return {
+      wantsPointer: hints.wants_pointer,
+      wantsWheel: hints.wants_wheel,
+      wantsPointerHandler: hints.wants_pointer_handler,
+      overSurface: hints.over_surface ?? false,
+      wantsKeyboard: hints.wants_keyboard,
+      cursorShape: hints.cursor_shape,
+      dragging: hints.dragging ?? false,
+      dragOverSurface: hints.drag_over_surface ?? false,
+    };
+  } finally {
+    hints.free?.();
+  }
+}
+
 export interface MountThingWebOptions {
   container: HTMLElement;
   host: ThingWebLike;

@@ -624,6 +624,8 @@ pub struct WebHostHints {
     over_surface: bool,
     wants_keyboard: bool,
     cursor_shape: u32,
+    dragging: bool,
+    drag_over_surface: bool,
 }
 
 #[wasm_bindgen]
@@ -656,6 +658,16 @@ impl WebHostHints {
     #[wasm_bindgen(getter)]
     pub fn cursor_shape(&self) -> u32 {
         self.cursor_shape
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn dragging(&self) -> bool {
+        self.dragging
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn drag_over_surface(&self) -> bool {
+        self.drag_over_surface
     }
 }
 
@@ -698,6 +710,9 @@ pub struct WebFrame {
     over_surface: bool,
     wants_keyboard: bool,
     cursor_shape: u32,
+    dragging: bool,
+    drag_over_surface: bool,
+    active_drag_payload: String,
     is_confirming: bool,
     ime_active: bool,
     ime_multiline: bool,
@@ -858,6 +873,18 @@ impl WebFrame {
 
     pub fn cursor_shape(&self) -> u32 {
         self.cursor_shape
+    }
+
+    pub fn dragging(&self) -> bool {
+        self.dragging
+    }
+
+    pub fn drag_over_surface(&self) -> bool {
+        self.drag_over_surface
+    }
+
+    pub fn active_drag_payload(&self) -> String {
+        self.active_drag_payload.clone()
     }
 
     pub fn is_confirming(&self) -> bool {
@@ -1226,7 +1253,16 @@ impl WebHost {
             over_surface: hints.over_surface,
             wants_keyboard: hints.wants_keyboard,
             cursor_shape: encode_cursor(hints.cursor_shape),
+            dragging: hints.dragging,
+            drag_over_surface: hints.drag_over_surface,
         })
+    }
+
+    pub fn active_drag_payload(&self) -> String {
+        self.core
+            .active_drag_ref()
+            .map(|(_, payload, _, _, _)| payload.to_owned())
+            .unwrap_or_default()
     }
 
     pub fn confirm(&mut self, accept: bool, now_ms: i64) {
@@ -1605,6 +1641,13 @@ impl WebHost {
         frame.over_surface = hints.over_surface;
         frame.wants_keyboard = hints.wants_keyboard;
         frame.cursor_shape = encode_cursor(hints.cursor_shape);
+        frame.dragging = hints.dragging;
+        frame.drag_over_surface = hints.drag_over_surface;
+        frame.active_drag_payload = self
+            .core
+            .active_drag_ref()
+            .map(|(_, payload, _, _, _)| payload.to_owned())
+            .unwrap_or_default();
         frame.is_confirming = self.core.confirming().is_some();
 
         Ok(frame)
@@ -1798,6 +1841,10 @@ impl ThingWeb {
 
     pub fn host_hints_at(&self, x: f32, y: f32) -> Result<WebHostHints, JsError> {
         self.0.host_hints_at(x, y).map_err(|e| JsError::new(&e))
+    }
+
+    pub fn active_drag_payload(&self) -> String {
+        self.0.active_drag_payload()
     }
 
     pub fn confirm(&mut self, accept: bool, now_ms: f64) -> Result<(), JsError> {
@@ -3062,6 +3109,182 @@ mod tests {
         assert!(f_drop.wants_pointer());
         assert!(f_drop.wants_pointer_handler());
         assert!(f_drop.over_surface());
+    }
+
+    #[test]
+    fn host_hints_and_frame_report_dragging_drag_over_surface_and_active_drag_payload() {
+        let mut host = WebHost::new("renderer.web", 15_000);
+        host.register_font(ubuntu_sans(), 400.0, 100.0, 0.0).unwrap();
+
+        let mut src_common = build::common("src");
+        src_common.drag = Some(thing_contract::DragConfig {
+            payload: thing_contract::ValString::Const(thing_contract::ValStringConst {
+                value: String::from("item:sword"),
+            }),
+            hide_off_surface: true,
+            threshold_px: thing_contract::NonNegF64::try_new(6.0).unwrap(),
+            on_drop: build::command("inv.drop"),
+            ghost_opacity: Some(thing_contract::Opacity::try_new(0.6).unwrap()),
+            on_drag_start: Some(build::command("inv.drag_start")),
+            on_cancel: Some(build::command("inv.drag_cancel")),
+        });
+
+        let mut drop_common = build::common("drop");
+        drop_common.hit_mode = thing_contract::HitMode::DropTarget;
+
+        let doc = SurfaceDocument {
+            provider_id: String::from("aetheria.hud"),
+            label: Segment::try_new("drag_hints").unwrap(),
+            version: Version::try_new(1).unwrap(),
+            title: "Drag Hints".into(),
+            commands: vec![
+                CommandDecl {
+                    id: String::from("inv.drag_start"),
+                    payload_schema: String::from(thing_contract::DragEventPayload::SCHEMA_NAME),
+                    captures: vec![],
+                    confirm: None,
+                },
+                CommandDecl {
+                    id: String::from("inv.drop"),
+                    payload_schema: String::from(thing_contract::DragEventPayload::SCHEMA_NAME),
+                    captures: vec![],
+                    confirm: None,
+                },
+                CommandDecl {
+                    id: String::from("inv.drag_cancel"),
+                    payload_schema: String::from(thing_contract::DragEventPayload::SCHEMA_NAME),
+                    captures: vec![],
+                    confirm: None,
+                },
+            ],
+            root: Node::Box(BoxNode {
+                common: build::common("root"),
+                style: thing_contract::BoxStyle {
+                    size: build::size2(build::px(400.0), build::px(200.0)),
+                    ..build::style()
+                },
+                paint: build::plain_paint(),
+                role: Role::Region,
+                children: vec![
+                    Node::Box(BoxNode {
+                        common: src_common,
+                        style: thing_contract::BoxStyle {
+                            position: thing_contract::Position::Absolute,
+                            inset: thing_contract::InsetVal {
+                                top: Some(build::px(0.0)),
+                                right: None,
+                                bottom: None,
+                                left: Some(build::px(0.0)),
+                            },
+                            size: build::size2(build::px(80.0), build::px(80.0)),
+                            ..build::style()
+                        },
+                        paint: Paint {
+                            background: Some(build::solid(ColorVal::Rgba(build::rgba_u8(64, 96, 140, 255)))),
+                            ..build::plain_paint()
+                        },
+                        role: Role::Region,
+                        children: vec![],
+                        on_pointer: None,
+                        on_wheel: None,
+                    }),
+                    Node::Box(BoxNode {
+                        common: drop_common,
+                        style: thing_contract::BoxStyle {
+                            position: thing_contract::Position::Absolute,
+                            inset: thing_contract::InsetVal {
+                                top: Some(build::px(0.0)),
+                                right: None,
+                                bottom: None,
+                                left: Some(build::px(100.0)),
+                            },
+                            size: build::size2(build::px(100.0), build::px(80.0)),
+                            ..build::style()
+                        },
+                        paint: build::plain_paint(),
+                        role: Role::Region,
+                        children: vec![],
+                        on_pointer: None,
+                        on_wheel: None,
+                    }),
+                ],
+                on_pointer: None,
+                on_wheel: None,
+            }),
+            shortcuts: vec![],
+        };
+
+        let (key, payload) = wire::encode_surface(&doc).unwrap();
+        host.apply_ws_frame(
+            &ws::encode(&ws::Frame::AdmitContract {
+                provider_id: "aetheria.hud".into(),
+                schema_name: SurfaceDocument::SCHEMA_NAME.into(),
+                record_key: key.clone(),
+                stored_at: store::PINNED_CLOCK.into(),
+                payload,
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        host.show_surface_key(&key).unwrap();
+
+        let idle_frame = host.frame(1_767_225_600_000, 400.0, 200.0, 1.0).unwrap();
+        assert!(!idle_frame.dragging());
+        assert!(!idle_frame.drag_over_surface());
+        assert_eq!(idle_frame.active_drag_payload(), "");
+        assert_eq!(host.active_drag_payload(), "");
+
+        let idle_hints = host.host_hints_at(20.0, 20.0).unwrap();
+        assert!(!idle_hints.dragging());
+        assert!(!idle_hints.drag_over_surface());
+
+        // Press down + move 2px (< 6px threshold) -> PendingDrag: dragging stays false.
+        host.push_pointer_down(20.0, 20.0, BUTTON_PRIMARY, 0).unwrap();
+        host.push_pointer_move(22.0, 20.0, BUTTON_MASK_PRIMARY, 0).unwrap();
+        let pending_frame = host.frame(1_767_225_600_010, 400.0, 200.0, 1.0).unwrap();
+        assert!(!pending_frame.dragging());
+        assert!(!pending_frame.drag_over_surface());
+        assert_eq!(pending_frame.active_drag_payload(), "");
+        let pending_hints = host.host_hints_at(22.0, 20.0).unwrap();
+        assert!(!pending_hints.dragging());
+        assert!(!pending_hints.drag_over_surface());
+
+        // Move past threshold onto empty canvas (350, 150) -> ItemDrag active, drag_over_surface == false.
+        host.push_pointer_move(350.0, 150.0, BUTTON_MASK_PRIMARY, 0).unwrap();
+        let off_frame = host.frame(1_767_225_600_020, 400.0, 200.0, 1.0).unwrap();
+        assert!(off_frame.dragging());
+        assert!(!off_frame.drag_over_surface());
+        assert!(!off_frame.over_surface());
+        assert_eq!(off_frame.active_drag_payload(), "item:sword");
+        assert_eq!(host.active_drag_payload(), "item:sword");
+
+        let off_hints = host.host_hints_at(350.0, 150.0).unwrap();
+        assert!(off_hints.dragging());
+        assert!(!off_hints.drag_over_surface());
+        assert!(!off_hints.over_surface());
+
+        // Probe DropTarget (140, 40) while active ItemDrag -> drag_over_surface == true.
+        let drop_hints = host.host_hints_at(140.0, 40.0).unwrap();
+        assert!(drop_hints.dragging());
+        assert!(drop_hints.drag_over_surface());
+        assert!(drop_hints.over_surface());
+
+        host.push_pointer_move(140.0, 40.0, BUTTON_MASK_PRIMARY, 0).unwrap();
+        let drop_frame = host.frame(1_767_225_600_030, 400.0, 200.0, 1.0).unwrap();
+        assert!(drop_frame.dragging());
+        assert!(drop_frame.drag_over_surface());
+        assert!(drop_frame.over_surface());
+        assert_eq!(drop_frame.active_drag_payload(), "item:sword");
+
+        // Release pointer -> drag ends.
+        host.push_pointer_up(140.0, 40.0, BUTTON_PRIMARY, 0).unwrap();
+        let done_frame = host.frame(1_767_225_600_040, 400.0, 200.0, 1.0).unwrap();
+        assert!(!done_frame.dragging());
+        assert!(!done_frame.drag_over_surface());
+        assert_eq!(done_frame.active_drag_payload(), "");
+        let done_hints = host.host_hints_at(140.0, 40.0).unwrap();
+        assert!(!done_hints.dragging());
+        assert!(!done_hints.drag_over_surface());
     }
 
     fn build_outlined_ttf(codepoints: &[(u32, u16)]) -> Vec<u8> {

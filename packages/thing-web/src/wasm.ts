@@ -179,6 +179,8 @@ export interface WebHostHintsLike {
   readonly over_surface?: boolean;
   readonly wants_keyboard: boolean;
   readonly cursor_shape: number;
+  readonly dragging?: boolean;
+  readonly drag_over_surface?: boolean;
   free?(): void;
 }
 
@@ -225,6 +227,9 @@ export interface WebFrameLike {
   wants_wheel?(): boolean;
   wants_pointer_handler?(): boolean;
   over_surface?(): boolean;
+  dragging?(): boolean;
+  drag_over_surface?(): boolean;
+  active_drag_payload?(): string;
   wants_keyboard(): boolean;
   cursor_shape(): number;
   is_confirming(): boolean;
@@ -282,6 +287,7 @@ export interface ThingWebLike extends GlyphSource {
   push_wheel(x: number, y: number, dx: number, dy: number, wheel_unit: number, modifiers: number): void;
   push_focus(focused: boolean): void;
   host_hints_at?(x: number, y: number): WebHostHintsLike;
+  active_drag_payload?(): string;
   confirm(accept: boolean, now_ms: number): void;
   confirming(): WebConfirmingLike | undefined;
   resume(resume_bytes: Uint8Array, now_ms: number): void;

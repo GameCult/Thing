@@ -398,6 +398,9 @@ impl Ui {
     pub fn embed(slot_kind: impl Into<String>, slot_id: impl Into<String>, width: f64, height: f64) -> EmbedBuilder {
         embed(slot_kind, slot_id, width, height)
     }
+    pub fn drag(payload: impl IntoValString, on_drop: impl IntoCommandRef) -> DragBuilder {
+        drag(payload, on_drop)
+    }
     pub fn use_(composition: crate::CompositionRef, args: impl IntoIterator<Item = crate::Arg>) -> UseBuilder { use_(composition, args) }
     pub fn slot(param_name: impl Into<String>) -> SlotBuilder { slot(param_name) }
 }
@@ -657,5 +660,111 @@ mod tests {
         assert!(ov.modal);
         let Node::Text(ref ov_tx) = ov.children[0] else { panic!("ov text") };
         assert_eq!(ov_tx.common.id, "n5");
+    }
+
+    #[derive(Clone, Debug, PartialEq, DatabaseEntry, Fields)]
+    #[cultcache(type = "aetheria.hud.v1", schema = "aetheria.hud.v1")]
+    struct ParityHudTelemetry {
+        #[cultcache(key = 0)]
+        pub screen_x: f64,
+        #[cultcache(key = 1)]
+        pub screen_y: f64,
+        #[cultcache(key = 2)]
+        pub sort_depth: f64,
+        #[cultcache(key = 3)]
+        pub search_query: String,
+        #[cultcache(key = 4)]
+        pub master_volume: f64,
+        #[cultcache(key = 5)]
+        pub item_id: String,
+    }
+
+    #[test]
+    fn h2b_bridge_authoring_and_drag_event_wire_roundtrip() {
+        let hud = StateRef::<ParityHudTelemetry>::with_provider("aetheria.hud", "hud:main");
+        let surface = Ui::surface("aetheria.hud", "h2b_parity", 1, "H2b Parity")
+            .command("search.submit", crate::EMPTY_PAYLOAD_SCHEMA, Vec::<String>::new())
+            .command("search.change", crate::EMPTY_PAYLOAD_SCHEMA, Vec::<String>::new())
+            .command("vol.commit", crate::EMPTY_PAYLOAD_SCHEMA, Vec::<String>::new())
+            .command("vol.scrub", crate::EMPTY_PAYLOAD_SCHEMA, Vec::<String>::new())
+            .command("inv.drag_start", crate::DRAG_EVENT_SCHEMA, Vec::<String>::new())
+            .command("inv.drop", crate::DRAG_EVENT_SCHEMA, Vec::<String>::new())
+            .command("inv.drag_cancel", crate::DRAG_EVENT_SCHEMA, Vec::<String>::new())
+            .root(
+                col()
+                    .child(
+                        box_()
+                            .position(crate::Position::Absolute)
+                            .translate(hud.field(ParityHudTelemetry::SCREEN_X), hud.field(ParityHudTelemetry::SCREEN_Y))
+                            .z_order(hud.field(ParityHudTelemetry::SORT_DEPTH))
+                            .hit_mode(crate::HitMode::Ignore)
+                            .bg(hex("#0f172a")),
+                    )
+                    .child(
+                        text_input(hud.field(ParityHudTelemetry::SEARCH_QUERY), "search.submit")
+                            .placeholder("Search...")
+                            .on_change("search.change"),
+                    )
+                    .child(
+                        slider(0.0, 1.0, 0.01, hud.field(ParityHudTelemetry::MASTER_VOLUME), "vol.commit")
+                            .on_scrub("vol.scrub"),
+                    )
+                    .child(
+                        box_()
+                            .hit_mode(crate::HitMode::DropTarget)
+                            .dragging(|s| s.opacity(0.4))
+                            .drag_over(|s| s.border(2.0, hex("#38bdf8")))
+                            .drag(
+                                drag(hud.field(ParityHudTelemetry::ITEM_ID), "inv.drop")
+                                    .hide_off_surface(true)
+                                    .threshold_px(4.0)
+                                    .ghost_opacity(0.6)
+                                    .on_drag_start("inv.drag_start")
+                                    .on_cancel("inv.drag_cancel"),
+                            ),
+                    ),
+            )
+            .build();
+
+        let (_, bytes) = crate::wire::encode_surface(&surface).expect("encode_surface");
+        let actual_hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        let expected_h2b_parity_hex =
+            "97ac61657468657269612e687564aa6832625f70617269747901aa483262205061726974799200979ba26e30920091c3920091cb3ff0000000000000c0c0920090920090c0c0c0c0dc001a92009092019092009092920091920091cb0000000000000000920091920091cb000000000000000094920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb000000000000000094920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb000000000000000092920390920390929203909203909292039092039092009094c0c0c0c0920090920490920090920090920190cb0000000000000000cb3ff00000000000009203909090920090920390920390010194c0c094920091cb0000000000000000920091cb0000000000000000920091cb0000000000000000920091cb0000000000000000c0920090949200979ba26e31920091c3920091cb3ff0000000000000c0c0920190920090c092920193920093ac61657468657269612e687564af61657468657269612e6875642e7631a86875643a6d61696e9191920091a753637265656e58c0920193920093ac61657468657269612e687564af61657468657269612e6875642e7631a86875643a6d61696e9191920091a753637265656e59c0920193920093ac61657468657269612e687564af61657468657269612e6875642e7631a86875643a6d61696e9191920091a9536f72744465707468c0c0dc001a92009092019092009092920091920091cb0000000000000000920091920091cb000000000000000094920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb000000000000000094920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb000000000000000092920390920390929203909203909292039092039092019094c0c0c0c0920090920490920090920090920190cb0000000000000000cb3ff000000000000092039090909200909203909203900101949200919201940f172accffc094920091cb0000000000000000920091cb0000000000000000920091cb0000000000000000920091cb0000000000000000c092009090c0c09206979ba26e32920091c3920091cb3ff0000000000000c0c0920090920090c0c0c0c0c2920090920091a95365617263682e2e2e920193920093ac61657468657269612e687564af61657468657269612e6875642e7631a86875643a6d61696e9191920091ab5365617263685175657279c0920091ad7365617263682e7375626d6974920091ad7365617263682e6368616e67659205979ba26e33920091c3920091cb3ff0000000000000c0c0920090920090c0c0c0c0cb0000000000000000cb3ff0000000000000cb3f847ae147ae147b920193920093ac61657468657269612e687564af61657468657269612e6875642e7631a86875643a6d61696e9191920091ac4d6173746572566f6c756d65c0920091aa766f6c2e636f6d6d6974920091a9766f6c2e73637275629200979ba26e34920091c3920091cb3ff0000000000000c0c092029092009096c0c0c0c099c09292009192019438ccbdccf8ccffcb4000000000000000c0c0c0c0c0c0c099c0c0c0c0cb3fd999999999999ac0c0c0c0c0c097920193920093ac61657468657269612e687564af61657468657269612e6875642e7631a86875643a6d61696e9191920091a64974656d4964c0c3cb4010000000000000920091a8696e762e64726f70cb3fe3333333333333920091ae696e762e647261675f7374617274920091af696e762e647261675f63616e63656cdc001a92009092019092009092920091920091cb0000000000000000920091920091cb000000000000000094920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb000000000000000094920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb000000000000000092920390920390929203909203909292039092039092009094c0c0c0c0920090920490920090920090920190cb0000000000000000cb3ff00000000000009203909090920090920390920390010194c0c094920091cb0000000000000000920091cb0000000000000000920091cb0000000000000000920091cb0000000000000000c092009090c0c0c0c09794ad7365617263682e7375626d6974b867616d6563756c742e7468696e67332e656d7074792e763190c094ad7365617263682e6368616e6765b867616d6563756c742e7468696e67332e656d7074792e763190c094aa766f6c2e636f6d6d6974b867616d6563756c742e7468696e67332e656d7074792e763190c094a9766f6c2e7363727562b867616d6563756c742e7468696e67332e656d7074792e763190c094ae696e762e647261675f7374617274bd67616d6563756c742e7468696e67332e647261675f6576656e742e763190c094a8696e762e64726f70bd67616d6563756c742e7468696e67332e647261675f6576656e742e763190c094af696e762e647261675f63616e63656cbd67616d6563756c742e7468696e67332e647261675f6576656e742e763190c090";
+        assert_eq!(actual_hex, expected_h2b_parity_hex);
+
+        let path_drag = path(24.0, 24.0)
+            .translate(1.0, 2.0)
+            .z_order(3.0)
+            .dragging(|s| s.opacity(0.5))
+            .drag(drag("badge", "drop"))
+            .build();
+        let Node::Path(pnode) = path_drag else { panic!("expected path node") };
+        assert!(pnode.common.translate.is_some());
+        assert!(pnode.common.z_order.is_some());
+        assert!(pnode.common.drag.is_some());
+        assert!(pnode.common.states.as_ref().and_then(|s| s.dragging.as_ref()).is_some());
+
+        let drag_ev = crate::DragEventPayload {
+            phase: crate::DragPhase::Drop,
+            payload: "item:sword".into(),
+            surface_x: FiniteF64::try_new(140.0).unwrap(),
+            surface_y: FiniteF64::try_new(40.0).unwrap(),
+            over_surface: true,
+            target: Some(crate::PointerHitTarget {
+                node: "drop_slot".into(),
+                items: vec!["slot_0".into()],
+                x: FiniteF64::try_new(100.0).unwrap(),
+                y: FiniteF64::try_new(0.0).unwrap(),
+                local_x: FiniteF64::try_new(40.0).unwrap(),
+                local_y: FiniteF64::try_new(40.0).unwrap(),
+                width: FiniteF64::try_new(100.0).unwrap(),
+                height: FiniteF64::try_new(80.0).unwrap(),
+            }),
+            modifiers: KeyModifiers { shift: true, ctrl: false, alt: false, meta: false },
+        };
+        let encoded = crate::encode_drag_event(&drag_ev).expect("encode_drag_event");
+        assert_eq!(encoded.schema, crate::DRAG_EVENT_SCHEMA);
+        let decoded = crate::decode_drag_event(&encoded).expect("decode_drag_event");
+        assert_eq!(decoded, drag_ev);
     }
 }

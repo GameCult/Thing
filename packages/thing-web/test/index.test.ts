@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   cursorCss,
   mountThingWeb,
+  readHostHintsAt,
   RENDER_IR_VERSION,
   setTheme,
   STYLE_FLAG_BOLD,
@@ -11,6 +12,7 @@ import {
   STYLE_FLAG_UNDERLINE,
   type ThingWebLike,
   type WebFrameLike,
+  type WebHostHintsLike,
 } from "../src/index.js";
 import {
   CURSOR_CROSSHAIR,
@@ -887,4 +889,96 @@ test("cursorCss maps all 12 CursorIcon shapes and mountThingWeb forwards pointer
     (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = prevRO;
     (globalThis as unknown as { WebSocket: unknown }).WebSocket = prevWS;
   }
+});
+
+test("readHostHintsAt and WebFrameLike report dragging, drag_over_surface, and active_drag_payload", () => {
+  let dragState: { dragging: boolean; dragOverSurface: boolean; overSurface: boolean; payload: string } = {
+    dragging: false,
+    dragOverSurface: false,
+    overSurface: true,
+    payload: "",
+  };
+  let freed = 0;
+
+  const host: ThingWebLike = {
+    font_upem: () => 1000,
+    glyph_outline: () => undefined,
+    register_font: () => 0,
+    set_theme: () => {},
+    apply_ws_frame: () => false,
+    reset_store: () => {},
+    show_surface_key: () => {},
+    clear_surface: () => {},
+    push_key: () => {},
+    push_text: () => {},
+    push_compose: () => {},
+    push_pointer_down: () => {},
+    push_pointer_move: () => {},
+    push_pointer_up: () => {},
+    push_pointer_cancel: () => {},
+    push_cursor_left: () => {},
+    push_wheel: () => {},
+    push_focus: () => {},
+    host_hints_at: (): WebHostHintsLike => ({
+      wants_pointer: dragState.dragging || dragState.overSurface,
+      wants_wheel: false,
+      wants_pointer_handler: dragState.dragging,
+      over_surface: dragState.overSurface,
+      wants_keyboard: false,
+      cursor_shape: dragState.dragging ? CURSOR_GRABBING : CURSOR_DEFAULT,
+      dragging: dragState.dragging,
+      drag_over_surface: dragState.dragOverSurface,
+      free: () => {
+        freed += 1;
+      },
+    }),
+    active_drag_payload: () => dragState.payload,
+    confirm: () => {},
+    confirming: () => undefined,
+    resume: () => {},
+    frame: () => ({
+      ...emptyFrame(),
+      over_surface: () => dragState.overSurface,
+      dragging: () => dragState.dragging,
+      drag_over_surface: () => dragState.dragOverSurface,
+      active_drag_payload: () => dragState.payload,
+    }),
+  };
+
+  assert.equal(readHostHintsAt({}, 0, 0), null);
+
+  const idle = readHostHintsAt(host, 20, 20);
+  assert.deepEqual(idle, {
+    wantsPointer: true,
+    wantsWheel: false,
+    wantsPointerHandler: false,
+    overSurface: true,
+    wantsKeyboard: false,
+    cursorShape: CURSOR_DEFAULT,
+    dragging: false,
+    dragOverSurface: false,
+  });
+  assert.equal(freed, 1);
+
+  // Live drag off-surface: dragging=true, dragOverSurface=false
+  dragState = { dragging: true, dragOverSurface: false, overSurface: false, payload: "item:sword" };
+  const offSurface = readHostHintsAt(host, 360, 150);
+  assert.equal(offSurface?.dragging, true);
+  assert.equal(offSurface?.dragOverSurface, false);
+  assert.equal(offSurface?.overSurface, false);
+  assert.equal(host.active_drag_payload?.(), "item:sword");
+  assert.equal(freed, 2);
+
+  // Live drag over DropTarget: dragging=true, dragOverSurface=true
+  dragState = { dragging: true, dragOverSurface: true, overSurface: true, payload: "item:sword" };
+  const overTarget = readHostHintsAt(host, 140, 40);
+  assert.equal(overTarget?.dragging, true);
+  assert.equal(overTarget?.dragOverSurface, true);
+  assert.equal(overTarget?.overSurface, true);
+  assert.equal(freed, 3);
+
+  const frame = host.frame(1000, 400, 200, 1);
+  assert.equal(frame.dragging?.(), true);
+  assert.equal(frame.drag_over_surface?.(), true);
+  assert.equal(frame.active_drag_payload?.(), "item:sword");
 });

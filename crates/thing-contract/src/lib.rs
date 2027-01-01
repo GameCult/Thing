@@ -107,7 +107,8 @@ pub use keys::{
 };
 pub use wire::{
     WIDGET_MANIFEST_KEY, WIDGET_MANIFEST_SCHEMA, WIDGET_MANIFEST_VERSION, WIDGET_SPAN_MAX,
-    WIDGET_SPAN_MIN, decode_widget_manifest, validate_widget_manifest,
+    WIDGET_SPAN_MIN, decode_drag_event, decode_widget_manifest, encode_drag_event,
+    validate_widget_manifest,
 };
 
 pub const EMPTY_PAYLOAD_SCHEMA: &str = "gamecult.thing3.empty.v1";

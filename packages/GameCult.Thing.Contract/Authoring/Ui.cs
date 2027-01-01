@@ -131,6 +131,46 @@ namespace GameCult.Thing.Contract.Authoring
 
         public static FillPaint Radial(double cx, double cy, double radius, params GradientStop[] stops) =>
             new Gradient(new RadialGradient(cx, cy, radius), stops.ToImmutableArray());
+
+        public static DragConfig Drag(
+            ValString payload,
+            CommandRef onDrop,
+            bool hideOffSurface = false,
+            double thresholdPx = 4.0,
+            double? ghostOpacity = null,
+            CommandRef? onDragStart = null,
+            CommandRef? onCancel = null) =>
+            new(
+                payload ?? throw new ArgumentNullException(nameof(payload)),
+                hideOffSurface,
+                thresholdPx,
+                onDrop ?? throw new ArgumentNullException(nameof(onDrop)),
+                ghostOpacity,
+                onDragStart,
+                onCancel);
+    }
+
+    /// <summary>Ergonomic specification for client-owned 0ms pointer drag sources (<see cref="DragConfig"/>).</summary>
+    public sealed class DragSpec
+    {
+        public DragSpec(
+            ValString payload,
+            CommandRef onDrop,
+            bool hideOffSurface = false,
+            double thresholdPx = 4.0,
+            double? ghostOpacity = null,
+            CommandRef? onDragStart = null,
+            CommandRef? onCancel = null)
+        {
+            Config = Ui.Drag(payload, onDrop, hideOffSurface, thresholdPx, ghostOpacity, onDragStart, onCancel);
+        }
+
+        internal DragConfig Config { get; }
+
+        public DragConfig ToDragConfig() => Config;
+
+        public static implicit operator DragConfig(DragSpec spec) =>
+            spec is null ? throw new ArgumentNullException(nameof(spec)) : spec.Config;
     }
 
     internal sealed class AuthoringContext
@@ -291,12 +331,27 @@ namespace GameCult.Thing.Contract.Authoring
                 CommandPrimary = submit ?? throw new ArgumentNullException(nameof(submit)),
                 TextContent = placeholder ?? "",
                 TextSecondary = initial ?? "",
-                Multiline = multiline,
+                IsMultiline = multiline,
                 InputKindVal = inputKind ?? InputKind.Text,
             };
             Children.Add(builder);
             return builder;
         }
+
+        public NodeBuilder TextInput(
+            Bind initial,
+            CommandRef submit,
+            ValString? placeholder = null,
+            bool multiline = false,
+            InputKind? inputKind = null,
+            string? id = null) =>
+            TextInput(
+                submit,
+                placeholder,
+                initial ?? throw new ArgumentNullException(nameof(initial)),
+                multiline,
+                inputKind,
+                id);
 
         public NodeBuilder Select(OptionList options, Bind value, CommandRef onChange, string? id = null)
         {
@@ -495,7 +550,7 @@ namespace GameCult.Thing.Contract.Authoring
     /// <summary>Fluent builder for Thing 3 node layout, paint, reactive slots, and 0ms interaction states.</summary>
     public class NodeBuilder : INodeBuilder
     {
-        private readonly string Id;
+        private string _id;
         private readonly NodeKind Kind;
 
         private ValBool _visible = true;
@@ -509,6 +564,10 @@ namespace GameCult.Thing.Contract.Authoring
         private StyleOverride? _focus;
         private StyleOverride? _disabled;
         private StyleOverride? _dragOver;
+        private StyleOverride? _dragging;
+        private TranslateVal? _translate;
+        private ValFiniteF64? _zOrder;
+        private DragConfig? _drag;
 
         // Box style
         internal Display BoxDisplay = Display.Flex;
@@ -562,12 +621,13 @@ namespace GameCult.Thing.Contract.Authoring
         internal ValBool BoolPrimary = true;
         internal ValBool? BoolSecondary;
         internal CommandRef? CommandPrimary;
+        internal CommandRef? CommandSecondary;
         internal double NumMin;
         internal double NumMax;
         internal double NumStep;
         internal ValFiniteF64 ScalarVal = 0.0;
-        internal bool Multiline;
-        internal InputKind InputKindVal = InputKind.Text;
+        internal bool IsMultiline;
+        internal GameCult.Thing.Contract.InputKind InputKindVal = GameCult.Thing.Contract.InputKind.Text;
         internal OptionList? Options;
         internal Bind? BindVal;
         internal ImageFit ImageFitVal = ImageFit.Contain;
@@ -588,10 +648,11 @@ namespace GameCult.Thing.Contract.Authoring
 
         internal NodeBuilder(string id, NodeKind kind)
         {
-            Id = id;
+            _id = id;
             Kind = kind;
         }
 
+        public NodeBuilder Id(string id) { _id = id ?? throw new ArgumentNullException(nameof(id)); return this; }
         public NodeBuilder Visible(ValBool visible) { _visible = visible ?? throw new ArgumentNullException(nameof(visible)); return this; }
         public NodeBuilder Opacity(ValOpacity opacity) { _opacity = opacity ?? throw new ArgumentNullException(nameof(opacity)); return this; }
         public NodeBuilder A11yLabel(ValString label) { _a11yLabel = label ?? throw new ArgumentNullException(nameof(label)); return this; }
@@ -665,6 +726,37 @@ namespace GameCult.Thing.Contract.Authoring
 
         public NodeBuilder OnPointer(CommandRef command) { PointerCmd = command ?? throw new ArgumentNullException(nameof(command)); return this; }
         public NodeBuilder OnWheel(CommandRef command) { WheelCmd = command ?? throw new ArgumentNullException(nameof(command)); return this; }
+        public NodeBuilder Placeholder(ValString placeholder) { TextContent = placeholder ?? throw new ArgumentNullException(nameof(placeholder)); return this; }
+        public NodeBuilder Initial(ValString initial) { TextSecondary = initial ?? throw new ArgumentNullException(nameof(initial)); return this; }
+        public NodeBuilder Multiline(bool multiline = true) { IsMultiline = multiline; return this; }
+        public NodeBuilder InputKind(GameCult.Thing.Contract.InputKind kind) { InputKindVal = kind ?? throw new ArgumentNullException(nameof(kind)); return this; }
+
+        public NodeBuilder OnChange(CommandRef command)
+        {
+            var cmd = command ?? throw new ArgumentNullException(nameof(command));
+            if (Kind == NodeKind.TextInput)
+            {
+                CommandSecondary = cmd;
+                return this;
+            }
+            if (Kind is NodeKind.Toggle or NodeKind.Select)
+            {
+                CommandPrimary = cmd;
+                return this;
+            }
+            throw new InvalidOperationException($"OnChange is only supported on TextInput, Toggle, or Select nodes (found {Kind}).");
+        }
+
+        public NodeBuilder OnScrub(CommandRef command)
+        {
+            var cmd = command ?? throw new ArgumentNullException(nameof(command));
+            if (Kind != NodeKind.Slider)
+            {
+                throw new InvalidOperationException($"OnScrub is only supported on Slider nodes (found {Kind}).");
+            }
+            CommandSecondary = cmd;
+            return this;
+        }
 
         public NodeBuilder MaxLines(int? maxLines) { TextMaxLines = maxLines; return this; }
         public NodeBuilder Selectable(bool selectable = true) { TextSelectable = selectable; return this; }
@@ -678,6 +770,28 @@ namespace GameCult.Thing.Contract.Authoring
         public NodeBuilder Focus(Action<StyleOverrideBuilder> configure) { _focus = BuildOverride(configure); return this; }
         public NodeBuilder Disabled(Action<StyleOverrideBuilder> configure) { _disabled = BuildOverride(configure); return this; }
         public NodeBuilder DragOver(Action<StyleOverrideBuilder> configure) { _dragOver = BuildOverride(configure); return this; }
+        public NodeBuilder Dragging(Action<StyleOverrideBuilder> configure) { _dragging = BuildOverride(configure); return this; }
+        public NodeBuilder Translate(ValFiniteF64 x, ValFiniteF64 y)
+        {
+            _translate = new TranslateVal(
+                x ?? throw new ArgumentNullException(nameof(x)),
+                y ?? throw new ArgumentNullException(nameof(y)));
+            return this;
+        }
+        public NodeBuilder ZOrder(ValFiniteF64 zOrder) { _zOrder = zOrder ?? throw new ArgumentNullException(nameof(zOrder)); return this; }
+        public NodeBuilder Drag(DragConfig drag) { _drag = drag ?? throw new ArgumentNullException(nameof(drag)); return this; }
+        public NodeBuilder Drag(
+            ValString payload,
+            CommandRef onDrop,
+            bool hideOffSurface = false,
+            double thresholdPx = 4.0,
+            double? ghostOpacity = null,
+            CommandRef? onDragStart = null,
+            CommandRef? onCancel = null)
+        {
+            _drag = Ui.Drag(payload, onDrop, hideOffSurface, thresholdPx, ghostOpacity, onDragStart, onCancel);
+            return this;
+        }
 
         private static StyleOverride BuildOverride(Action<StyleOverrideBuilder> configure)
         {
@@ -689,10 +803,10 @@ namespace GameCult.Thing.Contract.Authoring
 
         internal NodeCommon BuildCommon()
         {
-            InteractionStyles? states = _hover is null && _active is null && _focus is null && _disabled is null && _dragOver is null
+            InteractionStyles? states = _hover is null && _active is null && _focus is null && _disabled is null && _dragOver is null && _dragging is null
                 ? null
-                : new InteractionStyles(_hover, _active, _focus, _disabled, _dragOver);
-            return new NodeCommon(Id, _visible, _opacity, _a11yLabel, _tooltip, _hitMode, _cursor, states);
+                : new InteractionStyles(_hover, _active, _focus, _disabled, _dragOver, _dragging);
+            return new NodeCommon(_id, _visible, _opacity, _a11yLabel, _tooltip, _hitMode, _cursor, states, _translate, _zOrder, _drag);
         }
 
         Node INodeBuilder.Build() => Build();
@@ -723,8 +837,8 @@ namespace GameCult.Thing.Contract.Authoring
                 NodeKind.Image => new ImageNode(common, TextStyleToken, TextSecondaryStr, ImageFitVal, TextContent),
                 NodeKind.Button => new ButtonNode(common, children, CommandPrimary!, BoolPrimary, BoolSecondary),
                 NodeKind.Toggle => new ToggleNode(common, BoolPrimary, CommandPrimary!),
-                NodeKind.Slider => new SliderNode(common, NumMin, NumMax, NumStep, ScalarVal, CommandPrimary!),
-                NodeKind.TextInput => new TextInputNode(common, Multiline, InputKindVal, TextContent, TextSecondary, CommandPrimary!),
+                NodeKind.Slider => new SliderNode(common, NumMin, NumMax, NumStep, ScalarVal, CommandPrimary!, CommandSecondary),
+                NodeKind.TextInput => new TextInputNode(common, IsMultiline, InputKindVal, TextContent, TextSecondary, CommandPrimary!, CommandSecondary),
                 NodeKind.Select => new SelectNode(common, Options!, BindVal!, CommandPrimary!),
                 NodeKind.Repeat => new RepeatNode(common, Collection!, KeyMember!, children[0]),
                 NodeKind.Overlay => new OverlayNode(common, AnchorVal!, ModalVal, CommandPrimary!, children),
@@ -801,6 +915,7 @@ namespace GameCult.Thing.Contract.Authoring
 
         public PathBuilder CacheKey(long? cacheKey) { _cacheKey = cacheKey; return this; }
 
+        public PathBuilder Id(string id) { _inner.Id(id); return this; }
         public PathBuilder Visible(ValBool visible) { _inner.Visible(visible); return this; }
         public PathBuilder Opacity(ValOpacity opacity) { _inner.Opacity(opacity); return this; }
         public PathBuilder A11yLabel(ValString label) { _inner.A11yLabel(label); return this; }
@@ -816,6 +931,22 @@ namespace GameCult.Thing.Contract.Authoring
         public PathBuilder Focus(Action<StyleOverrideBuilder> configure) { _inner.Focus(configure); return this; }
         public PathBuilder Disabled(Action<StyleOverrideBuilder> configure) { _inner.Disabled(configure); return this; }
         public PathBuilder DragOver(Action<StyleOverrideBuilder> configure) { _inner.DragOver(configure); return this; }
+        public PathBuilder Dragging(Action<StyleOverrideBuilder> configure) { _inner.Dragging(configure); return this; }
+        public PathBuilder Translate(ValFiniteF64 x, ValFiniteF64 y) { _inner.Translate(x, y); return this; }
+        public PathBuilder ZOrder(ValFiniteF64 zOrder) { _inner.ZOrder(zOrder); return this; }
+        public PathBuilder Drag(DragConfig drag) { _inner.Drag(drag); return this; }
+        public PathBuilder Drag(
+            ValString payload,
+            CommandRef onDrop,
+            bool hideOffSurface = false,
+            double thresholdPx = 4.0,
+            double? ghostOpacity = null,
+            CommandRef? onDragStart = null,
+            CommandRef? onCancel = null)
+        {
+            _inner.Drag(payload, onDrop, hideOffSurface, thresholdPx, ghostOpacity, onDragStart, onCancel);
+            return this;
+        }
 
         Node INodeBuilder.Build() => Build();
 

@@ -6,10 +6,10 @@ use super::{
 use crate::{
     Anchor, Arg, ArgValue, Bind, Border, BoxNode, BoxStyle, ButtonNode, CollectionSource,
     ColorRef, CompositionRef, ContentAlign, Count, CursorIcon, DimensionVal, Direction, Display,
-    DropShadow, Edges, EmbedNode, FillPaint, FiniteF64, FlexWrap, FontAxis, FontFeature, FontTag,
-    GridAutoFlow, HitMode, ImageFit, ImageNode, InputKind, InsetVal, InteractionStyles, ItemAlign,
-    MemberPath, Node, NodeCommon, NonNegF64, Opacity, OptionList, Overflow, OverlayNode, Paint,
-    ParamName, PathArc, PathCircle, PathCubicTo, PathLine, PathLineTo, PathMoveTo, PathNode,
+    DragConfig, DropShadow, Edges, EmbedNode, FillPaint, FiniteF64, FlexWrap, FontAxis, FontFeature,
+    FontTag, GridAutoFlow, HitMode, ImageFit, ImageNode, InputKind, InsetVal, InteractionStyles,
+    ItemAlign, MemberPath, Node, NodeCommon, NonNegF64, Opacity, OptionList, Overflow, OverlayNode,
+    Paint, ParamName, PathArc, PathCircle, PathCubicTo, PathLine, PathLineTo, PathMoveTo, PathNode,
     PathOp, PathQuadTo, PathRect, PathRoundedRect, PlotMark, PlotNode, Position, RepeatNode, Role,
     SelectNode, Size2, SliderNode, SlotNode, StaticBorder, StaticDropShadow, StrokeCap,
     StrokeJoin, StrokeStyle, StyleOverride, TextInputNode, TextNode, ToggleNode, TranslateVal,
@@ -63,6 +63,73 @@ fn default_box_style(display: Display, direction: Direction) -> BoxStyle {
     }
 }
 
+pub trait IntoDragConfig {
+    fn into_drag_config(self) -> DragConfig;
+}
+
+impl IntoDragConfig for DragConfig {
+    fn into_drag_config(self) -> DragConfig { self }
+}
+
+#[derive(Clone, Debug)]
+pub struct DragBuilder {
+    payload: crate::ValString,
+    hide_off_surface: bool,
+    threshold_px: NonNegF64,
+    on_drop: crate::CommandRef,
+    ghost_opacity: Option<Opacity>,
+    on_drag_start: Option<crate::CommandRef>,
+    on_cancel: Option<crate::CommandRef>,
+}
+
+pub fn drag(payload: impl IntoValString, on_drop: impl IntoCommandRef) -> DragBuilder {
+    DragBuilder {
+        payload: payload.into_val_string(),
+        hide_off_surface: false,
+        threshold_px: nn(4.0),
+        on_drop: on_drop.into_command_ref(),
+        ghost_opacity: None,
+        on_drag_start: None,
+        on_cancel: None,
+    }
+}
+
+impl DragBuilder {
+    pub fn hide_off_surface(mut self, hide: bool) -> Self { self.hide_off_surface = hide; self }
+    pub fn threshold_px(mut self, px: f64) -> Self { self.threshold_px = nn(px); self }
+    pub fn ghost_opacity(mut self, opacity: f64) -> Self {
+        self.ghost_opacity = Some(Opacity::try_new(opacity).expect("opacity in 0..=1"));
+        self
+    }
+    pub fn on_drag_start(mut self, cmd: impl IntoCommandRef) -> Self {
+        self.on_drag_start = Some(cmd.into_command_ref());
+        self
+    }
+    pub fn on_cancel(mut self, cmd: impl IntoCommandRef) -> Self {
+        self.on_cancel = Some(cmd.into_command_ref());
+        self
+    }
+    pub fn build(self) -> DragConfig { self.into() }
+}
+
+impl From<DragBuilder> for DragConfig {
+    fn from(d: DragBuilder) -> Self {
+        DragConfig {
+            payload: d.payload,
+            hide_off_surface: d.hide_off_surface,
+            threshold_px: d.threshold_px,
+            on_drop: d.on_drop,
+            ghost_opacity: d.ghost_opacity,
+            on_drag_start: d.on_drag_start,
+            on_cancel: d.on_cancel,
+        }
+    }
+}
+
+impl IntoDragConfig for DragBuilder {
+    fn into_drag_config(self) -> DragConfig { self.into() }
+}
+
 fn ensure_states(common: &mut NodeCommon) -> &mut InteractionStyles {
     common.states.get_or_insert(InteractionStyles { hover: None, active: None, focus: None, disabled: None, drag_over: None, dragging: None })
 }
@@ -92,11 +159,17 @@ macro_rules! impl_common_setters {
             pub fn drag_over(mut self, f: impl FnOnce(StyleOverrideBuilder) -> StyleOverrideBuilder) -> Self {
                 ensure_states(&mut self.common).drag_over = Some(f(StyleOverrideBuilder::new()).build()); self
             }
+            pub fn dragging(mut self, f: impl FnOnce(StyleOverrideBuilder) -> StyleOverrideBuilder) -> Self {
+                ensure_states(&mut self.common).dragging = Some(f(StyleOverrideBuilder::new()).build()); self
+            }
             pub fn translate(mut self, x: impl IntoValF64, y: impl IntoValF64) -> Self {
                 self.common.translate = Some(TranslateVal { x: x.into_val_f64(), y: y.into_val_f64() }); self
             }
             pub fn z_order(mut self, z: impl IntoValF64) -> Self {
                 self.common.z_order = Some(z.into_val_f64()); self
+            }
+            pub fn drag(mut self, drag: impl IntoDragConfig) -> Self {
+                self.common.drag = Some(drag.into_drag_config()); self
             }
         })*
     };

@@ -519,6 +519,7 @@ public sealed class Thing3ParityTests
             .ToArray();
         var expectedAuthoringNs = new[]
         {
+            "DragSpec",
             "NodeBuilder",
             "PathBuilder",
             "ProviderSurface",

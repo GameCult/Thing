@@ -22,6 +22,7 @@ import {
   type DimensionVal,
   type Direction,
   type Display,
+  type DragConfig,
   type DropShadow,
   type Edges,
   type FillPaint,
@@ -59,6 +60,7 @@ import {
   type StrokeJoin,
   type StyleOverride,
   type SurfaceDocument,
+  type TranslateVal,
   type WidgetManifest,
   type WidgetSpan,
 } from "../gen/index";
@@ -136,6 +138,21 @@ export interface StyleOverrideInput {
   readonly cursor?: CursorName;
 }
 
+export type TranslateInput =
+  | TranslateVal
+  | readonly [ValF64Input, ValF64Input]
+  | { readonly x: ValF64Input; readonly y: ValF64Input };
+
+export interface DragInput {
+  readonly payload: ValStringInput;
+  readonly onDrop: CommandInput;
+  readonly hideOffSurface?: boolean;
+  readonly thresholdPx?: number;
+  readonly ghostOpacity?: number | null;
+  readonly onDragStart?: CommandInput | null;
+  readonly onCancel?: CommandInput | null;
+}
+
 export interface NodeCommonInput {
   readonly id?: string;
   readonly visible?: ValBoolInput;
@@ -149,6 +166,10 @@ export interface NodeCommonInput {
   readonly focus?: StyleOverrideInput;
   readonly disabled?: StyleOverrideInput;
   readonly dragOver?: StyleOverrideInput;
+  readonly dragging?: StyleOverrideInput;
+  readonly translate?: TranslateInput;
+  readonly zOrder?: ValF64Input;
+  readonly drag?: DragConfig | DragInput;
 }
 
 export type EdgesInput =
@@ -323,16 +344,38 @@ function buildStyleOverride(input: StyleOverrideInput): StyleOverride {
   };
 }
 
+function resolveTranslate(input?: TranslateInput): TranslateVal | null {
+  if (input === undefined) return null;
+  if (Array.isArray(input)) {
+    return { x: toValF64(input[0]), y: toValF64(input[1]) };
+  }
+  const obj = input as { readonly x: ValF64Input; readonly y: ValF64Input };
+  return { x: toValF64(obj.x), y: toValF64(obj.y) };
+}
+
+function resolveDragConfig(input?: DragConfig | DragInput): DragConfig | null {
+  if (input === undefined) return null;
+  return {
+    payload: toValString(input.payload),
+    hideOffSurface: input.hideOffSurface ?? false,
+    thresholdPx: assertNonNegF64(input.thresholdPx ?? 4.0),
+    onDrop: toCommandRef(input.onDrop),
+    ghostOpacity: input.ghostOpacity != null ? assertOpacity(input.ghostOpacity) : null,
+    onDragStart: input.onDragStart != null ? toCommandRef(input.onDragStart) : null,
+    onCancel: input.onCancel != null ? toCommandRef(input.onCancel) : null,
+  };
+}
+
 function buildCommon(input: NodeCommonInput): NodeCommon {
   const states: InteractionStyles | null =
-    input.hover || input.active || input.focus || input.disabled || input.dragOver
+    input.hover || input.active || input.focus || input.disabled || input.dragOver || input.dragging
       ? {
           hover: input.hover ? buildStyleOverride(input.hover) : null,
           active: input.active ? buildStyleOverride(input.active) : null,
           focus: input.focus ? buildStyleOverride(input.focus) : null,
           disabled: input.disabled ? buildStyleOverride(input.disabled) : null,
           dragOver: input.dragOver ? buildStyleOverride(input.dragOver) : null,
-          dragging: null,
+          dragging: input.dragging ? buildStyleOverride(input.dragging) : null,
         }
       : null;
 
@@ -345,9 +388,9 @@ function buildCommon(input: NodeCommonInput): NodeCommon {
     hitMode: resolveHitMode(input.hitMode),
     cursor: resolveCursor(input.cursor),
     states,
-    translate: null,
-    zOrder: null,
-    drag: null,
+    translate: resolveTranslate(input.translate),
+    zOrder: input.zOrder !== undefined ? toValF64(input.zOrder) : null,
+    drag: resolveDragConfig(input.drag),
   };
 }
 
@@ -688,6 +731,7 @@ export const ui = {
     readonly step: number;
     readonly value: ValF64Input;
     readonly commit: CommandInput;
+    readonly onScrub?: CommandInput | null;
   }): Node {
     return {
       kind: "Slider",
@@ -697,7 +741,7 @@ export const ui = {
       step: assertNonNegF64(opts.step),
       value: toValF64(opts.value),
       commit: toCommandRef(opts.commit),
-      onScrub: null,
+      onScrub: opts.onScrub != null ? toCommandRef(opts.onScrub) : null,
     };
   },
 
@@ -707,6 +751,7 @@ export const ui = {
     readonly initial?: ValStringInput;
     readonly multiline?: boolean;
     readonly inputKind?: InputKind["kind"];
+    readonly onChange?: CommandInput | null;
   }): Node {
     return {
       kind: "TextInput",
@@ -716,7 +761,7 @@ export const ui = {
       placeholder: toValString(opts.placeholder ?? ""),
       initial: toValString(opts.initial ?? ""),
       submit: toCommandRef(opts.submit),
-      onChange: null,
+      onChange: opts.onChange != null ? toCommandRef(opts.onChange) : null,
     };
   },
 
@@ -862,6 +907,14 @@ export const ui = {
   slot(paramOrName: string | ParamRef): Node {
     const name = typeof paramOrName === "string" ? paramOrName : paramOrName.name;
     return { kind: "Slot", param: { name } };
+  },
+
+  translate(x: ValF64Input, y: ValF64Input): TranslateVal {
+    return { x: toValF64(x), y: toValF64(y) };
+  },
+
+  drag(input: DragConfig | DragInput): DragConfig {
+    return resolveDragConfig(input)!;
   },
 
   // PathOp builders

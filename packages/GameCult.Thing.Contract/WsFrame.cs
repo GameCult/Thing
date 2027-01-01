@@ -159,6 +159,12 @@ public abstract class ThingWsFrame
 
     public abstract byte Tag { get; }
 
+    public static RecordPayload EncodeDragEvent(DragEventPayload payload) =>
+        (payload ?? throw new ArgumentNullException(nameof(payload))).Encode();
+
+    public static DragEventPayload DecodeDragEvent(RecordPayload payload) =>
+        DragEventPayload.Decode(payload);
+
     /// <summary>Encodes <paramref name="frame"/> into its canonical binary WebSocket envelope.</summary>
     public static byte[] Encode(ThingWsFrame frame)
     {

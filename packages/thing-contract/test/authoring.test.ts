@@ -9,15 +9,19 @@ import {
   encodeDocumentPayload,
 } from "@gamecult/cultcache-ts";
 import {
+  DRAG_EVENT_SCHEMA,
   EMPTY_PAYLOAD_SCHEMA,
   CommandResult,
   commandInvocationDocument,
   commandResultDocument,
+  decodeDragEvent,
   decodeWsFrame,
+  encodeDragEvent,
   encodeSchemaCatalogMembers,
   encodeWsFrame,
   surfaceDocumentDocument,
   type CommandInvocation,
+  type DragEventPayload,
   type WsFrame,
 } from "../src/index";
 import {
@@ -958,4 +962,116 @@ test("serveWidget maxClients recovers slots on TCP FIN, abrupt destroy, and WS 0
   } finally {
     await server.close();
   }
+});
+
+interface HudTelemetry {
+  readonly ScreenX: number;
+  readonly ScreenY: number;
+  readonly SortDepth: number;
+  readonly SearchQuery: string;
+  readonly MasterVolume: number;
+  readonly ItemId: string;
+}
+
+test("H2b-bridge authoring (translate, zOrder, drag, dragging, onChange, onScrub), DragEventPayload, and 3-language parity", () => {
+  const hud = ui.state<HudTelemetry>("aetheria.hud.v1", "hud:main", { provider: "aetheria.hud" });
+
+  const surface = ui.surface({
+    providerId: "aetheria.hud",
+    label: "h2b_parity",
+    version: 1,
+    title: "H2b Parity",
+    commands: [
+      "search.submit",
+      "search.change",
+      "vol.commit",
+      "vol.scrub",
+      { id: "inv.drag_start", payloadSchema: DRAG_EVENT_SCHEMA },
+      { id: "inv.drop", payloadSchema: DRAG_EVENT_SCHEMA },
+      { id: "inv.drag_cancel", payloadSchema: DRAG_EVENT_SCHEMA },
+    ],
+    root: ui.col([
+      ui.box({
+        position: "Absolute",
+        translate: [bind(hud, "ScreenX"), bind(hud, "ScreenY")],
+        zOrder: bind(hud, "SortDepth"),
+        hitMode: "ignore",
+        bg: hex("#0f172a"),
+      }),
+      ui.textInput({
+        initial: bind(hud, "SearchQuery"),
+        submit: "search.submit",
+        placeholder: "Search...",
+        onChange: "search.change",
+      }),
+      ui.slider({
+        min: 0.0,
+        max: 1.0,
+        step: 0.01,
+        value: bind(hud, "MasterVolume"),
+        commit: "vol.commit",
+        onScrub: "vol.scrub",
+      }),
+      ui.box({
+        hitMode: "dropTarget",
+        dragging: { opacity: 0.4 },
+        dragOver: { border: { width: 2, fill: hex("#38bdf8") } },
+        drag: {
+          payload: bind(hud, "ItemId"),
+          hideOffSurface: true,
+          thresholdPx: 4.0,
+          ghostOpacity: 0.6,
+          onDragStart: "inv.drag_start",
+          onDrop: "inv.drop",
+          onCancel: "inv.drag_cancel",
+        },
+      }),
+    ]),
+  });
+
+  const actualHex = Buffer.from(documentPayloadBytes(encodeDocumentPayload(surfaceDocumentDocument, surface))).toString("hex");
+  const expectedH2bParityHex =
+    "97ac61657468657269612e687564aa6832625f70617269747901aa483262205061726974799200979ba26e30920091c3920091cb3ff0000000000000c0c0920090920090c0c0c0c0dc001a92009092019092009092920091920091cb0000000000000000920091920091cb000000000000000094920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb000000000000000094920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb000000000000000092920390920390929203909203909292039092039092009094c0c0c0c0920090920490920090920090920190cb0000000000000000cb3ff00000000000009203909090920090920390920390010194c0c094920091cb0000000000000000920091cb0000000000000000920091cb0000000000000000920091cb0000000000000000c0920090949200979ba26e31920091c3920091cb3ff0000000000000c0c0920190920090c092920193920093ac61657468657269612e687564af61657468657269612e6875642e7631a86875643a6d61696e9191920091a753637265656e58c0920193920093ac61657468657269612e687564af61657468657269612e6875642e7631a86875643a6d61696e9191920091a753637265656e59c0920193920093ac61657468657269612e687564af61657468657269612e6875642e7631a86875643a6d61696e9191920091a9536f72744465707468c0c0dc001a92009092019092009092920091920091cb0000000000000000920091920091cb000000000000000094920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb000000000000000094920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb000000000000000092920390920390929203909203909292039092039092019094c0c0c0c0920090920490920090920090920190cb0000000000000000cb3ff000000000000092039090909200909203909203900101949200919201940f172accffc094920091cb0000000000000000920091cb0000000000000000920091cb0000000000000000920091cb0000000000000000c092009090c0c09206979ba26e32920091c3920091cb3ff0000000000000c0c0920090920090c0c0c0c0c2920090920091a95365617263682e2e2e920193920093ac61657468657269612e687564af61657468657269612e6875642e7631a86875643a6d61696e9191920091ab5365617263685175657279c0920091ad7365617263682e7375626d6974920091ad7365617263682e6368616e67659205979ba26e33920091c3920091cb3ff0000000000000c0c0920090920090c0c0c0c0cb0000000000000000cb3ff0000000000000cb3f847ae147ae147b920193920093ac61657468657269612e687564af61657468657269612e6875642e7631a86875643a6d61696e9191920091ac4d6173746572566f6c756d65c0920091aa766f6c2e636f6d6d6974920091a9766f6c2e73637275629200979ba26e34920091c3920091cb3ff0000000000000c0c092029092009096c0c0c0c099c09292009192019438ccbdccf8ccffcb4000000000000000c0c0c0c0c0c0c099c0c0c0c0cb3fd999999999999ac0c0c0c0c0c097920193920093ac61657468657269612e687564af61657468657269612e6875642e7631a86875643a6d61696e9191920091a64974656d4964c0c3cb4010000000000000920091a8696e762e64726f70cb3fe3333333333333920091ae696e762e647261675f7374617274920091af696e762e647261675f63616e63656cdc001a92009092019092009092920091920091cb0000000000000000920091920091cb000000000000000094920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb000000000000000094920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb000000000000000092920390920390929203909203909292039092039092009094c0c0c0c0920090920490920090920090920190cb0000000000000000cb3ff00000000000009203909090920090920390920390010194c0c094920091cb0000000000000000920091cb0000000000000000920091cb0000000000000000920091cb0000000000000000c092009090c0c0c0c09794ad7365617263682e7375626d6974b867616d6563756c742e7468696e67332e656d7074792e763190c094ad7365617263682e6368616e6765b867616d6563756c742e7468696e67332e656d7074792e763190c094aa766f6c2e636f6d6d6974b867616d6563756c742e7468696e67332e656d7074792e763190c094a9766f6c2e7363727562b867616d6563756c742e7468696e67332e656d7074792e763190c094ae696e762e647261675f7374617274bd67616d6563756c742e7468696e67332e647261675f6576656e742e763190c094a8696e762e64726f70bd67616d6563756c742e7468696e67332e647261675f6576656e742e763190c094af696e762e647261675f63616e63656cbd67616d6563756c742e7468696e67332e647261675f6576656e742e763190c090";
+  assert.equal(actualHex, expectedH2bParityHex);
+
+  const pathDrag = ui.path({
+    width: 24,
+    height: 24,
+    translate: ui.translate(1, 2),
+    zOrder: 3,
+    dragging: { opacity: 0.5 },
+    drag: ui.drag({ payload: "badge", onDrop: "drop" }),
+    ops: [ui.circle(12, 12, 10)],
+  });
+  assert.equal(pathDrag.kind, "Path");
+  if (pathDrag.kind === "Path") {
+    assert.ok(pathDrag.common.translate);
+    assert.ok(pathDrag.common.zOrder);
+    assert.ok(pathDrag.common.drag);
+    assert.ok(pathDrag.common.states?.dragging);
+  }
+
+  const dragEv: DragEventPayload = {
+    phase: { kind: "Drop" },
+    payload: "item:sword",
+    surfaceX: 140,
+    surfaceY: 40,
+    overSurface: true,
+    target: {
+      node: "drop_slot",
+      items: ["slot_0"],
+      x: 100,
+      y: 0,
+      localX: 40,
+      localY: 40,
+      width: 100,
+      height: 80,
+    },
+    modifiers: { shift: true, ctrl: false, alt: false, meta: false },
+  };
+  const encoded = encodeDragEvent(dragEv);
+  assert.equal(encoded.schema, DRAG_EVENT_SCHEMA);
+  assert.deepEqual(decodeDragEvent(encoded), dragEv);
+  assert.throws(() => decodeDragEvent({ schema: "wrong", bytes: encoded.bytes }));
+  assert.throws(() => decodeDragEvent({ schema: DRAG_EVENT_SCHEMA, bytes: new Uint8Array(0) }));
 });
