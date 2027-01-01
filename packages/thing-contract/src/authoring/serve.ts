@@ -35,8 +35,10 @@ import { fieldTypeToCatalogMember, type FieldType, type TypedStateRef } from "./
 const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const MAX_WRITE_BUFFER_BYTES = 16 * 1024 * 1024;
 const MAX_QUEUED_FRAMES = 256;
+const MAX_CONTINUATION_FRAGMENTS = 1024;
 const DEFAULT_PING_INTERVAL_MS = 30_000;
 const DEFAULT_PONG_TIMEOUT_MS = 60_000;
+const DEFAULT_FRAME_TIMEOUT_MS = 15_000;
 const MAX_MEMBER_SLOT = 4096;
 const MAX_IN_FLIGHT_PER_CLIENT = 16;
 
@@ -59,6 +61,7 @@ export interface ServeWidgetOptions {
   readonly path?: string;
   readonly pingIntervalMs?: number;
   readonly pongTimeoutMs?: number;
+  readonly frameTimeoutMs?: number;
   readonly surface?: SurfaceDocument;
   readonly surfaces?: readonly SurfaceDocument[];
   readonly compositions?: readonly CompositionDocument[];
@@ -78,6 +81,7 @@ export interface ServedWidget {
   readonly port: number;
   emit<S extends object>(ref: TypedStateRef<S>, value: S): boolean;
   removeState(schema: string, recordKey: string): void;
+  updateSurface(surface: SurfaceDocument): void;
   close(): Promise<void>;
 }
 
@@ -607,6 +611,10 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
   if (!Number.isFinite(pongTimeoutMs) || pongTimeoutMs <= 0) {
     throw new Error("pongTimeoutMs must be a positive finite number.");
   }
+  const frameTimeoutMs = options.frameTimeoutMs ?? DEFAULT_FRAME_TIMEOUT_MS;
+  if (!Number.isFinite(frameTimeoutMs) || frameTimeoutMs <= 0) {
+    throw new Error("frameTimeoutMs must be a positive finite number.");
+  }
 
   const wsPath = options.path ?? "/ws";
   if (
@@ -632,14 +640,17 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
   }
 
   const startupStamp = new Date().toISOString();
-  const encodedContractFrames: Uint8Array[] = [];
+  const surfaceFrames = new Map<string, Uint8Array>();
+  const otherContractFrames: Uint8Array[] = [];
   for (const s of surfaces) {
-    encodedContractFrames.push(
+    const key = surfaceKey(s.providerId, s.label);
+    surfaceFrames.set(
+      key,
       encodeWsFrame({
         kind: "AdmitContract",
         providerId: options.providerId,
         schemaName: SURFACE_DOCUMENT_SCHEMA_NAME,
-        recordKey: surfaceKey(s.providerId, s.label),
+        recordKey: key,
         storedAt: startupStamp,
         payload: documentPayloadBytes(encodeDocumentPayload(surfaceDocumentDocument, s)),
       }),
@@ -649,7 +660,7 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
     if (c.publisher !== options.providerId) {
       throw new Error(`Composition publisher '${c.publisher}' does not match '${options.providerId}'.`);
     }
-    encodedContractFrames.push(
+    otherContractFrames.push(
       encodeWsFrame({
         kind: "AdmitContract",
         providerId: options.providerId,
@@ -664,7 +675,7 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
     if (cat.providerId !== options.providerId) {
       throw new Error(`AssetCatalog providerId '${cat.providerId}' does not match '${options.providerId}'.`);
     }
-    encodedContractFrames.push(
+    otherContractFrames.push(
       encodeWsFrame({
         kind: "AdmitContract",
         providerId: options.providerId,
@@ -693,7 +704,7 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
       }
     : null;
 
-  const primarySurfaceFrame =
+  let primarySurfaceFrame =
     surfaces.length > 0
       ? encodeWsFrame({
           kind: "MountSurface",
@@ -795,13 +806,21 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
     let destroyTimer: ReturnType<typeof setTimeout> | undefined;
     let pingTimer: ReturnType<typeof setInterval> | undefined;
     let pongTimer: ReturnType<typeof setTimeout> | undefined;
+    let frameTimer: ReturnType<typeof setTimeout> | undefined;
     let socketClosed = false;
     let inFlightCommands = 0;
     const isSocketClosed = (): boolean => socketClosed || closingSockets.has(socket);
+    const clearFrameTimer = (): void => {
+      if (frameTimer !== undefined) {
+        clearTimeout(frameTimer);
+        frameTimer = undefined;
+      }
+    };
     const cleanupClient = (): void => {
       clients.delete(socket);
       clientCleanups.delete(cleanupClient);
       pendingFramesBySocket.delete(socket);
+      socket.off("data", handleChunk);
       if (pingTimer !== undefined) {
         clearInterval(pingTimer);
         pingTimer = undefined;
@@ -810,6 +829,7 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
         clearTimeout(pongTimer);
         pongTimer = undefined;
       }
+      clearFrameTimer();
       if (destroyTimer !== undefined) {
         clearTimeout(destroyTimer);
         destroyTimer = undefined;
@@ -845,7 +865,13 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
           return;
         }
       }
-      for (const contractFrame of encodedContractFrames) {
+      for (const contractFrame of surfaceFrames.values()) {
+        if (!sendBinaryWs(socket, contractFrame, clients)) {
+          cleanupClient();
+          return;
+        }
+      }
+      for (const contractFrame of otherContractFrames) {
         if (!sendBinaryWs(socket, contractFrame, clients)) {
           cleanupClient();
           return;
@@ -974,11 +1000,11 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
           return;
         }
         if (len === 126) {
-          if (pendingLen < 4) return;
+          if (pendingLen < 4) break;
           len = peekUInt16BE(2);
           offset = 4;
         } else if (len === 127) {
-          if (pendingLen < 10) return;
+          if (pendingLen < 10) break;
           const bigLen = peekUInt64BE(2);
           if (bigLen > BigInt(MAX_WS_FRAME_BYTES)) {
             failSocket(1009, "WS frame too large");
@@ -993,7 +1019,7 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
           return;
         }
         if (pendingLen < offset + 4 + len) {
-          return;
+          break;
         }
 
         consumeBytes(offset);
@@ -1059,6 +1085,10 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
             failSocket(1002, "RFC 6455 violation: unexpected continuation frame");
             return;
           }
+          if (fragChunks.length >= MAX_CONTINUATION_FRAGMENTS) {
+            failSocket(1009, "too many continuation fragments");
+            return;
+          }
           fragBytes += payload.length;
           if (fragBytes > MAX_WS_FRAME_BYTES) {
             failSocket(1009, "WS message too large");
@@ -1073,6 +1103,7 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
           fragOpcode = null;
           fragChunks = [];
           fragBytes = 0;
+          clearFrameTimer();
 
           if (msgOpcode !== 0x02) {
             failSocket(1002, "Binary frames only");
@@ -1117,6 +1148,20 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
             .finally(() => {
               inFlightCommands--;
             });
+        }
+      }
+
+      if (!isSocketClosed()) {
+        if (pendingLen > 0 || fragOpcode !== null) {
+          if (frameTimer === undefined) {
+            frameTimer = setTimeout(() => {
+              frameTimer = undefined;
+              failSocket(1008, "frame timeout");
+            }, frameTimeoutMs);
+            frameTimer.unref?.();
+          }
+        } else {
+          clearFrameTimer();
         }
       }
     };
@@ -1330,6 +1375,33 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
     for (const client of clients) sendBinaryWs(client, frameBytes, clients);
   };
 
+  const updateSurface = (surface: SurfaceDocument): void => {
+    if (surface.providerId !== options.providerId) {
+      throw new Error(
+        `Surface providerId '${surface.providerId}' does not match '${options.providerId}'.`,
+      );
+    }
+    const key = surfaceKey(surface.providerId, surface.label);
+    const frameBytes = encodeWsFrame({
+      kind: "AdmitContract",
+      providerId: options.providerId,
+      schemaName: SURFACE_DOCUMENT_SCHEMA_NAME,
+      recordKey: key,
+      storedAt: new Date().toISOString(),
+      payload: documentPayloadBytes(encodeDocumentPayload(surfaceDocumentDocument, surface)),
+    });
+    surfaceFrames.set(key, frameBytes);
+    publishedSurfaceKeys.add(key);
+    if (primarySurfaceFrame === null) {
+      primarySurfaceFrame = encodeWsFrame({
+        kind: "MountSurface",
+        providerId: options.providerId,
+        surfaceKey: key,
+      });
+    }
+    for (const client of clients) sendBinaryWs(client, frameBytes, clients);
+  };
+
   let pollTimer: NodeJS.Timeout | null = null;
   let polling = false;
   if (options.poll) {
@@ -1377,5 +1449,5 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
     await new Promise<void>((resolve) => server.close(() => resolve()));
   };
 
-  return { url, port: actualPort, emit, removeState, close };
+  return { url, port: actualPort, emit, removeState, updateSurface, close };
 }

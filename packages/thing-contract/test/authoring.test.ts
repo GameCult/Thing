@@ -2791,3 +2791,193 @@ test("serveWidget H9a: default /ws path, clean HTTP rejection flush, MAX_QUEUED_
     await keepaliveServer.close();
   }
 });
+
+test("serveWidget H10a: continuation-fragment cap, partial-frame assembly timeout, and updateSurface", async () => {
+  const surface1 = ui.surface({
+    providerId: "demo.h10a",
+    label: "main",
+    version: 1,
+    title: "H10a V1",
+    commands: ["act"],
+    root: ui.col([ui.text("v1")]),
+  });
+
+  // Invalid frameTimeoutMs rejected
+  for (const badTimeout of [0, -10, Number.NaN, Number.POSITIVE_INFINITY]) {
+    await assert.rejects(() =>
+      serveWidget({
+        providerId: "demo.h10a",
+        bind: { host: "127.0.0.1", port: 0 },
+        frameTimeoutMs: badTimeout,
+        surface: surface1,
+      }),
+    );
+  }
+
+  const server = await serveWidget({
+    providerId: "demo.h10a",
+    bind: { host: "127.0.0.1", port: 0 },
+    maxClients: 1,
+    frameTimeoutMs: 100,
+    surface: surface1,
+    onCommand: (inv) => CommandResult.completed(inv, 1, 2, false, null),
+  });
+
+  try {
+    const key = crypto.randomBytes(16).toString("base64");
+
+    // 1. Sending >1024 1-byte continuation frames is rejected (1009) and frees the maxClients=1 slot.
+    const fragFrames: Buffer[] = [buildMaskedClientWsFrame(0x02, Uint8Array.of(0x10))];
+    for (let i = 0; i < 1025; i++) {
+      fragFrames.push(buildMaskedClientWsFrame(0x00, Uint8Array.of(0x01)));
+    }
+    const fragCloseCode = await rawWsConnectExpectCloseCode(server.port, "/ws", fragFrames);
+    assert.equal(fragCloseCode, 1009);
+
+    // Slot is freed immediately (next upgrade returns 101, not 503).
+    // 2. Sending a partial frame header/payload and stalling past frameTimeoutMs=100ms closes cleanly (1008)
+    //    and frees the maxClients=1 slot.
+    const partialCloseCode = await new Promise<number>((resolve, reject) => {
+      const s = net.connect(server.port, "127.0.0.1");
+      let upgraded = false;
+      let rx = Buffer.alloc(0);
+      const timer = setTimeout(() => {
+        s.destroy();
+        reject(new Error("Timed out waiting for partial-frame timeout close"));
+      }, 3000);
+      s.on("connect", () => {
+        const k = crypto.randomBytes(16).toString("base64");
+        s.write(
+          `GET /ws HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${k}\r\nSec-WebSocket-Version: 13\r\n\r\n`,
+        );
+      });
+      s.on("data", (d) => {
+        rx = Buffer.concat([rx, d]);
+        if (!upgraded) {
+          const end = rx.indexOf("\r\n\r\n");
+          if (end < 0) return;
+          upgraded = true;
+          rx = rx.subarray(end + 4);
+          // Send masked binary frame header claiming 16 bytes, but only deliver 2 bytes of payload.
+          const partial = Buffer.concat([
+            Buffer.from([0x82, 0x80 | 16]),
+            crypto.randomBytes(4),
+            Buffer.from([0xaa, 0xbb]),
+          ]);
+          s.write(partial);
+        }
+        while (rx.length >= 2) {
+          const op = rx[0] & 0x0f;
+          let len = rx[1] & 0x7f;
+          let off = 2;
+          if (len === 126) {
+            if (rx.length < 4) return;
+            len = rx.readUInt16BE(2);
+            off = 4;
+          } else if (len === 127) {
+            if (rx.length < 10) return;
+            len = Number(rx.readBigUInt64BE(2));
+            off = 10;
+          }
+          if (rx.length < off + len) return;
+          const payload = rx.subarray(off, off + len);
+          rx = rx.subarray(off + len);
+          if (op === 0x08) {
+            clearTimeout(timer);
+            s.destroy();
+            resolve(payload.length >= 2 ? payload.readUInt16BE(0) : 1005);
+            return;
+          }
+        }
+      });
+      s.on("error", (err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+    });
+    assert.equal(partialCloseCode, 1008);
+
+    // Wait briefly for socket cleanup and verify slot is freed by connecting a live WebSocket!
+    let liveWs: WebSocket | null = null;
+    for (let attempt = 0; attempt < 20; attempt++) {
+      try {
+        const candidate = new WebSocket(server.url);
+        await new Promise<void>((res, rej) => {
+          candidate.addEventListener("open", () => res(), { once: true });
+          candidate.addEventListener("error", rej, { once: true });
+        });
+        liveWs = candidate;
+        break;
+      } catch {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+    }
+    assert.ok(liveWs, "partial-frame timeout must free maxClients slot");
+    const nextLive = createFrameQueue(liveWs);
+    // Initial burst: 1x AdmitContract(surface1) + 1x MountSurface = 2 frames
+    const init0 = await nextLive();
+    const init1 = await nextLive();
+    assert.equal(init0.kind, "AdmitContract");
+    assert.equal(init1.kind, "MountSurface");
+
+    // Verify completed frames clear the timer and survive well past frameTimeoutMs (100ms)
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(liveWs.readyState, WebSocket.OPEN);
+
+    // 3. updateSurface rejects mismatched providerId without mutating, then broadcasts 0x02 live
+    //    AND serves the updated surface on subsequent connect!
+    const foreignSurface = ui.surface({
+      providerId: "other.provider",
+      label: "main",
+      version: 2,
+      title: "Wrong",
+      root: ui.col([ui.text("bad")]),
+    });
+    assert.throws(() => server.updateSurface(foreignSurface));
+
+    const surface2 = ui.surface({
+      providerId: "demo.h10a",
+      label: "main",
+      version: 2,
+      title: "H10a V2",
+      commands: ["act"],
+      root: ui.col([ui.text("v2-updated")]),
+    });
+    server.updateSurface(surface2);
+
+    const liveUpdate = await nextLive();
+    assert.equal(liveUpdate.kind, "AdmitContract");
+    if (liveUpdate.kind === "AdmitContract") {
+      assert.equal(liveUpdate.recordKey, "thing:surface:demo.h10a.main");
+      const decoded = decodeDocumentPayload(surfaceDocumentDocument, documentPayloadFromBytes(liveUpdate.payload));
+      assert.equal(decoded.version, 2);
+      assert.equal(decoded.title, "H10a V2");
+    }
+
+    liveWs.close();
+    await new Promise((r) => setTimeout(r, 30));
+
+    // Subsequent client receives surface2 (version 2) in its initial snapshot!
+    const secondWs = new WebSocket(server.url);
+    const nextSecond = createFrameQueue(secondWs);
+    await new Promise<void>((res, rej) => {
+      secondWs.addEventListener("open", () => res(), { once: true });
+      secondWs.addEventListener("error", rej, { once: true });
+    });
+    const snapSurface = await nextSecond();
+    assert.equal(snapSurface.kind, "AdmitContract");
+    if (snapSurface.kind === "AdmitContract") {
+      const decoded = decodeDocumentPayload(surfaceDocumentDocument, documentPayloadFromBytes(snapSurface.payload));
+      assert.equal(decoded.version, 2);
+      assert.equal(decoded.title, "H10a V2");
+    }
+    const snapMount = await nextSecond();
+    assert.equal(snapMount.kind, "MountSurface");
+    secondWs.close();
+
+    // Ensure key variable used cleanly (no lint/TS unused warnings)
+    assert.ok(key.length > 0);
+  } finally {
+    await server.close();
+  }
+});
