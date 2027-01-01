@@ -30,7 +30,7 @@ import {
 } from "../gen/index";
 import { assetCatalogKey, compositionKey, providerOfSurfaceKey, resultKey, surfaceKey } from "../keys";
 import { encodeStateValues, encodeWsFrame, decodeWsFrame, MAX_WS_FRAME_BYTES } from "../ws";
-import type { TypedStateRef } from "./state";
+import { fieldTypeToCatalogMember, type FieldType, type TypedStateRef } from "./state";
 
 const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
@@ -89,17 +89,8 @@ function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
   return true;
 }
 
-function inferTypeName(value: unknown): string {
-  if (typeof value === "string") return "System.String";
-  if (typeof value === "boolean") return "System.Boolean";
-  if (typeof value === "number") return Number.isInteger(value) ? "System.Int64" : "System.Double";
-  if (value instanceof Uint8Array) return "System.Byte[]";
-  return "System.Object";
-}
-
 function buildStateSchema<S extends object>(
   ref: TypedStateRef<S>,
-  sample?: S,
 ): { members: readonly CultCacheSchemaCatalogMember[]; encode: (value: object) => Uint8Array } {
   if (ref.codec) {
     const codec = ref.codec;
@@ -118,37 +109,38 @@ function buildStateSchema<S extends object>(
     };
   }
 
-  const fieldOrder = ref.fields
-    ? [...ref.fields]
-    : ref.members
-      ? [...ref.members].sort((a, b) => a.slot - b.slot).map((m) => m.memberName)
-      : sample
-        ? Object.keys(sample)
-        : [];
-  if (fieldOrder.length === 0) {
-    throw new Error(`State schema '${ref.schema}' has no declared fields or initial sample properties.`);
+  if (ref.fields) {
+    const entries = Object.entries(ref.fields) as [string, FieldType][];
+    if (entries.length === 0) {
+      throw new Error(`State schema '${ref.schema}' has empty 'fields' map.`);
+    }
+    const fieldOrder = entries.map(([name]) => name);
+    const members: readonly CultCacheSchemaCatalogMember[] =
+      ref.members ?? entries.map(([name, ft], slot) => fieldTypeToCatalogMember(slot, name, ft));
+
+    return {
+      members,
+      encode: (value) => {
+        const record = value as Record<string, unknown>;
+        return encodeStateValues(fieldOrder.map((name) => record[name]));
+      },
+    };
   }
 
-  const members: readonly CultCacheSchemaCatalogMember[] =
-    ref.members ??
-    fieldOrder.map((name, slot) => ({
-      slot,
-      memberName: name,
-      typeName: sample ? inferTypeName((sample as Record<string, unknown>)[name]) : "System.Object",
-      isReference: false,
-      isMany: false,
-      targetSchemaName: null,
-      isName: false,
-      indexAlias: null,
-    }));
+  if (ref.members && ref.members.length > 0) {
+    const fieldOrder = [...ref.members].sort((a, b) => a.slot - b.slot).map((m) => m.memberName);
+    return {
+      members: ref.members,
+      encode: (value) => {
+        const record = value as Record<string, unknown>;
+        return encodeStateValues(fieldOrder.map((name) => record[name]));
+      },
+    };
+  }
 
-  return {
-    members,
-    encode: (value) => {
-      const record = value as Record<string, unknown>;
-      return encodeStateValues(fieldOrder.map((name) => record[name]));
-    },
-  };
+  throw new Error(
+    `State schema '${ref.schema}' must declare explicit 'fields', 'members', or 'codec' (runtime sample inference is not supported).`,
+  );
 }
 
 function buildServerWsFrame(opcode: number, payload: Uint8Array): Buffer {
@@ -281,7 +273,7 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
     const compositeKey = `${ref.schema}\0${ref.key}`;
     let reg = states.get(compositeKey);
     if (!reg) {
-      const built = buildStateSchema(ref, value);
+      const built = buildStateSchema(ref);
       stateSchemas.set(ref.schema, built.members);
       reg = {
         schema: ref.schema,

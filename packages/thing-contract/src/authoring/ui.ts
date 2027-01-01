@@ -82,6 +82,7 @@ import {
   type DimInput,
   type FillInput,
   type ParamRef,
+  type SeriesInput,
   type StaticFillInput,
   type ValBoolInput,
   type ValF64Input,
@@ -256,14 +257,19 @@ export interface TextInput extends NodeCommonInput {
 }
 
 export interface PlotSeriesInput {
-  readonly series: Bind;
+  readonly series: SeriesInput;
   readonly mark?: PlotMark["kind"];
   readonly strokePaint?: FillInput | null;
   readonly fillPaint?: FillInput | null;
   readonly strokeWidth?: ValF64Input | null;
 }
 
-function toPlotSeries(s: PlotSeriesInput): PlotSeries {
+function isBuiltPlotSeries(s: PlotSeries | PlotSeriesInput): s is PlotSeries {
+  return typeof (s as PlotSeries).mark === "object" && (s as PlotSeries).mark !== null;
+}
+
+function toPlotSeries(s: PlotSeries | PlotSeriesInput): PlotSeries {
+  if (isBuiltPlotSeries(s)) return s;
   return {
     series: s.series,
     mark: { kind: s.mark ?? "Line" },
@@ -943,7 +949,7 @@ export const ui = {
   },
 
   plot(opts: NodeCommonInput & {
-    readonly series: Bind;
+    readonly series: SeriesInput;
     readonly mark?: PlotMark["kind"];
     readonly xMin?: number | null;
     readonly xMax?: number | null;
@@ -960,7 +966,7 @@ export const ui = {
     readonly guides?: ColorInput | null;
     readonly guideColor?: ColorInput | null;
     readonly peakMarker?: boolean | null;
-    readonly extraSeries?: readonly PlotSeriesInput[] | null;
+    readonly extraSeries?: readonly (PlotSeries | PlotSeriesInput)[] | null;
   }): Node {
     const guide = opts.guides !== undefined ? opts.guides : opts.guideColor;
     return {

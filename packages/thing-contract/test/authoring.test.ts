@@ -25,13 +25,31 @@ import {
   type WsFrame,
 } from "../src/index";
 import {
+  asColor,
   bind,
+  eqNum,
+  eqStr,
+  formatAffix,
+  formatDuration,
+  formatNumber,
+  formatTimestamp,
+  fr,
+  gt,
+  gte,
   hex,
+  itemBind,
   linearGrad,
+  lt,
+  lte,
+  mapRange,
+  neqNum,
+  neqStr,
   pct,
+  px,
   radialGrad,
   rgba,
   serveWidget,
+  thresholdColor,
   ui,
 } from "../src/authoring/index";
 
@@ -42,6 +60,14 @@ interface HostTelemetry {
   readonly ArcEnd: number;
   readonly TopPx: number;
 }
+
+const HOST_FIELDS = {
+  CpuPct: "f64",
+  BarHex: "string",
+  StatusLabel: "string",
+  ArcEnd: "f64",
+  TopPx: "f64",
+} as const;
 
 function createFrameQueue(ws: WebSocket): () => Promise<WsFrame> {
   const queue: WsFrame[] = [];
@@ -85,7 +111,7 @@ test("slim TS authoring builds and round-trips live Thing 3 surface and WsFrame 
         width: pct(bind(host, "CpuPct")),
         height: 10,
         bg: bind(host, "BarHex"),
-        inset: { top: bind(host, "TopPx"), left: pct(5) },
+        inset: { top: px(bind(host, "TopPx")), left: pct(5) },
         hitMode: "dropTarget",
         hover: { bg: hex("#1e293b"), cursor: "grabbing" },
         active: { opacity: 0.75, cursor: "pointer" },
@@ -274,7 +300,10 @@ test("cross-language authoring defaults and deterministic pre-order IDs match Ru
 });
 
 test("serveWidget loopback WebSocket serves once, byte-diffs emit, and routes 0x10 commands", async () => {
-  const host = ui.state<HostTelemetry>("ygg.host.v1", "host:main", { provider: "ygg.dash" });
+  const host = ui.state<HostTelemetry>("ygg.host.v1", "host:main", {
+    provider: "ygg.dash",
+    fields: HOST_FIELDS,
+  });
   const surface = ui.surface({
     providerId: "ygg.dash",
     label: "host",
@@ -479,8 +508,14 @@ async function rawWsConnectExpectCloseCode(
 }
 
 test("serveWidget resilience: loopback guard, exact path, malformed frames, RFC 6455, poll rejection, schema dedup", async () => {
-  const host1 = ui.state<HostTelemetry>("ygg.host.v1", "host:main", { provider: "ygg.dash" });
-  const host2 = ui.state<HostTelemetry>("ygg.host.v1", "host:secondary", { provider: "ygg.dash" });
+  const host1 = ui.state<HostTelemetry>("ygg.host.v1", "host:main", {
+    provider: "ygg.dash",
+    fields: HOST_FIELDS,
+  });
+  const host2 = ui.state<HostTelemetry>("ygg.host.v1", "host:secondary", {
+    provider: "ygg.dash",
+    fields: HOST_FIELDS,
+  });
   const surface = ui.surface({
     providerId: "ygg.dash",
     label: "host",
@@ -1131,7 +1166,11 @@ test("H2c tooltipNode authoring on box/image/button/path resolves auto IDs and r
 });
 
 test("H3a gradientUnits and upgraded plot authoring round-trip cleanly", () => {
-  const host = ui.state<HostTelemetry>("ygg.host.v1", "host:main", { provider: "ygg.dash" });
+  interface PlotTelemetry {
+    readonly Samples: readonly number[];
+    readonly ExtraSamples: readonly number[];
+  }
+  const host = ui.state<PlotTelemetry>("ygg.plot.v1", "plot:main", { provider: "ygg.dash" });
   const surface = ui.surface({
     providerId: "ygg.dash",
     label: "h3a_parity",
@@ -1145,7 +1184,7 @@ test("H3a gradientUnits and upgraded plot authoring round-trip cleanly", () => {
       },
     }, [
       ui.plot({
-        series: bind(host, "CpuPct"),
+        series: bind(host, "Samples"),
         mark: "Area",
         width: pct(100),
         height: 48,
@@ -1157,7 +1196,7 @@ test("H3a gradientUnits and upgraded plot authoring round-trip cleanly", () => {
         peakMarker: true,
         extraSeries: [
           {
-            series: bind(host, "ArcEnd"),
+            series: bind(host, "ExtraSamples"),
             mark: "Line",
             strokePaint: hex("#fbbf24"),
             strokeWidth: 1.5,
@@ -1244,4 +1283,274 @@ test("H3b styleClass, :selected, and TextNode.ellipsis round-trip cleanly", () =
   const encoded = encodeDocumentPayload(surfaceDocumentDocument, surface);
   const decoded = decodeDocumentPayload(surfaceDocumentDocument, encoded);
   assert.deepEqual(decoded, surface);
+});
+
+interface ParityMetrics {
+  readonly Name: string;
+  readonly CpuPct: number;
+  readonly Samples: readonly number[];
+  readonly Mode: string;
+  readonly AlertCount: number;
+}
+
+test("H3d TypedBind<T> compile-time negative assertions and ValueTransform helpers", () => {
+  const metrics = ui.state<ParityMetrics>("demo.metrics.v1", "metrics:main", {
+    provider: "demo.dash",
+    fields: {
+      Name: "string",
+      CpuPct: "f64",
+      Samples: { list: "f64" },
+      Mode: "string",
+      AlertCount: "i64",
+    },
+  });
+
+  // Compile-time @ts-expect-error assertions: verified by tsc -p tsconfig.test.json
+  if (false as boolean) {
+    // @ts-expect-error TypedBind<number> cannot be passed to ui.text without format
+    ui.text(bind(metrics, "CpuPct"));
+    // @ts-expect-error TypedBind<string> cannot be passed to px()
+    px(bind(metrics, "Name"));
+    // @ts-expect-error Bare TypedBind<number> cannot be passed to BoxInput.width without px/pct/fr
+    ui.box({ width: bind(metrics, "CpuPct") });
+    // @ts-expect-error TypedBind<string> cannot be passed to NodeCommonInput.visible
+    ui.box({ visible: bind(metrics, "Name") });
+    // @ts-expect-error TypedBind<number> cannot be passed to SeriesInput
+    ui.plot({ series: bind(metrics, "CpuPct") });
+    // @ts-expect-error TypedBind<number> cannot be passed to Button arg
+    ui.button("Go", "cmd", { arg: bind(metrics, "CpuPct") });
+    // @ts-expect-error TypedBind<number> cannot be passed to TextInput initial
+    ui.textInput({ initial: bind(metrics, "CpuPct"), submit: "cmd" });
+    // @ts-expect-error TypedBind<number> cannot be passed to BoxInput bg without thresholdColor
+    ui.box({ bg: bind(metrics, "CpuPct") });
+  }
+
+  // Positive type-checked transforms, formats, px/pct/fr, itemBind, and mutual exclusion checks
+  const pctDim = pct(bind(metrics, "CpuPct"));
+  const frDim = fr(bind(metrics, "AlertCount"));
+  assert.equal(pctDim.kind, "Percent");
+  assert.equal(frDim.kind, "Fr");
+
+  const dur = formatDuration(bind(metrics, "AlertCount"));
+  const ts = formatTimestamp(bind(metrics, "AlertCount"));
+  const aff = formatAffix(bind(metrics, "Name"), "[", "]");
+  const col = asColor(bind(metrics, "Name"));
+  const itemStr = itemBind<string>("label");
+  assert.equal(dur.format?.kind, "Duration");
+  assert.equal(ts.format?.kind, "Timestamp");
+  assert.equal(aff.format?.kind, "Affix");
+  assert.equal(col.source.kind, "Record");
+  assert.equal(itemStr.source.kind, "Item");
+
+  assert.throws(() => mapRange(formatNumber(bind(metrics, "CpuPct"), 1) as never, 0, 1, 0, 10));
+  assert.throws(() => formatNumber(mapRange(bind(metrics, "CpuPct"), 0, 100, 0, 1), 1));
+  assert.throws(() => gt(mapRange(bind(metrics, "CpuPct"), 0, 100, 0, 1), 0.5));
+  assert.throws(() => thresholdColor(bind(metrics, "CpuPct"), { kind: "Token", name: "accent" }, []));
+
+  assert.equal(gte(bind(metrics, "CpuPct"), 50).transform?.kind, "CompareBool");
+  assert.equal(lt(bind(metrics, "CpuPct"), 50).transform?.kind, "CompareBool");
+  assert.equal(eqNum(bind(metrics, "AlertCount"), 0).transform?.kind, "CompareBool");
+  assert.equal(neqNum(bind(metrics, "AlertCount"), 0).transform?.kind, "CompareBool");
+  assert.equal(eqStr(bind(metrics, "Mode"), "live").transform?.kind, "StringEq");
+  assert.equal(neqStr(bind(metrics, "Mode"), "live").transform?.kind, "StringEq");
+});
+
+test("H3d explicit FieldType catalog emission in serveWidget (no sample-sniffing)", async () => {
+  interface TypedRecord {
+    readonly Label: string;
+    readonly Count: number;
+    readonly Ratio: number;
+    readonly Enabled: boolean;
+    readonly Blob: Uint8Array;
+    readonly Series: readonly number[];
+    readonly Tags: readonly string[];
+  }
+
+  const stateRef = ui.state<TypedRecord>("demo.typed.v1", "typed:1", {
+    provider: "demo.typed",
+    fields: {
+      Label: "string",
+      Count: "i64",
+      Ratio: "f64",
+      Enabled: "bool",
+      Blob: "bytes",
+      Series: { list: "f64" },
+      Tags: { list: "string" },
+    },
+  });
+
+  const unannotated = ui.state<{ A: number }>("demo.unannotated.v1", "u:1", { provider: "demo.typed" });
+  const emptyFields = ui.state<Record<string, unknown>>("demo.empty.v1", "e:1", {
+    provider: "demo.typed",
+    fields: {},
+  });
+
+  const surface = ui.surface({
+    providerId: "demo.typed",
+    label: "typed",
+    version: 1,
+    title: "Typed",
+    root: ui.col([ui.text(bind(stateRef, "Label"))]),
+  });
+
+  await assert.rejects(
+    () =>
+      serveWidget({
+        providerId: "demo.typed",
+        bind: { host: "127.0.0.1", port: 0 },
+        surface,
+        states: [{ ref: unannotated, initial: { A: 0 } }],
+      }),
+    /must declare explicit 'fields', 'members', or 'codec'/,
+  );
+
+  await assert.rejects(
+    () =>
+      serveWidget({
+        providerId: "demo.typed",
+        bind: { host: "127.0.0.1", port: 0 },
+        surface,
+        states: [{ ref: emptyFields, initial: {} }],
+      }),
+    /empty 'fields'/,
+  );
+
+  const server = await serveWidget({
+    providerId: "demo.typed",
+    bind: { host: "127.0.0.1", port: 0 },
+    surface,
+    states: [
+      {
+        ref: stateRef,
+        initial: {
+          Label: "ok",
+          Count: 0,
+          Ratio: 0, // integer 0 at runtime must still emit System.Double via explicit FieldType!
+          Enabled: true,
+          Blob: Uint8Array.of(1, 2),
+          Series: [1.5, 2.5],
+          Tags: ["a", "b"],
+        },
+      },
+    ],
+  });
+
+  const ws = new WebSocket(server.url);
+  const nextFrame = createFrameQueue(ws);
+  try {
+    await new Promise<void>((resolve, reject) => {
+      ws.addEventListener("open", () => resolve(), { once: true });
+      ws.addEventListener("error", (e) => reject(e), { once: true });
+    });
+
+    const cat = await nextFrame();
+    assert.equal(cat.kind, "SchemaCatalog");
+    if (cat.kind === "SchemaCatalog") {
+      assert.equal(cat.schemaName, "demo.typed.v1");
+      assert.deepEqual(
+        cat.members.map((m) => ({
+          slot: m.slot,
+          memberName: m.memberName,
+          typeName: m.typeName,
+          isMany: m.isMany,
+        })),
+        [
+          { slot: 0, memberName: "Label", typeName: "System.String", isMany: false },
+          { slot: 1, memberName: "Count", typeName: "System.Int64", isMany: false },
+          { slot: 2, memberName: "Ratio", typeName: "System.Double", isMany: false },
+          { slot: 3, memberName: "Enabled", typeName: "System.Boolean", isMany: false },
+          { slot: 4, memberName: "Blob", typeName: "System.Byte[]", isMany: false },
+          { slot: 5, memberName: "Series", typeName: "System.Double", isMany: true },
+          { slot: 6, memberName: "Tags", typeName: "System.String", isMany: true },
+        ],
+      );
+    }
+  } finally {
+    ws.close();
+    await server.close();
+  }
+});
+
+test("H3d cross-language parity: TS surface with ValueTransform, Button.arg, StyleClass, :selected, and PlotNode matches C# bytes", () => {
+  const metrics = ui.state<ParityMetrics>("demo.metrics.v1", "metrics:main", {
+    provider: "demo.dash",
+    fields: {
+      Name: "string",
+      CpuPct: "f64",
+      Samples: { list: "f64" },
+      Mode: "string",
+      AlertCount: "i64",
+    },
+  });
+
+  const surface = ui.surface({
+    providerId: "demo.dash",
+    label: "h3d_parity",
+    version: 1,
+    title: "H3d Parity",
+    commands: ["set_mode"],
+    styles: {
+      pill: {
+        base: { cursor: "pointer", bg: hex("#0f172a"), radius: 6.0 },
+        hover: { bg: hex("#1f3b5c") },
+        selected: { border: { width: 1.0, fill: hex("#38bdf8") } },
+      },
+    },
+    root: ui.col(
+      {
+        padding: 12.0,
+        gap: 8.0,
+        width: px(mapRange(bind(metrics, "CpuPct"), 0.0, 100.0, 120.0, 360.0)),
+      },
+      [
+        ui.text(bind(metrics, "Name"), { wrap: false, ellipsis: true }),
+        ui.text(formatNumber(bind(metrics, "CpuPct"), 1, false, "%")),
+        ui.text(formatNumber(bind(metrics, "AlertCount"), 0), {
+          visible: gt(bind(metrics, "AlertCount"), 0),
+        }),
+        ui.plot({
+          series: bind(metrics, "Samples"),
+          mark: "Area",
+          width: pct(100.0),
+          height: px(40.0),
+          strokePaint: thresholdColor(bind(metrics, "CpuPct"), "#38bdf8", [
+            [80.0, "#fbbf24"],
+            [95.0, "#fb7185"],
+          ]),
+          fillPaint: linearGrad(0.0, 0.0, 0.0, 1.0, [
+            [0.0, "#38bdf88c"],
+            [1.0, "#38bdf80a"],
+          ]),
+          strokeWidth: 2.0,
+          glow: { offsetX: 0.0, offsetY: 0.0, blurPx: 5.0, color: rgba(56, 189, 248, 145) },
+          guides: rgba(125, 211, 252, 28),
+          peakMarker: true,
+          extraSeries: [
+            ui.plotSeries({
+              series: bind(metrics, "Samples"),
+              mark: "Line",
+              strokePaint: hex("#fbbf24"),
+              strokeWidth: 1.5,
+            }),
+          ],
+        }),
+        ui.button("Live", "set_mode", {
+          arg: "live",
+          selected: eqStr(bind(metrics, "Mode"), "live"),
+          styleClass: "pill",
+        }),
+        ui.button("Muted", "set_mode", {
+          arg: "muted",
+          selected: neqStr(bind(metrics, "Mode"), "live"),
+          visible: lte(bind(metrics, "CpuPct"), 99.0),
+          styleClass: "pill",
+        }),
+      ],
+    ),
+  });
+
+  const actualHex = Buffer.from(documentPayloadBytes(encodeDocumentPayload(surfaceDocumentDocument, surface))).toString("hex");
+  const expectedCSharpHex =
+    "98a964656d6f2e64617368aa6833645f70617269747901aa483364205061726974799200989da26e30920091c3920091cb3ff0000000000000c0c0920090920090c0c0c0c0c0c0dc001a92009092019092009092920091920091cb4020000000000000920091920091cb402000000000000094920091920091cb4028000000000000920091920091cb4028000000000000920091920091cb4028000000000000920091920091cb402800000000000094920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb000000000000000092920091920194920093a964656d6f2e64617368af64656d6f2e6d6574726963732e7631ac6d6574726963733a6d61696e9191920091a6437075506374c0920095cb0000000000000000cb4059000000000000cb405e000000000000cb4076800000000000c3920390929203909203909292039092039092009094c0c0c0c0920090920490920090920090920190cb0000000000000000cb3ff00000000000009203909090920090920390920390010194c0c094920091cb0000000000000000920091cb0000000000000000920091cb0000000000000000920091cb0000000000000000c09200909692019a9da26e31920091c3920091cb3ff0000000000000c0c0920090920090c0c0c0c0c0c0920194920093a964656d6f2e64617368af64656d6f2e6d6574726963732e7631ac6d6574726963733a6d61696e9191920091a44e616d65c0c0a4626f6479c2c0c29090c0c392019a9da26e32920091c3920091cb3ff0000000000000c0c0920090920090c0c0c0c0c0c0920194920093a964656d6f2e64617368af64656d6f2e6d6574726963732e7631ac6d6574726963733a6d61696e9191920091a643707550637492009301c2a125c0a4626f6479c3c0c29090c0c092019a9da26e33920194920093a964656d6f2e64617368af64656d6f2e6d6574726963732e7631ac6d6574726963733a6d61696e9191920091aa416c657274436f756e74c0920292920090cb0000000000000000920091cb3ff0000000000000c0c0920090920090c0c0c0c0c0c0920194920093a964656d6f2e64617368af64656d6f2e6d6574726963732e7631ac6d6574726963733a6d61696e9191920091aa416c657274436f756e7492009300c2c0c0a4626f6479c3c0c29090c0c0920adc00129da26e34920091c3920091cb3ff0000000000000c0c0920090920090c0c0c0c0c0c094920093a964656d6f2e64617368af64656d6f2e6d6574726963732e7631ac6d6574726963733a6d61696e9191920091a753616d706c6573c0c0920290c0c0c0c0920191920091cb4059000000000000920091920091cb4044000000000000c0c0920091920294920093a964656d6f2e64617368af64656d6f2e6d6574726963732e7631ac6d6574726963733a6d61696e9191920091a6437075506374c09201929438ccbdccf8ccff9292cb405400000000000094ccfbccbf24ccff92cb4057c0000000000094ccfb71cc85ccff920192920095cb0000000000000000cb0000000000000000cb0000000000000000cb3ff0000000000000c09292cb000000000000000092019438ccbdccf8cc8c92cb3ff000000000000092019438ccbdccf80a920091cb400000000000000094920091cb0000000000000000920091cb0000000000000000920091cb401400000000000092019438ccbdccf8cc919201947dccd3ccfc1cc3919594920093a964656d6f2e64617368af64656d6f2e6d6574726963732e7631ac6d6574726963733a6d61696e9191920091a753616d706c6573c0c0920090920091920194ccfbccbf24ccffc0920091cb3ff80000000000009203979da26e35920091c3920091cb3ff0000000000000c0c0920090920090c0c0c0c0920194920093a964656d6f2e64617368af64656d6f2e6d6574726963732e7631ac6d6574726963733a6d61696e9191920091a44d6f6465c0920392a46c697665c2a470696c6c9192019a9da26e36920091c3920091cb3ff0000000000000c0c0920090920090c0c0c0c0c0c0920091a44c697665a4626f6479c3c0c29090c0c0920091a87365745f6d6f6465920091c3c0c0920091a46c6976659203979da26e37920194920093a964656d6f2e64617368af64656d6f2e6d6574726963732e7631ac6d6574726963733a6d61696e9191920091a6437075506374c0920292920390cb4058c00000000000920091cb3ff0000000000000c0c0920090920090c0c0c0c0920194920093a964656d6f2e64617368af64656d6f2e6d6574726963732e7631ac6d6574726963733a6d61696e9191920091a44d6f6465c0920392a46c697665c3a470696c6c9192019a9da26e38920091c3920091cb3ff0000000000000c0c0920090920090c0c0c0c0c0c0920091a54d75746564a4626f6479c3c0c29090c0c0920091a87365745f6d6f6465920091c3c0c0920091a56d75746564c0c0c09194a87365745f6d6f6465b867616d6563756c742e7468696e67332e656d7074792e763190c0909193a470696c6c999200919201940f172accffc094cb4018000000000000cb4018000000000000cb4018000000000000cb4018000000000000c0c0c0c0c092019097999200919201941f3b5cccffc0c0c0c0c0c0c0c0c0c0c0c0c099c09292009192019438ccbdccf8ccffcb3ff0000000000000c0c0c0c0c0c0c0";
+  assert.equal(actualHex, expectedCSharpHex);
 });
