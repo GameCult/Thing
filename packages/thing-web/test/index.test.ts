@@ -1567,6 +1567,7 @@ test("passthrough mode routes unclaimed events to sibling WebGL canvas, manages 
     let lastWheelPrevented = false;
     let lastCtxPrevented = false;
     webglCanvas.addEventListener("pointerdown", () => webglEvents.push("down"));
+    webglCanvas.addEventListener("pointermove", () => webglEvents.push("move"));
     webglCanvas.addEventListener("wheel", () => webglEvents.push("wheel"));
     webglCanvas.addEventListener("contextmenu", () => webglEvents.push("contextmenu"));
 
@@ -1701,11 +1702,18 @@ test("passthrough mode routes unclaimed events to sibling WebGL canvas, manages 
     assert.equal(lastWheelPrevented, true);
     assert.equal(lastCtxPrevented, true);
 
-    // Drag outside into WebGL space, release pointerup on window:
+    // Drag outside into WebGL space: capture-phase pointermove stops sibling WebGL moves,
+    // pointerleave does not flicker cursor mid-drag, and pointerup on window clears activePointerId.
     overAt = () => false;
+    webglCanvas.dispatch("pointermove", { clientX: 50, clientY: 20, buttons: 1 });
+    assert.deepEqual(webglEvents, [], "active Thing drag must block sibling WebGL pointermove via capture");
+    stage.dispatch("pointerleave", {}, false);
+    assert.equal(stage.style.cursor, "pointer", "cursor must not flicker on pointerleave mid-drag");
     win.dispatch("pointerup", { clientX: 5, clientY: 5, button: 0, pointerId: 7 });
     assert.ok(hostCalls.includes("up:5,5"));
     assert.equal(stage.style.cursor, "crosshair");
+    webglCanvas.dispatch("pointermove", { clientX: 15, clientY: 15, buttons: 0 });
+    assert.deepEqual(webglEvents, ["move"], "after drag release, WebGL pointermove flows again");
 
     // 5. Re-enter surface and dispose -> cursor restores and all capture/window listeners detach.
     overAt = () => true;
@@ -1714,6 +1722,7 @@ test("passthrough mode routes unclaimed events to sibling WebGL canvas, manages 
     mounted.dispose();
     assert.equal(stage.style.cursor, "crosshair", "dispose() must restore prior target cursor");
     assert.equal(stage.captureListeners.get("pointerdown")?.size ?? 0, 0);
+    assert.equal(stage.captureListeners.get("pointermove")?.size ?? 0, 0);
     assert.equal(stage.captureListeners.get("wheel")?.size ?? 0, 0);
     assert.equal(stage.captureListeners.get("contextmenu")?.size ?? 0, 0);
     assert.equal(win.listeners.get("pointerup")?.size ?? 0, 0);

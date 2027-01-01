@@ -1378,6 +1378,8 @@ test("OP_IMAGE hardening: allowlist, crossOrigin, placeholders, onImageError, cl
   assert.equal(isAllowedImageUri("javascript:alert(1)"), false);
   assert.equal(isAllowedImageUri("file:///etc/passwd"), false);
   assert.equal(isAllowedImageUri("//evil.com/x.png"), false);
+  assert.equal(isAllowedImageUri("/\\evil.com/x.png"), false);
+  assert.equal(isAllowedImageUri("/\\/evil.com/x.png"), false);
   assert.equal(isAllowedImageUri("data:image/svg+xml,<svg/>"), false);
   assert.equal(isAllowedImageUri("data:image/svg+xml;base64,PHN2Zz4="), false);
   assert.equal(isAllowedImageUri("data:image/png+xml;base64,AAAA"), false);

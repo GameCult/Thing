@@ -2216,10 +2216,30 @@ mod tests {
         let btn_rect = placed.iter().find(|p| p.id == "btn").unwrap().rect;
         let scroll_rect = placed.iter().find(|p| p.id == "scroller").unwrap().rect;
 
-        // Clicking visible button must activate it WITHOUT dismissing the hidden Select session.
-        let out_click = core.frame(
+        // Wheel over visible scroller must scroll when open Select session is hidden by host,
+        // without dismissing the hidden session.
+        let _ = core.frame(
             frame_in(
                 30,
+                vec![InputEvent::Wheel {
+                    at: (scroll_rect.x + 10.0, scroll_rect.y + 10.0),
+                    delta: (0.0, 20.0),
+                    unit: crate::input::WheelUnit::Units,
+                    modifiers: Default::default(),
+                }],
+            ),
+            Ports { state: &mut port, ids: &mut ids },
+        );
+        let laid = &core.last.as_ref().unwrap().1;
+        let scroller_laid = laid.nodes.iter().find(|n| n.id == "scroller").unwrap();
+        assert!(core.scroll.of(scroller_laid).1 > 0.0, "scroller should scroll despite hidden Select session");
+        assert!(core.input.session().is_some(), "wheel must leave hidden Select session intact");
+
+        // Clicking visible button must activate it on the first click AND close the hidden
+        // Select session immediately so focus and session.owner never split-brain.
+        let out_click = core.frame(
+            frame_in(
+                40,
                 vec![
                     InputEvent::PointerDown {
                         at: (btn_rect.x + 10.0, btn_rect.y + 10.0),
@@ -2237,23 +2257,7 @@ mod tests {
         );
         assert_eq!(out_click.outbound.len(), 1);
         assert_eq!(out_click.outbound[0].command.as_str(), "go");
-        assert!(core.input.session().is_some(), "hidden session must not be light-dismissed");
-
-        // Wheel over visible scroller must scroll when open Select session is hidden by host.
-        let _ = core.frame(
-            frame_in(
-                40,
-                vec![InputEvent::Wheel {
-                    at: (scroll_rect.x + 10.0, scroll_rect.y + 10.0),
-                    delta: (0.0, 20.0),
-                    unit: crate::input::WheelUnit::Units,
-                    modifiers: Default::default(),
-                }],
-            ),
-            Ports { state: &mut port, ids: &mut ids },
-        );
-        let laid = &core.last.as_ref().unwrap().1;
-        let scroller_laid = laid.nodes.iter().find(|n| n.id == "scroller").unwrap();
-        assert!(core.scroll.of(scroller_laid).1 > 0.0, "scroller should scroll despite hidden Select session");
+        assert!(core.input.session().is_none(), "focus moving to visible button must close hidden Select session");
+        assert_eq!(core.input.focus_view().map(|fv| fv.node.as_str()), Some("btn"));
     }
 }

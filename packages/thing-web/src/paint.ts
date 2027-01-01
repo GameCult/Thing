@@ -110,8 +110,14 @@ export function isAllowedImageUri(uri: string): boolean {
     const c = uri.charCodeAt(i);
     if (c <= 0x1f || c === 0x7f) return false;
   }
-  if (uri.startsWith("//")) return false;
-  if (uri.startsWith("/")) return true;
+  if (uri.startsWith("//") || uri.startsWith("/\\")) return false;
+  if (uri.startsWith("/")) {
+    try {
+      return new URL(uri, "https://thing.invalid").origin === "https://thing.invalid";
+    } catch {
+      return false;
+    }
+  }
   const lower = uri.toLowerCase();
   if (
     lower.startsWith("https://") ||

@@ -1087,7 +1087,7 @@ impl Input {
         }
 
         let ignored = seen.tree.session_ids();
-        match resolve_down_hit(
+        let mut down_said = match resolve_down_hit(
             seen.rendered,
             seen.laid,
             seen.tree,
@@ -1106,6 +1106,9 @@ impl Input {
                     owners.drafts.end_compose(surface, &old);
                 }
                 let Some(rect) = placed_rect(seen.rendered, &node) else {
+                    if self.session.as_ref().is_some_and(|s| self.focus.node() != Some(&s.owner)) {
+                        self.session = None;
+                    }
                     return said;
                 };
                 let (x, y, local_x, local_y, width, height) = compute_local_coords(at, rect);
@@ -1127,7 +1130,7 @@ impl Input {
                     over_surface,
                     target: hit_target,
                 };
-                let down_said = owners.commands.activate_pointer_discrete(
+                let cmd_said = owners.commands.activate_pointer_discrete(
                     &node,
                     &command,
                     payload.clone(),
@@ -1138,7 +1141,7 @@ impl Input {
                     owners.port,
                     owners.ledger,
                 );
-                if down_said.is_empty() {
+                if cmd_said.is_empty() {
                     self.pointer.press = Some(Press::Pointer {
                         node,
                         button,
@@ -1148,7 +1151,7 @@ impl Input {
                         last_payload: payload,
                     });
                 } else {
-                    said.extend(down_said);
+                    said.extend(cmd_said);
                 }
                 said
             }
@@ -1165,6 +1168,9 @@ impl Input {
                     owners.drafts.end_compose(surface, &old);
                 }
                 let Some(drag_cfg) = index.get(&node).copied().and_then(common).and_then(|c| c.drag.clone()) else {
+                    if self.session.as_ref().is_some_and(|s| self.focus.node() != Some(&s.owner)) {
+                        self.session = None;
+                    }
                     return said;
                 };
                 let (declared_source, items) = match seen.tree.locate(&node) {
@@ -1247,7 +1253,12 @@ impl Input {
                 }
                 said
             }
+        };
+        if self.session.as_ref().is_some_and(|s| self.focus.node() != Some(&s.owner)) {
+            self.session = None;
         }
+        let _ = &mut down_said;
+        down_said
     }
 
     fn drag(

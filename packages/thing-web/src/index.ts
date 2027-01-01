@@ -618,7 +618,9 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
   const onPointerLeave = (): void => {
     if (passthrough) {
       wasOverSurface = false;
-      restorePassthroughCursor();
+      if (activePointer === null) {
+        restorePassthroughCursor();
+      }
       host.push_cursor_left();
       scheduleFrame();
       return;
@@ -720,7 +722,7 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
 
   if (passthrough) {
     passthroughTarget.addEventListener("pointerdown", onPointerDown as EventListener, true);
-    passthroughTarget.addEventListener("pointermove", onPointerMove as EventListener);
+    passthroughTarget.addEventListener("pointermove", onPointerMove as EventListener, true);
     passthroughTarget.addEventListener("pointerleave", onPointerLeave as EventListener);
     passthroughTarget.addEventListener("wheel", onWheel as EventListener, {
       capture: true,
@@ -756,7 +758,7 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
     dppxQuery?.removeEventListener("change", onDppxChange);
     if (passthrough) {
       passthroughTarget.removeEventListener("pointerdown", onPointerDown as EventListener, true);
-      passthroughTarget.removeEventListener("pointermove", onPointerMove as EventListener);
+      passthroughTarget.removeEventListener("pointermove", onPointerMove as EventListener, true);
       passthroughTarget.removeEventListener("pointerleave", onPointerLeave as EventListener);
       passthroughTarget.removeEventListener("wheel", onWheel as EventListener, true);
       passthroughTarget.removeEventListener("contextmenu", onContextMenu as EventListener, true);
