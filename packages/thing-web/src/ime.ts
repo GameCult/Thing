@@ -162,8 +162,9 @@ export class ImeBridge {
     if (mapped.printable !== undefined && !ev.metaKey && ((!ev.ctrlKey && !ev.altKey) || isAltGr)) {
       this.host.push_text(mapped.printable);
     }
-    const isThingTab = ev.key === "Tab" && !ev.ctrlKey && !ev.altKey && !ev.metaKey;
-    if (isThingTab || this.wantsKeyboard()) {
+    const isModifiedTab = ev.key === "Tab" && (ev.ctrlKey || ev.altKey || ev.metaKey);
+    const isThingTab = ev.key === "Tab" && !isModifiedTab;
+    if (!isModifiedTab && (isThingTab || this.wantsKeyboard())) {
       ev.preventDefault();
       if (typeof ev.stopPropagation === "function") {
         ev.stopPropagation();

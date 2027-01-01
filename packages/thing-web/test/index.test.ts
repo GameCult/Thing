@@ -2548,10 +2548,67 @@ test("H11b passthrough compatibility mouse/click suppression isolates Thing butt
     assert.deepEqual(webglEvents, ["pointerup", "mouseup"]);
     dragging = false;
 
-    // 6. dispose() removes mousedown, mouseup, and click capture listeners symmetrically.
+    // 6. Outside-target release (mouseup dispatched on win) clears suppressNextCompatMouse cleanly.
+    overSurface = true;
+    webglEvents.length = 0;
+    let winMouseUpReachedBubble = false;
+    const onWinMouseUp = () => {
+      winMouseUpReachedBubble = true;
+    };
+    win.addEventListener("mouseup", onWinMouseUp);
+    webglCanvas.dispatch("pointerdown", { clientX: 120, clientY: 20, button: 0, pointerId: 6 });
+    win.dispatch("pointerup", { clientX: 5, clientY: 5, button: 0, pointerId: 6 });
+    win.dispatch("mouseup", { clientX: 5, clientY: 5, button: 0 });
+    assert.equal(winMouseUpReachedBubble, false, "outside-target mouseup must be suppressed by win capture");
+    win.removeEventListener("mouseup", onWinMouseUp);
+    // Subsequent empty 3D click must not see stale suppressNextCompatMouse.
+    overSurface = false;
+    webglCanvas.dispatch("pointerdown", { clientX: 20, clientY: 20, button: 0, pointerId: 7 });
+    webglCanvas.dispatch("mousedown", { clientX: 20, clientY: 20, button: 0 });
+    webglCanvas.dispatch("pointerup", { clientX: 20, clientY: 20, button: 0, pointerId: 7 });
+    webglCanvas.dispatch("mouseup", { clientX: 20, clientY: 20, button: 0 });
+    webglCanvas.dispatch("click", { clientX: 20, clientY: 20, button: 0 });
+    assert.deepEqual(webglEvents, ["pointerdown", "mousedown", "pointerup", "mouseup", "click"]);
+
+    // 7. Prevented middle-click (button === 1) does NOT set suppressNextCompatMouse or suppressNextClick.
+    overSurface = true;
+    webglEvents.length = 0;
+    let midPrevented = false;
+    webglCanvas.dispatch("pointerdown", {
+      clientX: 120,
+      clientY: 20,
+      button: 1,
+      pointerId: 8,
+      preventDefault: () => {
+        midPrevented = true;
+      },
+    });
+    assert.equal(midPrevented, true);
+    win.dispatch("pointerup", { clientX: 120, clientY: 20, button: 1, pointerId: 8 });
+    // If a synthetic mouseup/click follows on empty 3D space, middle-click must not have armed suppression.
+    overSurface = false;
+    webglCanvas.dispatch("mouseup", { clientX: 20, clientY: 20, button: 0 });
+    webglCanvas.dispatch("click", { clientX: 20, clientY: 20, button: 0 });
+    assert.deepEqual(webglEvents, ["mouseup", "click"]);
+
+    // 8. Chorded !claim right-click while activePointer !== null keeps held left-click suppression intact.
+    overSurface = true;
+    webglEvents.length = 0;
+    webglCanvas.dispatch("pointerdown", { clientX: 120, clientY: 20, button: 0, pointerId: 9 });
+    // Chorded secondary click on empty 3D space while pointer 9 is still held on Thing:
+    overSurface = false;
+    webglCanvas.dispatch("pointerdown", { clientX: 20, clientY: 20, button: 2, pointerId: 10 });
+    assert.deepEqual(webglEvents, ["pointerdown"], "chorded !claim pointerdown passes to WebGL");
+    // Releasing held pointer 9 on Thing must still suppress its mouseup and click:
+    webglCanvas.dispatch("pointerup", { clientX: 120, clientY: 20, button: 0, pointerId: 9 });
+    webglCanvas.dispatch("mouseup", { clientX: 120, clientY: 20, button: 0 });
+    webglCanvas.dispatch("click", { clientX: 120, clientY: 20, button: 0 });
+    assert.deepEqual(webglEvents, ["pointerdown"], "held button mouseup/click must remain suppressed after chorded !claim");
+
+    // 9. dispose() removes mousedown, mouseup (on win), and click capture listeners symmetrically.
     mounted.dispose();
     assert.equal(stage.captureListeners.get("mousedown")?.size ?? 0, 0);
-    assert.equal(stage.captureListeners.get("mouseup")?.size ?? 0, 0);
+    assert.equal(win.captureListeners.get("mouseup")?.size ?? 0, 0);
     assert.equal(stage.captureListeners.get("click")?.size ?? 0, 0);
   } finally {
     (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = prevRO;

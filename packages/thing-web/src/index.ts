@@ -430,8 +430,17 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
         const payload = bytes.slice(off, off + len);
         if (ws) {
           if (!ws.send(payload)) {
-            if (host.fail_disconnected_invocation?.(payload, "disconnected")) {
-              scheduleFrame();
+            try {
+              if (host.fail_disconnected_invocation?.(payload, "disconnected")) {
+                scheduleFrame();
+              }
+            } catch (err) {
+              options.onDiagnostic?.({
+                code: 0,
+                surface: "",
+                node: null,
+                detail: err instanceof Error ? err.message : String(err),
+              });
             }
           }
         } else {
@@ -496,8 +505,10 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
     const claim = shouldClaim(hints);
     if (passthrough) {
       if (!claim) {
-        suppressNextCompatMouse = false;
-        suppressNextClick = false;
+        if (activePointer === null) {
+          suppressNextCompatMouse = false;
+          suppressNextClick = false;
+        }
         hasHostFocus = false;
         lastWantsKeyboard = false;
         wasOverSurface = false;
@@ -511,11 +522,12 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
         scheduleFrame();
         return;
       }
-      suppressNextCompatMouse = true;
-      suppressNextClick = true;
       ev.stopPropagation();
       if (ev.button === 1) {
         ev.preventDefault();
+      } else {
+        suppressNextCompatMouse = true;
+        suppressNextClick = true;
       }
       if (!hasHostFocus) {
         canvas.focus({ preventScroll: true });
@@ -699,7 +711,7 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
       return;
     }
     const [x, y] = localPoint(ev);
-    if (readHostHintsAt(host, x, y)?.overSurface) {
+    if (shouldClaim(readHostHintsAt(host, x, y))) {
       ev.stopPropagation();
     }
   };
@@ -824,7 +836,6 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
     passthroughTarget.addEventListener("pointerdown", onPointerDown as EventListener, true);
     passthroughTarget.addEventListener("pointermove", onPointerMove as EventListener, true);
     passthroughTarget.addEventListener("mousedown", onPassthroughMouseDown as EventListener, true);
-    passthroughTarget.addEventListener("mouseup", onPassthroughMouseUp as EventListener, true);
     passthroughTarget.addEventListener("click", onPassthroughClick as EventListener, true);
     passthroughTarget.addEventListener("pointerleave", onPointerLeave as EventListener);
     passthroughTarget.addEventListener("wheel", onWheel as EventListener, {
@@ -834,6 +845,7 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
     passthroughTarget.addEventListener("contextmenu", onContextMenu as EventListener, true);
     win.addEventListener("pointerup", onPointerUp as EventListener, true);
     win.addEventListener("pointercancel", onPointerCancel as EventListener, true);
+    win.addEventListener("mouseup", onPassthroughMouseUp as EventListener, true);
   } else {
     canvas.addEventListener("pointerdown", onPointerDown);
     canvas.addEventListener("pointermove", onPointerMove);
@@ -865,13 +877,13 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
       passthroughTarget.removeEventListener("pointerdown", onPointerDown as EventListener, true);
       passthroughTarget.removeEventListener("pointermove", onPointerMove as EventListener, true);
       passthroughTarget.removeEventListener("mousedown", onPassthroughMouseDown as EventListener, true);
-      passthroughTarget.removeEventListener("mouseup", onPassthroughMouseUp as EventListener, true);
       passthroughTarget.removeEventListener("click", onPassthroughClick as EventListener, true);
       passthroughTarget.removeEventListener("pointerleave", onPointerLeave as EventListener);
       passthroughTarget.removeEventListener("wheel", onWheel as EventListener, true);
       passthroughTarget.removeEventListener("contextmenu", onContextMenu as EventListener, true);
       win.removeEventListener("pointerup", onPointerUp as EventListener, true);
       win.removeEventListener("pointercancel", onPointerCancel as EventListener, true);
+      win.removeEventListener("mouseup", onPassthroughMouseUp as EventListener, true);
       restorePassthroughCursor();
     } else {
       canvas.removeEventListener("pointerdown", onPointerDown);

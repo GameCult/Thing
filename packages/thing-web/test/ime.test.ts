@@ -451,7 +451,10 @@ test("ImeBridge handleKeyDown calls stopPropagation on wantsKeyboard and Tab/Shi
     wantsKeyboard: () => wantsKb,
   });
 
-  const send = (key: string, shiftKey = false) => {
+  const send = (
+    key: string,
+    opts: { shiftKey?: boolean; ctrlKey?: boolean; altKey?: boolean; metaKey?: boolean } = {},
+  ) => {
     let prevented = false;
     let stopped = false;
     ime.handleKeyDown({
@@ -459,10 +462,10 @@ test("ImeBridge handleKeyDown calls stopPropagation on wantsKeyboard and Tab/Shi
       keyCode: 0,
       isComposing: false,
       repeat: false,
-      shiftKey,
-      ctrlKey: false,
-      altKey: false,
-      metaKey: false,
+      shiftKey: Boolean(opts.shiftKey),
+      ctrlKey: Boolean(opts.ctrlKey),
+      altKey: Boolean(opts.altKey),
+      metaKey: Boolean(opts.metaKey),
       preventDefault: () => {
         prevented = true;
       },
@@ -481,8 +484,20 @@ test("ImeBridge handleKeyDown calls stopPropagation on wantsKeyboard and Tab/Shi
     );
   }
 
-  assert.deepEqual(send("Tab", false), { prevented: true, stopped: true });
-  assert.deepEqual(send("Tab", true), { prevented: true, stopped: true });
+  assert.deepEqual(send("Tab"), { prevented: true, stopped: true });
+  assert.deepEqual(send("Tab", { shiftKey: true }), { prevented: true, stopped: true });
+
+  for (const [label, opts] of [
+    ["Ctrl+Tab", { ctrlKey: true }],
+    ["Alt+Tab", { altKey: true }],
+    ["Meta+Tab", { metaKey: true }],
+  ] as const) {
+    assert.deepEqual(
+      send("Tab", opts),
+      { prevented: false, stopped: false },
+      `${label} must skip preventDefault and stopPropagation when wantsKeyboard() is false`,
+    );
+  }
 
   wantsKb = true;
   for (const key of ["w", "a", "s", "d"]) {
@@ -490,6 +505,17 @@ test("ImeBridge handleKeyDown calls stopPropagation on wantsKeyboard and Tab/Shi
       send(key),
       { prevented: true, stopped: true },
       `focused TextInput must preventDefault and stopPropagation for '${key}' when wantsKeyboard() is true`,
+    );
+  }
+  for (const [label, opts] of [
+    ["Ctrl+Tab", { ctrlKey: true }],
+    ["Alt+Tab", { altKey: true }],
+    ["Meta+Tab", { metaKey: true }],
+  ] as const) {
+    assert.deepEqual(
+      send("Tab", opts),
+      { prevented: false, stopped: false },
+      `${label} must STILL skip preventDefault and stopPropagation even when wantsKeyboard() is true`,
     );
   }
 
