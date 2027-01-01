@@ -290,6 +290,8 @@ function buildServerWsFrame(opcode: number, payload: Uint8Array): Buffer {
   return Buffer.concat([header, Buffer.from(payload.buffer, payload.byteOffset, payload.byteLength)]);
 }
 
+const closingSockets = new WeakSet<Duplex>();
+
 function closeSocketGracefully(
   socket: Duplex,
   code: number,
@@ -297,6 +299,8 @@ function closeSocketGracefully(
   clients?: Set<Duplex>,
   onTimer?: (timer: ReturnType<typeof setTimeout>) => void,
 ): void {
+  if (closingSockets.has(socket)) return;
+  closingSockets.add(socket);
   clients?.delete(socket);
   try {
     if (!socket.destroyed && socket.writable) {
@@ -321,7 +325,7 @@ function closeSocketGracefully(
 }
 
 function sendBinaryWs(socket: Duplex, bytes: Uint8Array, clients?: Set<Duplex>): boolean {
-  if (socket.destroyed || !socket.writable) {
+  if (closingSockets.has(socket) || socket.destroyed || !socket.writable) {
     clients?.delete(socket);
     return false;
   }
@@ -452,6 +456,9 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
     );
   }
   for (const c of options.compositions ?? []) {
+    if (c.publisher !== options.providerId) {
+      throw new Error(`Composition publisher '${c.publisher}' does not match '${options.providerId}'.`);
+    }
     encodedContractFrames.push(
       encodeWsFrame({
         kind: "AdmitContract",
@@ -464,6 +471,9 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
     );
   }
   for (const cat of options.assetCatalogs ?? []) {
+    if (cat.providerId !== options.providerId) {
+      throw new Error(`AssetCatalog providerId '${cat.providerId}' does not match '${options.providerId}'.`);
+    }
     encodedContractFrames.push(
       encodeWsFrame({
         kind: "AdmitContract",
@@ -574,6 +584,7 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
     let destroyTimer: ReturnType<typeof setTimeout> | undefined;
     let socketClosed = false;
     let inFlightCommands = 0;
+    const isSocketClosed = (): boolean => socketClosed || closingSockets.has(socket);
     const cleanupClient = (): void => {
       clients.delete(socket);
       if (destroyTimer !== undefined) {
@@ -643,7 +654,7 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
     let fragBytes = 0;
 
     const failSocket = (code: number, reason: string): void => {
-      if (socketClosed) return;
+      if (isSocketClosed()) return;
       socketClosed = true;
       cleanupClient();
       closeSocketGracefully(socket, code, reason, clients, (timer) => {
@@ -703,13 +714,13 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
     };
 
     const handleChunk = (chunk: Buffer): void => {
-      if (socketClosed) return;
+      if (isSocketClosed()) return;
       if (chunk.length > 0) {
         pending.push(chunk);
         pendingLen += chunk.length;
       }
 
-      while (!socketClosed && pendingLen >= 2) {
+      while (!isSocketClosed() && pendingLen >= 2) {
         const b0 = peekByte(0);
         const b1 = peekByte(1);
         const fin = (b0 & 0x80) !== 0;
@@ -859,7 +870,7 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
             return;
           }
           inFlightCommands++;
-          void dispatchInvocation(socket, invocation, () => socketClosed)
+          void dispatchInvocation(socket, invocation, isSocketClosed)
             .catch(() => failSocket(1011, "Internal provider error"))
             .finally(() => {
               inFlightCommands--;

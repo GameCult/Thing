@@ -2103,4 +2103,82 @@ test("serveWidget H6a: atomic emit cache, startup pre-encode, 1011 provider erro
   } finally {
     await errServer.close();
   }
+
+  // 6. MAX_IN_FLIGHT_PER_CLIENT = 16: 16 concurrent commands succeed & recover; 17th closes with 1008
+  let gateResolve!: () => void;
+  let gate = new Promise<void>((res) => {
+    gateResolve = res;
+  });
+  const resetGate = (): void => {
+    gate = new Promise<void>((res) => {
+      gateResolve = res;
+    });
+  };
+
+  const concServer = await serveWidget({
+    providerId: "demo.h6a",
+    bind: { host: "127.0.0.1", port: 0 },
+    surface: baseSurface,
+    onCommand: async (inv) => {
+      await gate;
+      return CommandResult.completed(inv, 1, 1, false, null);
+    },
+  });
+  try {
+    const mkInvFrame = (id: string): Uint8Array =>
+      encodeWsFrame({
+        kind: "CommandInvocation",
+        providerId: "demo.h6a",
+        payload: documentPayloadBytes(
+          encodeDocumentPayload(commandInvocationDocument, {
+            invocationId: id,
+            surfaceKey: "thing:surface:demo.h6a.main",
+            surfaceVersion: 1,
+            command: "act",
+            payload: { schema: EMPTY_PAYLOAD_SCHEMA, bytes: Uint8Array.of(0x90) },
+            captured: [],
+            client: "c",
+            issuedAt: "2026-12-31T19:30:00Z",
+            delegation: null,
+            source: "btn",
+            items: [],
+            arg: null,
+          }),
+        ),
+      });
+
+    // 16 concurrent commands succeed, decrementing inFlightCommands cleanly so 16 more succeed
+    const ws = new WebSocket(concServer.url);
+    const next = createFrameQueue(ws);
+    await new Promise<void>((res, rej) => {
+      ws.addEventListener("open", () => res(), { once: true });
+      ws.addEventListener("error", rej, { once: true });
+    });
+    await next(); // initial AdmitContract
+
+    for (let wave = 0; wave < 2; wave++) {
+      for (let i = 0; i < 16; i++) {
+        ws.send(mkInvFrame(`inv-w${wave}-${i}`));
+      }
+      await new Promise((r) => setTimeout(r, 20));
+      gateResolve();
+      resetGate();
+      for (let i = 0; i < 16; i++) {
+        const reply = await next();
+        assert.equal(reply.kind, "AdmitContract");
+      }
+    }
+    ws.close();
+
+    // 17th concurrent in-flight command triggers 1008 ("Too many in-flight commands")
+    const floodFrames = Array.from({ length: 17 }, (_, i) =>
+      buildMaskedClientWsFrame(0x82, mkInvFrame(`inv-flood-${i}`)),
+    );
+    const floodCode = await rawWsConnectExpectCloseCode(concServer.port, "/", floodFrames);
+    gateResolve();
+    assert.equal(floodCode, 1008);
+  } finally {
+    gateResolve();
+    await concServer.close();
+  }
 });

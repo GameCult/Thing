@@ -1437,6 +1437,150 @@ public sealed class AuthoringTests
         await serverTask;
     }
 
+    private sealed class StalledSendWebSocket : WebSocket
+    {
+        private readonly TaskCompletionSource _firstBroadcastSendEntered =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _abortTcs =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _sendCount;
+        private WebSocketState _state = WebSocketState.Open;
+
+        public Task FirstBroadcastSendEntered => _firstBroadcastSendEntered.Task;
+        public bool WasAborted { get; private set; }
+
+        public override WebSocketCloseStatus? CloseStatus => null;
+        public override string? CloseStatusDescription => null;
+        public override WebSocketState State => _state;
+        public override string? SubProtocol => null;
+
+        public override void Abort()
+        {
+            WasAborted = true;
+            _state = WebSocketState.Aborted;
+            _abortTcs.TrySetResult();
+        }
+
+        public override Task CloseAsync(WebSocketCloseStatus closeStatus, string? statusDescription, CancellationToken cancellationToken)
+        {
+            _state = WebSocketState.Closed;
+            _abortTcs.TrySetResult();
+            return Task.CompletedTask;
+        }
+
+        public override Task CloseOutputAsync(WebSocketCloseStatus closeStatus, string? statusDescription, CancellationToken cancellationToken)
+        {
+            _state = WebSocketState.CloseSent;
+            return Task.CompletedTask;
+        }
+
+        public override void Dispose() => Abort();
+
+        public override async Task<WebSocketReceiveResult> ReceiveAsync(ArraySegment<byte> buffer, CancellationToken cancellationToken)
+        {
+            using var reg = cancellationToken.Register(() => _abortTcs.TrySetResult());
+            await _abortTcs.Task.ConfigureAwait(false);
+            throw new WebSocketException("aborted");
+        }
+
+        public override async Task SendAsync(ArraySegment<byte> buffer, WebSocketMessageType messageType, bool endOfMessage, CancellationToken cancellationToken)
+        {
+            // Let the 3 initial snapshot frames pass, then stall indefinitely on the first broadcast frame.
+            var n = Interlocked.Increment(ref _sendCount);
+            if (n <= 3)
+            {
+                return;
+            }
+
+            _firstBroadcastSendEntered.TrySetResult();
+            using var reg = cancellationToken.Register(() => _abortTcs.TrySetResult());
+            await _abortTcs.Task.ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            throw new WebSocketException("aborted");
+        }
+    }
+
+    [Test]
+    public async Task ThingProviderStalledSessionDetachesOnQueueOverflowWithoutBlockingHealthySiblingOrCallerCancellation()
+    {
+        var hostRef = StateRef.Of<HostTelemetry>("ygg.hol", "host:main");
+        var surface = Ui.Surface("ygg.hol", "card", 1, "HoL", ui => ui.Col(c => c.Text(hostRef.Bind(x => x.StatusLabel))));
+        var provider = new ThingProvider("ygg.hol", "HoL")
+            .AddSurface(surface)
+            .RegisterStateSchema<HostTelemetry>();
+
+        var foreignComp = Ui.Composition("other.pub", "badge", 1, Array.Empty<ParamDecl>(), ui => ui.Col(c => c.Text("x")));
+        Assert.Throws<ArgumentException>(() => provider.AddComposition(foreignComp));
+
+        var port = AllocateLoopbackPort();
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var serverTask = provider.ServeAsync($"http://127.0.0.1:{port}/ws/", cts.Token);
+
+        using var healthyClient = new ClientWebSocket();
+        await healthyClient.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/ws/"), cts.Token);
+        // manifest catalog + host catalog + surface contract + manifest state = 4 initial frames
+        for (var i = 0; i < 4; i++)
+        {
+            await ReceiveBinaryAsync(healthyClient, cts.Token);
+        }
+
+        using var stalledWs = new StalledSendWebSocket();
+        var stalledServeTask = provider.ServeAsync(stalledWs, cts.Token);
+
+        // Trigger the first broadcast so stalledWs blocks inside SendAsync (outside _broadcastLock!).
+        Assert.That(
+            await provider.EmitAsync(hostRef, new HostTelemetry { CpuPct = 1, StatusLabel = "stall-trigger" }, cts.Token),
+            Is.True);
+        await stalledWs.FirstBroadcastSendEntered.WaitAsync(cts.Token);
+        var firstHealthy = (AdmitStateWsFrame)ThingWsFrame.Decode(await ReceiveBinaryAsync(healthyClient, cts.Token));
+        Assert.That(firstHealthy.RecordKey, Is.EqualTo("host:main"));
+
+        // Burst 260 updates (exceeds OutboundQueueCapacity = 256):
+        // - EmitAsync must complete immediately (no 5s HoL stall per frame!)
+        // - stalledWs must detach & abort once its bounded queue fills
+        // - healthyClient must receive all updates cleanly
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        for (var i = 2; i <= 261; i++)
+        {
+            Assert.That(
+                await provider.EmitAsync(hostRef, new HostTelemetry { CpuPct = i, StatusLabel = $"tick-{i}" }, cts.Token),
+                Is.True);
+        }
+        sw.Stop();
+        Assert.That(sw.ElapsedMilliseconds, Is.LessThan(2000), "EmitAsync must not head-of-line block on stalled session");
+
+        await stalledServeTask;
+        Assert.That(stalledWs.WasAborted, Is.True, "stalled full-queue session must be detached and aborted");
+
+        // Drain the 260 healthy frames and confirm the latest value arrived cleanly
+        AdmitStateWsFrame? lastFrame = null;
+        for (var i = 0; i < 260; i++)
+        {
+            lastFrame = (AdmitStateWsFrame)ThingWsFrame.Decode(await ReceiveBinaryAsync(healthyClient, cts.Token));
+        }
+        var lastDecoded = (HostTelemetry)CultDocumentMessagePackSerialization.DeserializeUntyped(
+            typeof(HostTelemetry), lastFrame!.Payload.ToArray(), CultDocumentRegistry.ForTypes(new[] { typeof(HostTelemetry) }));
+        Assert.That(lastDecoded.StatusLabel, Is.EqualTo("tick-261"));
+
+        // Cancelling an unrelated EmitAsync caller token must NOT abort healthyClient!
+        using var cancelledCallerCts = new CancellationTokenSource();
+        cancelledCallerCts.Cancel();
+        Assert.ThrowsAsync<TaskCanceledException>(async () =>
+            await provider.EmitAsync(hostRef, new HostTelemetry { CpuPct = 999, StatusLabel = "cancelled" }, cancelledCallerCts.Token));
+
+        Assert.That(
+            await provider.EmitAsync(hostRef, new HostTelemetry { CpuPct = 300, StatusLabel = "still-alive" }, cts.Token),
+            Is.True);
+        var aliveFrame = (AdmitStateWsFrame)ThingWsFrame.Decode(await ReceiveBinaryAsync(healthyClient, cts.Token));
+        var aliveDecoded = (HostTelemetry)CultDocumentMessagePackSerialization.DeserializeUntyped(
+            typeof(HostTelemetry), aliveFrame.Payload.ToArray(), CultDocumentRegistry.ForTypes(new[] { typeof(HostTelemetry) }));
+        Assert.That(aliveDecoded.StatusLabel, Is.EqualTo("still-alive"));
+
+        await healthyClient.CloseAsync(WebSocketCloseStatus.NormalClosure, "done", cts.Token);
+        cts.Cancel();
+        await serverTask;
+    }
+
     private static async Task<byte[]> ReceiveBinaryAsync(ClientWebSocket ws, CancellationToken ct)
     {
         var buffer = new byte[16 * 1024];

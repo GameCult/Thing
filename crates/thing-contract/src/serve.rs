@@ -427,10 +427,6 @@ where
         }
     }
 
-    let listener = TcpListener::bind(config.bind)?;
-    let addr = listener.local_addr()?;
-    listener.set_nonblocking(true)?;
-
     let max_clients = config.max_clients;
     let published_surfaces = Arc::new(
         config
@@ -439,7 +435,7 @@ where
             .map(SurfaceDocument::record_key)
             .collect::<HashSet<_>>(),
     );
-    let state = Arc::new(Mutex::new(ServerState {
+    let server_state = ServerState {
         manifest: config.manifest,
         surfaces: config.surfaces,
         compositions: config.compositions,
@@ -450,7 +446,16 @@ where
         max_clients,
         next_client_id: 0,
         clients: HashMap::new(),
-    }));
+    };
+    // Pre-encode initial frames at startup so oversized manifests/contracts/states fail fast
+    // instead of failing inside accept/handle_client after listening.
+    let _ = server_state.initial_frames()?;
+
+    let listener = TcpListener::bind(config.bind)?;
+    let addr = listener.local_addr()?;
+    listener.set_nonblocking(true)?;
+
+    let state = Arc::new(Mutex::new(server_state));
     let shutdown = Arc::new(AtomicBool::new(false));
     let handler = Arc::new(Mutex::new(on_command));
     let conn_guard = config.connection_guard;
@@ -1552,5 +1557,26 @@ mod tests {
 
         drop(client);
         server.join();
+    }
+
+    #[test]
+    fn serve_widget_rejects_oversized_initial_state_at_startup() {
+        let surface = Ui::surface("demo.startup", "card", 1, "Startup").into_provider_surface();
+        let manifest = WidgetManifest::new("demo.startup", "Startup")
+            .add_card(&surface, WidgetSpan::s1x1())
+            .unwrap();
+        let oversized = BigBlob { data: vec![0xcd; ws::MAX_FRAME_BYTES] };
+        let cfg = ServeConfig::new(
+            "127.0.0.1:0".parse().unwrap(),
+            manifest,
+            vec![surface.into_document()],
+        )
+        .with_state("blob", &oversized)
+        .unwrap();
+        assert!(
+            serve_widget(cfg, |inv| CommandResult::completed(inv, Seq::first(), None, false, None))
+                .is_err(),
+            "oversized initial state must fail serve_widget at startup"
+        );
     }
 }

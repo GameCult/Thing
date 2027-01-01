@@ -98,6 +98,13 @@ namespace GameCult.Thing.Contract.Authoring
         public ThingProvider AddComposition(CompositionDocument composition)
         {
             if (composition is null) throw new ArgumentNullException(nameof(composition));
+            if (!string.Equals(composition.Publisher, ProviderId, StringComparison.Ordinal))
+            {
+                throw new ArgumentException(
+                    $"Composition publisher '{composition.Publisher}' does not match ThingProvider '{ProviderId}'.",
+                    nameof(composition));
+            }
+
             var bytes = CultDocumentMessagePackSerialization.SerializeUntyped(
                 composition, typeof(CompositionDocument), Ui.ContractRegistry);
             lock (_gate)
@@ -288,17 +295,17 @@ namespace GameCult.Thing.Contract.Authoring
                 {
                     if (catalogBytes is not null)
                     {
-                        await BroadcastSessionsAsync(
-                            sessions,
-                            (session, token) => session.SendEncodedPairAsync(catalogBytes, encodedFrame, token),
-                            ct).ConfigureAwait(false);
+                        foreach (var session in sessions)
+                        {
+                            session.TryEnqueuePair(catalogBytes, encodedFrame);
+                        }
                     }
                     else
                     {
-                        await BroadcastSessionsAsync(
-                            sessions,
-                            (session, token) => session.SendEncodedAsync(encodedFrame, token),
-                            ct).ConfigureAwait(false);
+                        foreach (var session in sessions)
+                        {
+                            session.TryEnqueue(encodedFrame);
+                        }
                     }
                 }
 
@@ -326,38 +333,15 @@ namespace GameCult.Thing.Contract.Authoring
                     sessions = _sessions.ToArray();
                 }
 
-                if (sessions.Length > 0)
+                foreach (var session in sessions)
                 {
-                    await BroadcastSessionsAsync(
-                        sessions,
-                        (session, token) => session.SendEncodedAsync(encoded, token),
-                        ct).ConfigureAwait(false);
+                    session.TryEnqueue(encoded);
                 }
             }
             finally
             {
                 _broadcastLock.Release();
             }
-        }
-
-        private static async Task BroadcastSessionsAsync(
-            ThingProviderSession[] sessions,
-            Func<ThingProviderSession, CancellationToken, Task> send,
-            CancellationToken ct)
-        {
-            if (sessions.Length == 1)
-            {
-                await send(sessions[0], ct).ConfigureAwait(false);
-                return;
-            }
-
-            var tasks = new Task[sessions.Length];
-            for (var i = 0; i < sessions.Length; i++)
-            {
-                tasks[i] = send(sessions[i], ct);
-            }
-
-            await Task.WhenAll(tasks).ConfigureAwait(false);
         }
 
         public Task ServeAsync(WebSocket ws, CancellationToken ct = default) =>
@@ -925,9 +909,14 @@ namespace GameCult.Thing.Contract.Authoring
     public sealed class ThingProviderSession
     {
         private const int BroadcastSendTimeoutMs = 5000;
+        private const int OutboundQueueCapacity = 256;
         private readonly ThingProvider _provider;
+        private readonly object _queueLock = new();
+        private readonly Queue<byte[]> _outboundQueue = new();
+        private readonly SemaphoreSlim _outboundSignal = new(0);
         private readonly SemaphoreSlim _sendLock = new(1, 1);
         private WebSocket? _ws;
+        private bool _closed;
 
         public ThingProviderSession(ThingProvider provider)
         {
@@ -938,6 +927,8 @@ namespace GameCult.Thing.Contract.Authoring
         {
             if (ws is null) throw new ArgumentNullException(nameof(ws));
             _ws = ws;
+            using var sessionCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            Task? sendLoopTask = null;
 
             try
             {
@@ -949,98 +940,191 @@ namespace GameCult.Thing.Contract.Authoring
 
                     foreach (var catalog in catalogs)
                     {
-                        await SendRawLockedAsync(ThingWsFrame.Encode(catalog), ct).ConfigureAwait(false);
+                        await SendRawWithTimeoutAsync(ThingWsFrame.Encode(catalog), sessionCts.Token).ConfigureAwait(false);
                     }
 
                     foreach (var (schemaName, recordKey, payload) in contracts)
                     {
-                        await SendRawLockedAsync(
+                        await SendRawWithTimeoutAsync(
                             ThingWsFrame.Encode(new AdmitContractWsFrame(_provider.ProviderId, schemaName, recordKey, nowStamp, payload)),
-                            ct).ConfigureAwait(false);
+                            sessionCts.Token).ConfigureAwait(false);
                     }
 
                     foreach (var (schemaName, recordKey, payload) in states)
                     {
-                        await SendRawLockedAsync(
+                        await SendRawWithTimeoutAsync(
                             ThingWsFrame.Encode(new AdmitStateWsFrame(_provider.ProviderId, schemaName, recordKey, payload)),
-                            ct).ConfigureAwait(false);
+                            sessionCts.Token).ConfigureAwait(false);
                     }
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    DetachAndAbort();
+                    throw;
+                }
+                catch (Exception ex) when (ex is WebSocketException or InvalidOperationException or ObjectDisposedException or OperationCanceledException)
+                {
+                    DetachAndAbort();
+                    return;
                 }
                 finally
                 {
                     _sendLock.Release();
                 }
 
-                await ReceiveLoopAsync(ws, ct).ConfigureAwait(false);
+                sendLoopTask = SendLoopAsync(sessionCts.Token);
+                await ReceiveLoopAsync(ws, sessionCts.Token).ConfigureAwait(false);
             }
             finally
             {
+                lock (_queueLock)
+                {
+                    _closed = true;
+                    _outboundQueue.Clear();
+                }
+
+                sessionCts.Cancel();
+                if (sendLoopTask is not null)
+                {
+                    try
+                    {
+                        await sendLoopTask.ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                    }
+                }
+
                 _provider.DetachSession(this);
                 _ws = null;
             }
         }
 
-        internal async Task SendEncodedAsync(byte[] frameBytes, CancellationToken ct)
+        internal bool TryEnqueue(byte[] frameBytes)
         {
-            using var sendCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            sendCts.CancelAfter(BroadcastSendTimeoutMs);
-            var lockAcquired = false;
-            try
+            var overflow = false;
+            lock (_queueLock)
             {
-                await _sendLock.WaitAsync(sendCts.Token).ConfigureAwait(false);
-                lockAcquired = true;
-                await SendRawLockedAsync(frameBytes, sendCts.Token).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
-            {
-                DetachAndAbort();
-                throw;
-            }
-            catch (Exception ex) when (ex is WebSocketException or OperationCanceledException or ObjectDisposedException)
-            {
-                DetachAndAbort();
-            }
-            finally
-            {
-                if (lockAcquired)
+                if (_closed)
                 {
-                    _sendLock.Release();
+                    return false;
+                }
+
+                if (_outboundQueue.Count >= OutboundQueueCapacity)
+                {
+                    _closed = true;
+                    _outboundQueue.Clear();
+                    overflow = true;
+                }
+                else
+                {
+                    _outboundQueue.Enqueue(frameBytes);
+                    _outboundSignal.Release();
+                }
+            }
+
+            if (overflow)
+            {
+                DetachAndAbort();
+                return false;
+            }
+
+            return true;
+        }
+
+        internal bool TryEnqueuePair(byte[] firstBytes, byte[] secondBytes)
+        {
+            var overflow = false;
+            lock (_queueLock)
+            {
+                if (_closed)
+                {
+                    return false;
+                }
+
+                if (_outboundQueue.Count + 2 > OutboundQueueCapacity)
+                {
+                    _closed = true;
+                    _outboundQueue.Clear();
+                    overflow = true;
+                }
+                else
+                {
+                    _outboundQueue.Enqueue(firstBytes);
+                    _outboundQueue.Enqueue(secondBytes);
+                    _outboundSignal.Release(2);
+                }
+            }
+
+            if (overflow)
+            {
+                DetachAndAbort();
+                return false;
+            }
+
+            return true;
+        }
+
+        private async Task SendLoopAsync(CancellationToken sessionCt)
+        {
+            while (!sessionCt.IsCancellationRequested)
+            {
+                await _outboundSignal.WaitAsync(sessionCt).ConfigureAwait(false);
+
+                byte[]? frameBytes;
+                lock (_queueLock)
+                {
+                    if (_closed || _outboundQueue.Count == 0)
+                    {
+                        continue;
+                    }
+
+                    frameBytes = _outboundQueue.Dequeue();
+                }
+
+                using var sendTimeoutCts = CancellationTokenSource.CreateLinkedTokenSource(sessionCt);
+                sendTimeoutCts.CancelAfter(BroadcastSendTimeoutMs);
+                var lockAcquired = false;
+                try
+                {
+                    await _sendLock.WaitAsync(sendTimeoutCts.Token).ConfigureAwait(false);
+                    lockAcquired = true;
+                    await SendRawLockedAsync(frameBytes, sendTimeoutCts.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (sessionCt.IsCancellationRequested)
+                {
+                    break;
+                }
+                catch (Exception ex) when (ex is WebSocketException or InvalidOperationException or ObjectDisposedException or OperationCanceledException)
+                {
+                    DetachAndAbort();
+                    break;
+                }
+                finally
+                {
+                    if (lockAcquired)
+                    {
+                        _sendLock.Release();
+                    }
                 }
             }
         }
 
-        internal async Task SendEncodedPairAsync(byte[] firstBytes, byte[] secondBytes, CancellationToken ct)
+        private async Task SendRawWithTimeoutAsync(byte[] frameBytes, CancellationToken sessionCt)
         {
-            using var sendCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            sendCts.CancelAfter(BroadcastSendTimeoutMs);
-            var lockAcquired = false;
-            try
-            {
-                await _sendLock.WaitAsync(sendCts.Token).ConfigureAwait(false);
-                lockAcquired = true;
-                await SendRawLockedAsync(firstBytes, sendCts.Token).ConfigureAwait(false);
-                await SendRawLockedAsync(secondBytes, sendCts.Token).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
-            {
-                DetachAndAbort();
-                throw;
-            }
-            catch (Exception ex) when (ex is WebSocketException or OperationCanceledException or ObjectDisposedException)
-            {
-                DetachAndAbort();
-            }
-            finally
-            {
-                if (lockAcquired)
-                {
-                    _sendLock.Release();
-                }
-            }
+            using var sendTimeoutCts = CancellationTokenSource.CreateLinkedTokenSource(sessionCt);
+            sendTimeoutCts.CancelAfter(BroadcastSendTimeoutMs);
+            await SendRawLockedAsync(frameBytes, sendTimeoutCts.Token).ConfigureAwait(false);
         }
 
         private void DetachAndAbort()
         {
+            lock (_queueLock)
+            {
+                _closed = true;
+                _outboundQueue.Clear();
+            }
+
             _provider.DetachSession(this);
             var ws = _ws;
             if (ws is not null)
@@ -1159,32 +1243,35 @@ namespace GameCult.Thing.Contract.Authoring
                     cmdResult.RecordKey,
                     DateTimeOffset.UtcNow.ToString("O"),
                     payload));
-                await SendEncodedAsync(reply, ct).ConfigureAwait(false);
+                TryEnqueue(reply);
             }
         }
 
         private async Task CloseProtocolErrorAsync(WebSocket ws, string reason = "Malformed Thing WS frame")
         {
-            await _sendLock.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+            using var closeCts = new CancellationTokenSource(BroadcastSendTimeoutMs);
+            var lockAcquired = false;
             try
             {
+                await _sendLock.WaitAsync(closeCts.Token).ConfigureAwait(false);
+                lockAcquired = true;
                 if (ws.State == WebSocketState.Open || ws.State == WebSocketState.CloseReceived)
                 {
                     await ws.CloseOutputAsync(
                         WebSocketCloseStatus.ProtocolError,
                         reason,
-                        CancellationToken.None).ConfigureAwait(false);
+                        closeCts.Token).ConfigureAwait(false);
                 }
             }
-            catch (WebSocketException)
-            {
-            }
-            catch (ObjectDisposedException)
+            catch (Exception ex) when (ex is WebSocketException or OperationCanceledException or ObjectDisposedException or InvalidOperationException)
             {
             }
             finally
             {
-                _sendLock.Release();
+                if (lockAcquired)
+                {
+                    _sendLock.Release();
+                }
             }
         }
     }
