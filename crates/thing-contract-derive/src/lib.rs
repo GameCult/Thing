@@ -146,6 +146,18 @@ struct ParsedField {
     cult: CultFieldAttrs,
 }
 
+fn is_vec_type(ty: &syn::Type) -> bool {
+    let syn::Type::Path(type_path) = ty else {
+        return false;
+    };
+    if type_path.qself.is_some() {
+        return false;
+    }
+    type_path.path.segments.last().is_some_and(|seg| {
+        seg.ident == "Vec" && matches!(seg.arguments, syn::PathArguments::AngleBracketed(_))
+    })
+}
+
 fn expand_fields(input: DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
     let struct_ident = input.ident.clone();
     if !input.generics.params.is_empty() {
@@ -272,6 +284,9 @@ fn expand_fields(input: DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
                 (&&__TypeNameProbe::<#ty>::new()).__cult_type_name()
             }}
         };
+        let is_many = !f.cult.bytes
+            && f.cult.type_name.as_deref() != Some("System.Byte[]")
+            && is_vec_type(&f.ty);
         let is_name = f.cult.is_name;
         let alias = match &f.cult.index_alias {
             Some(a) => quote! { ::std::option::Option::Some(::std::string::String::from(#a)) },
@@ -283,7 +298,7 @@ fn expand_fields(input: DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
                 member_name: ::std::string::String::from(#name),
                 type_name: #type_name,
                 is_reference: false,
-                is_many: false,
+                is_many: #is_many,
                 target_schema_name: ::std::option::Option::None,
                 is_name: #is_name,
                 index_alias: #alias,
@@ -445,5 +460,33 @@ mod tests {
             }
         };
         assert!(expand_fields(missing_key).is_err());
+    }
+
+    #[test]
+    fn vec_fields_emit_is_many_true_while_bytes_and_scalars_emit_false() {
+        let input: DeriveInput = parse_quote! {
+            #[cultcache(type = "demo.vec.v1", schema = "demo.vec.v1")]
+            struct VecParity {
+                #[cultcache(key = 0)]
+                cpu: f64,
+                #[cultcache(key = 1)]
+                history: Vec<f64>,
+                #[cultcache(key = 2)]
+                tags: std::vec::Vec<String>,
+                #[cultcache(key = 3, bytes)]
+                blob: Vec<u8>,
+            }
+        };
+        let out = expand_fields(input).unwrap().to_string();
+        let members_section = &out[out.find("fn schema_members").unwrap()..];
+        let cpu_pos = members_section.find("\"Cpu\"").unwrap();
+        let history_pos = members_section.find("\"History\"").unwrap();
+        let tags_pos = members_section.find("\"Tags\"").unwrap();
+        let blob_pos = members_section.find("\"Blob\"").unwrap();
+
+        assert!(members_section[cpu_pos..history_pos].contains("is_many : false"), "{members_section}");
+        assert!(members_section[history_pos..tags_pos].contains("is_many : true"), "{members_section}");
+        assert!(members_section[tags_pos..blob_pos].contains("is_many : true"), "{members_section}");
+        assert!(members_section[blob_pos..].contains("is_many : false"), "{members_section}");
     }
 }

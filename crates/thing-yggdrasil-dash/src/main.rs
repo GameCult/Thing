@@ -13,11 +13,12 @@ use thing_yggdrasil_dash::collect::mind_telemetry::DEFAULT_MIND_TELEMETRY_DIR;
 use thing_yggdrasil_dash::collect::{CollectorConfig, LiveCollector, spawn_collector_loop};
 use thing_yggdrasil_dash::net_guard::validate_bind_addr;
 use thing_yggdrasil_dash::provider::{DashboardProvider, WidgetModeProvider};
-use thing_yggdrasil_dash::server::{ClientHub, DashProviders, WsMode, serve};
+use thing_yggdrasil_dash::server::{ClientHub, DashProviders, ServerConfig, WsMode, serve_with_config};
 
 struct CliArgs {
     bind: SocketAddr,
     allow_non_private: bool,
+    allowed_origins: Vec<String>,
     demo: bool,
     web_root: PathBuf,
     nginx_log: PathBuf,
@@ -35,6 +36,7 @@ struct CliArgs {
 fn parse_args() -> Result<Option<CliArgs>> {
     let mut bind: SocketAddr = "127.0.0.1:18890".parse().unwrap();
     let mut allow_non_private = false;
+    let mut allowed_origins = Vec::new();
     let mut demo = false;
     let mut web_root = PathBuf::from("packages/thing-web");
     let mut nginx_log = PathBuf::from("/var/log/nginx/access.log");
@@ -56,6 +58,13 @@ fn parse_args() -> Result<Option<CliArgs>> {
                 return Ok(None);
             }
             "--allow-non-private" => allow_non_private = true,
+            "--allowed-origin" => {
+                let val = args.next().context("--allowed-origin requires <ORIGIN>")?;
+                if val.trim().is_empty() {
+                    bail!("--allowed-origin must be non-empty");
+                }
+                allowed_origins.push(val);
+            }
             "--demo" => demo = true,
             "--bind" => {
                 let val = args.next().context("--bind requires <addr:port>")?;
@@ -114,6 +123,7 @@ fn parse_args() -> Result<Option<CliArgs>> {
     Ok(Some(CliArgs {
         bind,
         allow_non_private,
+        allowed_origins,
         demo,
         web_root,
         nginx_log,
@@ -139,6 +149,7 @@ fn print_help() {
          OPTIONS:\n\
          \t--bind <addr:port>         Bind address (default: 127.0.0.1:18890)\n\
          \t--allow-non-private        Permit binding non-private / wildcard IP\n\
+         \t--allowed-origin <origin>  Repeatable WebSocket origin allowlist entry (e.g. https://dash.example.com)\n\
          \t--demo                     Emit animated synthetic telemetry\n\
          \t--web-root <path>          Static web assets root (default: packages/thing-web)\n\
          \t--nginx-log <path>         Nginx access log (default: /var/log/nginx/access.log)\n\
@@ -222,12 +233,16 @@ fn main() -> Result<()> {
         "yggdrasil-dash listening on http://{bind_addr}/ (ws://{bind_addr}/ws, ws://{bind_addr}/ws?mode=widgets, demo={})",
         cli.demo
     );
-    let serve_res = serve(
+    let serve_res = serve_with_config(
         bind_addr,
         cli.web_root,
         providers,
         hub,
         Arc::clone(&shutdown),
+        ServerConfig {
+            allowed_origins: cli.allowed_origins,
+            ..ServerConfig::default()
+        },
     );
     shutdown.store(true, Ordering::Relaxed);
     let _ = collector_handle.join();

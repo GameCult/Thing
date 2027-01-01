@@ -26,8 +26,27 @@ const MAX_CLIENTS: usize = 32;
 const MAX_HTTP_HEADER_BYTES: usize = 8 * 1024;
 const HTTP_READ_TIMEOUT: Duration = Duration::from_secs(5);
 const WS_POLL_TIMEOUT: Duration = Duration::from_millis(15);
+const DEFAULT_PING_INTERVAL: Duration = Duration::from_secs(30);
+const DEFAULT_PONG_TIMEOUT: Duration = Duration::from_secs(60);
 const CLIENT_QUEUE_CAP: usize = 64;
 const MAX_CLIENT_QUEUE_BYTES: usize = 16 * 1024 * 1024;
+
+#[derive(Clone, Debug)]
+pub struct ServerConfig {
+    pub allowed_origins: Vec<String>,
+    pub ping_interval: Duration,
+    pub pong_timeout: Duration,
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        Self {
+            allowed_origins: Vec::new(),
+            ping_interval: DEFAULT_PING_INTERVAL,
+            pong_timeout: DEFAULT_PONG_TIMEOUT,
+        }
+    }
+}
 
 static EMBEDDED_INDEX_HTML: &[u8] = include_bytes!("../assets/index.html");
 
@@ -178,8 +197,26 @@ pub fn serve(
     hub: Arc<ClientHub>,
     shutdown: Arc<AtomicBool>,
 ) -> Result<()> {
+    serve_with_config(
+        bind_addr,
+        web_root,
+        providers,
+        hub,
+        shutdown,
+        ServerConfig::default(),
+    )
+}
+
+pub fn serve_with_config(
+    bind_addr: SocketAddr,
+    web_root: PathBuf,
+    providers: DashProviders,
+    hub: Arc<ClientHub>,
+    shutdown: Arc<AtomicBool>,
+    config: ServerConfig,
+) -> Result<()> {
     let listener = TcpListener::bind(bind_addr)?;
-    serve_listener(listener, web_root, providers, hub, shutdown)
+    serve_listener_with_config(listener, web_root, providers, hub, shutdown, config)
 }
 
 pub fn serve_listener(
@@ -189,9 +226,33 @@ pub fn serve_listener(
     hub: Arc<ClientHub>,
     shutdown: Arc<AtomicBool>,
 ) -> Result<()> {
+    serve_listener_with_config(
+        listener,
+        web_root,
+        providers,
+        hub,
+        shutdown,
+        ServerConfig::default(),
+    )
+}
+
+pub fn serve_listener_with_config(
+    listener: TcpListener,
+    web_root: PathBuf,
+    providers: DashProviders,
+    hub: Arc<ClientHub>,
+    shutdown: Arc<AtomicBool>,
+    config: ServerConfig,
+) -> Result<()> {
+    if config.ping_interval.is_zero() || config.pong_timeout.is_zero() {
+        anyhow::bail!("ping_interval and pong_timeout must be non-zero");
+    }
     let bound_addr = listener.local_addr()?;
     let _ = listener.set_nonblocking(true);
     let active_http = Arc::new(AtomicUsize::new(0));
+    let allowed_origins = Arc::new(config.allowed_origins);
+    let ping_interval = config.ping_interval;
+    let pong_timeout = config.pong_timeout;
 
     while !shutdown.load(Ordering::Relaxed) {
         match listener.accept() {
@@ -206,8 +267,19 @@ pub fn serve_listener(
                 let providers = providers.clone();
                 let hub = Arc::clone(&hub);
                 let shutdown = Arc::clone(&shutdown);
+                let allowed_origins = Arc::clone(&allowed_origins);
                 let _ = spawn_conn(guard, move || {
-                    handle_connection(stream, bound_addr, &web_root, &providers, &hub, &shutdown);
+                    handle_connection(
+                        stream,
+                        bound_addr,
+                        &web_root,
+                        &providers,
+                        &hub,
+                        &shutdown,
+                        &allowed_origins,
+                        ping_interval,
+                        pong_timeout,
+                    );
                 });
             }
             Err(e) if e.kind() == ErrorKind::WouldBlock => {
@@ -301,6 +373,9 @@ fn handle_connection(
     providers: &DashProviders,
     hub: &Arc<ClientHub>,
     shutdown: &AtomicBool,
+    allowed_origins: &[String],
+    ping_interval: Duration,
+    pong_timeout: Duration,
 ) {
     let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(HTTP_READ_TIMEOUT));
@@ -336,7 +411,17 @@ fn handle_connection(
     }
 
     if path_only == "/ws" {
-        handle_ws_upgrade(stream, req, bound_addr, providers, hub, shutdown);
+        handle_ws_upgrade(
+            stream,
+            req,
+            bound_addr,
+            providers,
+            hub,
+            shutdown,
+            allowed_origins,
+            ping_interval,
+            pong_timeout,
+        );
         return;
     }
 
@@ -534,6 +619,9 @@ fn handle_ws_upgrade(
     providers: &DashProviders,
     hub: &Arc<ClientHub>,
     shutdown: &AtomicBool,
+    allowed_origins: &[String],
+    ping_interval: Duration,
+    pong_timeout: Duration,
 ) {
     let is_ws_upgrade = req
         .header("upgrade")
@@ -547,7 +635,7 @@ fn handle_ws_upgrade(
         return;
     }
 
-    if !is_allowed_ws_request(&req, bound_addr) {
+    if !is_allowed_ws_request(&req, bound_addr, allowed_origins) {
         let _ = write_http_text(&mut stream, 403, "Forbidden", "cross-origin websocket rejected\n");
         return;
     }
@@ -633,6 +721,11 @@ fn handle_ws_upgrade(
         }
     }
 
+    let now = Instant::now();
+    let mut last_activity = now;
+    let mut last_ping = now;
+    let mut awaiting_pong_since: Option<Instant> = None;
+
     'ws_loop: while !shutdown.load(Ordering::Relaxed) {
         loop {
             match rx.try_recv() {
@@ -658,6 +751,8 @@ fn handle_ws_upgrade(
 
         match socket.read() {
             Ok(Message::Binary(bytes)) => {
+                last_activity = Instant::now();
+                awaiting_pong_since = None;
                 // Hold provider lock across hub.broadcast_mode() so commit and fan-out order match.
                 let outcome = match mode {
                     WsMode::Standard => {
@@ -717,11 +812,17 @@ fn handle_ws_upgrade(
                 }
             }
             Ok(Message::Ping(payload)) => {
+                last_activity = Instant::now();
+                awaiting_pong_since = None;
                 if socket.send(Message::Pong(payload)).is_err() {
                     break 'ws_loop;
                 }
             }
-            Ok(Message::Pong(_)) | Ok(Message::Frame(_)) => {}
+            Ok(Message::Pong(_)) => {
+                last_activity = Instant::now();
+                awaiting_pong_since = None;
+            }
+            Ok(Message::Frame(_)) => {}
             Ok(Message::Text(_)) => {
                 // Wire protocol is binary-only.
                 close_with_code(&mut socket, CloseCode::Protocol, "binary frames only");
@@ -734,6 +835,28 @@ fn handle_ws_upgrade(
                 let _ = socket.close(None);
                 let _ = socket.flush();
                 break 'ws_loop;
+            }
+        }
+
+        if let Some(since) = awaiting_pong_since
+            && since.elapsed() >= pong_timeout
+        {
+            let _ = socket
+                .get_ref()
+                .stream
+                .set_write_timeout(Some(Duration::from_millis(100)));
+            close_with_code(&mut socket, CloseCode::Away, "Ping timeout");
+            break 'ws_loop;
+        }
+
+        if last_activity.elapsed() >= ping_interval && last_ping.elapsed() >= ping_interval {
+            if socket.send(Message::Ping(Vec::new().into())).is_err() {
+                break 'ws_loop;
+            }
+            let ping_now = Instant::now();
+            last_ping = ping_now;
+            if awaiting_pong_since.is_none() {
+                awaiting_pong_since = Some(ping_now);
             }
         }
     }
@@ -859,7 +982,17 @@ fn parse_origin_authority(raw: &str) -> Option<(&'static str, ParsedHost<'_>, u1
     Some((scheme, host, port))
 }
 
-fn is_allowed_host(req_host: &ParsedHost<'_>, req_port: u16, bound_addr: SocketAddr) -> bool {
+fn has_explicit_port(authority: &str) -> bool {
+    if let Some(after_bracket) = authority.strip_prefix('[') {
+        after_bracket
+            .find(']')
+            .is_some_and(|end| after_bracket[end + 1..].starts_with(':'))
+    } else {
+        authority.contains(':')
+    }
+}
+
+fn is_bound_host(req_host: &ParsedHost<'_>, req_port: u16, bound_addr: SocketAddr) -> bool {
     if req_port != bound_addr.port() {
         return false;
     }
@@ -878,18 +1011,64 @@ fn is_allowed_host(req_host: &ParsedHost<'_>, req_port: u16, bound_addr: SocketA
     }
 }
 
-fn is_allowed_ws_request(req: &ParsedHttpRequest, bound_addr: SocketAddr) -> bool {
+fn matches_allowed_origin_host(
+    req_host: &ParsedHost<'_>,
+    req_port: u16,
+    explicit_port: bool,
+    allowed_origin: &str,
+) -> bool {
+    parse_origin_authority(allowed_origin).is_some_and(|(scheme, allowed_host, allowed_port)| {
+        req_host.eq_host(&allowed_host)
+            && (req_port == allowed_port
+                || (scheme == "https" && allowed_port == 443 && !explicit_port))
+    })
+}
+
+fn is_allowed_ws_request(
+    req: &ParsedHttpRequest,
+    bound_addr: SocketAddr,
+    allowed_origins: &[String],
+) -> bool {
     if req.header_count("origin") > 1 || req.header_count("host") != 1 {
         return false;
     }
     let Some(host_raw) = req.header("host") else {
         return false;
     };
-    let Some((req_host, req_port)) = parse_authority(host_raw.trim(), 80) else {
+    let host_trimmed = host_raw.trim();
+    let Some((req_host, req_port)) = parse_authority(host_trimmed, 80) else {
         return false;
     };
-    is_allowed_host(&req_host, req_port, bound_addr)
-        && is_allowed_ws_origin(req.header("origin"), Some(host_raw))
+    let explicit_port = has_explicit_port(host_trimmed);
+    let bound_ok = is_bound_host(&req_host, req_port, bound_addr);
+
+    let Some(origin_raw) = req.header("origin") else {
+        return bound_ok
+            || allowed_origins
+                .iter()
+                .any(|a| matches_allowed_origin_host(&req_host, req_port, explicit_port, a));
+    };
+    let Some((origin_scheme, origin_host, origin_port)) = parse_origin_authority(origin_raw) else {
+        return false;
+    };
+
+    let branch_a = allowed_origins.iter().any(|allowed| {
+        parse_origin_authority(allowed).is_some_and(|(a_scheme, a_host, a_port)| {
+            a_scheme == origin_scheme
+                && a_host.eq_host(&origin_host)
+                && a_port == origin_port
+                && (bound_ok
+                    || matches_allowed_origin_host(&req_host, req_port, explicit_port, allowed))
+        })
+    });
+    if branch_a {
+        return true;
+    }
+
+    bound_ok
+        && origin_scheme == "http"
+        && origin_host.eq_host(&req_host)
+        && origin_port == req_port
 }
 
 /// Validates CSWSH same-host origin policy (`Origin` absent -> allowed for native clients;
@@ -977,6 +1156,10 @@ mod tests {
 
     impl TestServer {
         fn start() -> Self {
+            Self::start_with_config(ServerConfig::default())
+        }
+
+        fn start_with_config(config: ServerConfig) -> Self {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let addr = listener.local_addr().unwrap();
             let source = DemoGenerator::new().next_source(1_735_416_000);
@@ -991,7 +1174,14 @@ mod tests {
             let hub_c = Arc::clone(&hub);
             let shutdown_c = Arc::clone(&shutdown);
             let handle = thread::spawn(move || {
-                let _ = serve_listener(listener, web_root, providers, hub_c, shutdown_c);
+                let _ = serve_listener_with_config(
+                    listener,
+                    web_root,
+                    providers,
+                    hub_c,
+                    shutdown_c,
+                    config,
+                );
             });
             Self {
                 addr,
@@ -1125,7 +1315,7 @@ mod tests {
             ],
             leftover: vec![],
         };
-        assert!(is_allowed_ws_request(&wg_ok, wg_addr));
+        assert!(is_allowed_ws_request(&wg_ok, wg_addr, &[]));
         let rebind_req = ParsedHttpRequest {
             method: "GET".into(),
             target: "/ws".into(),
@@ -1136,7 +1326,7 @@ mod tests {
             ],
             leftover: vec![],
         };
-        assert!(!is_allowed_ws_request(&rebind_req, wg_addr));
+        assert!(!is_allowed_ws_request(&rebind_req, wg_addr, &[]));
         let wrong_loopback_on_wg = ParsedHttpRequest {
             method: "GET".into(),
             target: "/ws".into(),
@@ -1147,7 +1337,7 @@ mod tests {
             ],
             leftover: vec![],
         };
-        assert!(!is_allowed_ws_request(&wrong_loopback_on_wg, wg_addr));
+        assert!(!is_allowed_ws_request(&wrong_loopback_on_wg, wg_addr, &[]));
 
         let srv = TestServer::start();
         let mut sock = TcpStream::connect(srv.addr).unwrap();
@@ -1616,5 +1806,135 @@ mod tests {
             "standard mode must flush AdmitState broadcasts before CommandResult"
         );
         assert!(saw_reply, "missing CommandResult in standard mode");
+    }
+
+    #[test]
+    fn allowed_origins_supports_wss_reverse_proxy_and_rejects_downgrade() {
+        fn send_upgrade(addr: SocketAddr, host: &str, origin: Option<&str>) -> String {
+            let mut sock = TcpStream::connect(addr).unwrap();
+            sock.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let mut req = format!(
+                "GET /ws HTTP/1.1\r\nHost: {host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n"
+            );
+            if let Some(orig) = origin {
+                req.push_str(&format!("Origin: {orig}\r\n"));
+            }
+            req.push_str("\r\n");
+            sock.write_all(req.as_bytes()).unwrap();
+            let mut buf = [0u8; 256];
+            let n = sock.read(&mut buf).unwrap();
+            std::str::from_utf8(&buf[..n]).unwrap().to_string()
+        }
+
+        // Default (empty allowed_origins): https://dash.example.com and https://<bound> both 403.
+        let default_srv = TestServer::start();
+        let resp = send_upgrade(default_srv.addr, "dash.example.com", Some("https://dash.example.com"));
+        assert!(resp.starts_with("HTTP/1.1 403 "), "expected 403 without allowlist, got {resp:?}");
+        let resp_bound_https = send_upgrade(
+            default_srv.addr,
+            &default_srv.addr.to_string(),
+            Some(&format!("https://{}", default_srv.addr)),
+        );
+        assert!(
+            resp_bound_https.starts_with("HTTP/1.1 403 "),
+            "expected 403 for https://<bound> without allowlist, got {resp_bound_https:?}"
+        );
+        drop(default_srv);
+
+        // Allowlisted https://dash.example.com: passes 101 for https://dash.example.com + Host: dash.example.com
+        // (and explicit :443), while http://dash.example.com stays 403 (no scheme downgrade!).
+        let srv = TestServer::start_with_config(ServerConfig {
+            allowed_origins: vec!["https://dash.example.com".to_string()],
+            ..ServerConfig::default()
+        });
+        let ok_portless = send_upgrade(srv.addr, "dash.example.com", Some("https://dash.example.com"));
+        assert!(ok_portless.starts_with("HTTP/1.1 101 "), "expected 101, got {ok_portless:?}");
+        let ok_443 = send_upgrade(srv.addr, "dash.example.com:443", Some("https://dash.example.com"));
+        assert!(ok_443.starts_with("HTTP/1.1 101 "), "expected 101 for :443, got {ok_443:?}");
+        let downgrade = send_upgrade(srv.addr, "dash.example.com", Some("http://dash.example.com"));
+        assert!(downgrade.starts_with("HTTP/1.1 403 "), "expected 403 on http downgrade, got {downgrade:?}");
+        let wrong_origin = send_upgrade(srv.addr, "dash.example.com", Some("https://evil.example.com"));
+        assert!(wrong_origin.starts_with("HTTP/1.1 403 "), "expected 403 on wrong origin, got {wrong_origin:?}");
+    }
+
+    #[test]
+    fn ws_keepalive_evicts_silent_peer_and_frees_slot() {
+        let srv = TestServer::start_with_config(ServerConfig {
+            ping_interval: Duration::from_millis(40),
+            pong_timeout: Duration::from_millis(120),
+            ..ServerConfig::default()
+        });
+
+        // Silent peer uses raw TcpStream (unlike tungstenite::WebSocket::read(), which auto-replies Pong)
+        // so Pings go unanswered and server must evict with 1001 Away ("Ping timeout") + unregister.
+        {
+            let mut tcp = TcpStream::connect(srv.addr).unwrap();
+            tcp.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let req = format!(
+                "GET /ws HTTP/1.1\r\nHost: {}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n",
+                srv.addr
+            );
+            tcp.write_all(req.as_bytes()).unwrap();
+            let mut total = Vec::new();
+            let mut buf = [0u8; 4096];
+            loop {
+                match tcp.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => total.extend_from_slice(&buf[..n]),
+                    Err(e)
+                        if e.kind() == ErrorKind::ConnectionReset
+                            || e.kind() == ErrorKind::ConnectionAborted =>
+                    {
+                        break;
+                    }
+                    Err(e) => panic!("unexpected read err waiting for keepalive close: {e}"),
+                }
+            }
+            assert!(total.starts_with(b"HTTP/1.1 101 "));
+            assert!(
+                total.windows(2).any(|w| w == [0x89, 0x00]),
+                "server must send Ping on idle timeout"
+            );
+            assert!(
+                total
+                    .windows(16)
+                    .any(|w| w == b"\x88\x0e\x03\xe9Ping timeout"),
+                "silent peer must close with 1001 Away (Ping timeout)"
+            );
+        }
+
+        let mut freed = false;
+        for _ in 0..25 {
+            if srv.hub.client_count() == 0 {
+                freed = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(freed, "ClientHub must unregister evicted silent peer");
+
+        // Live client replying Pong survives past pong_timeout (220ms > 120ms).
+        let sock = ws_upgrade_raw(srv.addr, &[]);
+        let mut live = WebSocket::from_raw_socket(sock, Role::Client, None);
+        drain_initial_snapshot(&mut live);
+        let _ = live.get_mut().set_read_timeout(Some(Duration::from_millis(60)));
+        let start = Instant::now();
+        let mut pongs_sent = 0usize;
+        while start.elapsed() < Duration::from_millis(220) {
+            match live.read() {
+                Ok(Message::Ping(p)) => {
+                    live.send(Message::Pong(p)).unwrap();
+                    pongs_sent += 1;
+                }
+                Ok(Message::Binary(_)) => {}
+                Ok(Message::Close(cf)) => panic!("live client must not be evicted: {cf:?}"),
+                Err(tungstenite::Error::Io(ref e))
+                    if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::TimedOut => {}
+                Err(e) => panic!("unexpected live client error: {e}"),
+                Ok(other) => panic!("unexpected live client message: {other:?}"),
+            }
+        }
+        assert!(pongs_sent >= 1, "expected at least one Ping/Pong exchange");
+        assert_eq!(srv.hub.client_count(), 1);
     }
 }

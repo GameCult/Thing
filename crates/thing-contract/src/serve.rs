@@ -42,6 +42,7 @@ use crate::{
 
 const DEFAULT_MAX_CLIENTS: usize = 64;
 const DEFAULT_WS_PATH: &str = "/ws";
+const DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const DEFAULT_PING_INTERVAL: Duration = Duration::from_secs(30);
 const DEFAULT_PONG_TIMEOUT: Duration = Duration::from_secs(60);
 const CLIENT_QUEUE_CAP: usize = 256;
@@ -62,6 +63,7 @@ pub struct ServeConfig {
     pub allowed_origins: Vec<String>,
     pub max_clients: usize,
     pub ws_path: String,
+    pub handshake_timeout: Duration,
     pub ping_interval: Duration,
     pub pong_timeout: Duration,
     initial_schemas: BTreeMap<String, Vec<CatalogMember>>,
@@ -84,6 +86,7 @@ impl ServeConfig {
             allowed_origins: Vec::new(),
             max_clients: DEFAULT_MAX_CLIENTS,
             ws_path: DEFAULT_WS_PATH.to_string(),
+            handshake_timeout: DEFAULT_HANDSHAKE_TIMEOUT,
             ping_interval: DEFAULT_PING_INTERVAL,
             pong_timeout: DEFAULT_PONG_TIMEOUT,
             initial_schemas: BTreeMap::new(),
@@ -119,6 +122,14 @@ impl ServeConfig {
     pub fn ws_path(mut self, path: impl Into<String>) -> Self {
         self.ws_path = path.into();
         self
+    }
+
+    pub fn with_handshake_timeout(mut self, handshake_timeout: Duration) -> Result<Self> {
+        if handshake_timeout.is_zero() {
+            bail!("handshake_timeout must be non-zero");
+        }
+        self.handshake_timeout = handshake_timeout;
+        Ok(self)
     }
 
     pub fn with_keepalive(
@@ -547,6 +558,10 @@ where
         bail!("max_clients must be at least 1");
     }
 
+    if config.handshake_timeout.is_zero() {
+        bail!("handshake_timeout must be non-zero");
+    }
+
     if config.ping_interval.is_zero() || config.pong_timeout.is_zero() {
         bail!("ping_interval and pong_timeout must be non-zero");
     }
@@ -602,6 +617,7 @@ where
     }
 
     let max_clients = config.max_clients;
+    let handshake_timeout = config.handshake_timeout;
     let ping_interval = config.ping_interval;
     let pong_timeout = config.pong_timeout;
     let published_surfaces = Arc::new(RwLock::new(
@@ -680,6 +696,7 @@ where
                                     publisher,
                                     allowed_origins,
                                     ws_path,
+                                    handshake_timeout,
                                     ping_interval,
                                     pong_timeout,
                                 );
@@ -922,8 +939,8 @@ impl Drop for ClientRegistrationGuard {
     }
 }
 
-fn close_with_code(
-    socket: &mut tungstenite::WebSocket<TcpStream>,
+fn close_with_code<S: std::io::Read + std::io::Write>(
+    socket: &mut tungstenite::WebSocket<S>,
     code: CloseCode,
     reason: &'static str,
 ) {
@@ -934,15 +951,18 @@ fn close_with_code(
     let _ = socket.flush();
 }
 
-fn close_protocol(socket: &mut tungstenite::WebSocket<TcpStream>, reason: &'static str) {
+fn close_protocol<S: std::io::Read + std::io::Write>(
+    socket: &mut tungstenite::WebSocket<S>,
+    reason: &'static str,
+) {
     close_with_code(socket, CloseCode::Protocol, reason);
 }
 
-fn drain_pending_frames(
+fn drain_pending_frames<S: std::io::Read + std::io::Write>(
     rx: &mpsc::Receiver<Vec<u8>>,
     queued_bytes: &AtomicUsize,
     slow_consumer: &AtomicBool,
-    socket: &mut tungstenite::WebSocket<TcpStream>,
+    socket: &mut tungstenite::WebSocket<S>,
 ) -> bool {
     loop {
         match rx.try_recv() {
@@ -966,6 +986,65 @@ fn drain_pending_frames(
     }
 }
 
+struct DeadlineStream {
+    stream: TcpStream,
+    deadline: Option<Instant>,
+}
+
+impl DeadlineStream {
+    fn new(stream: TcpStream, deadline: Instant) -> Self {
+        Self {
+            stream,
+            deadline: Some(deadline),
+        }
+    }
+
+    fn clear_deadline(&mut self) {
+        self.deadline = None;
+    }
+
+    fn remaining_timeout(&self) -> std::io::Result<Option<Duration>> {
+        let Some(deadline) = self.deadline else {
+            return Ok(None);
+        };
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            return Err(std::io::Error::new(
+                ErrorKind::TimedOut,
+                "HTTP upgrade header deadline exceeded",
+            ));
+        };
+        if remaining.is_zero() {
+            return Err(std::io::Error::new(
+                ErrorKind::TimedOut,
+                "HTTP upgrade header deadline exceeded",
+            ));
+        }
+        Ok(Some(remaining.max(Duration::from_millis(1))))
+    }
+}
+
+impl std::io::Read for DeadlineStream {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if let Some(remaining) = self.remaining_timeout()? {
+            let _ = self.stream.set_read_timeout(Some(remaining));
+        }
+        self.stream.read(buf)
+    }
+}
+
+impl std::io::Write for DeadlineStream {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if let Some(remaining) = self.remaining_timeout()? {
+            let _ = self.stream.set_write_timeout(Some(remaining));
+        }
+        self.stream.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.stream.flush()
+    }
+}
+
 fn handle_client<F>(
     stream: TcpStream,
     bound_addr: SocketAddr,
@@ -975,21 +1054,24 @@ fn handle_client<F>(
     publisher: StateHandle,
     allowed_origins: Arc<Vec<String>>,
     ws_path: Arc<String>,
+    handshake_timeout: Duration,
     ping_interval: Duration,
     pong_timeout: Duration,
 ) where
     F: Fn(&CommandInvocation, &StateHandle) -> CommandResult + Send + Sync + 'static,
 {
     let _ = stream.set_nonblocking(false);
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+    let _ = stream.set_read_timeout(Some(handshake_timeout));
+    let _ = stream.set_write_timeout(Some(handshake_timeout));
+    let upgrade_deadline = Instant::now() + handshake_timeout;
+    let deadline_stream = DeadlineStream::new(stream, upgrade_deadline);
 
     let ws_cfg = WebSocketConfig::default()
         .max_message_size(Some(ws::MAX_FRAME_BYTES))
         .max_frame_size(Some(ws::MAX_FRAME_BYTES));
     let mut widget_mode = false;
     let Ok(mut socket) = tungstenite::accept_hdr_with_config(
-        stream,
+        deadline_stream,
         |req: &tungstenite::handshake::server::Request,
          resp: tungstenite::handshake::server::Response| {
             if req.uri().path() != ws_path.as_str() {
@@ -1016,9 +1098,15 @@ fn handle_client<F>(
     ) else {
         return;
     };
+    socket.get_mut().clear_deadline();
     let _ = socket
         .get_ref()
+        .stream
         .set_read_timeout(Some(Duration::from_millis(WS_READ_TIMEOUT_MS)));
+    let _ = socket
+        .get_ref()
+        .stream
+        .set_write_timeout(Some(handshake_timeout));
 
     let (client_id, rx, queued_bytes, slow_consumer, provider_id, published_surfaces, initial) = {
         let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
@@ -1177,6 +1265,7 @@ fn handle_client<F>(
         {
             let _ = socket
                 .get_ref()
+                .stream
                 .set_write_timeout(Some(Duration::from_millis(100)));
             close_with_code(&mut socket, CloseCode::Away, "Ping timeout");
             break 'ws_loop;
@@ -2654,6 +2743,108 @@ mod tests {
 
         drop(client1);
         drop(client2);
+        server.join();
+    }
+
+    #[test]
+    fn serve_widget_slow_drip_upgrade_closes_at_deadline_and_frees_slot() {
+        use std::io::{Read, Write};
+
+        let surface = Ui::surface("demo.drip", "card", 1, "Drip").into_provider_surface();
+        let manifest = WidgetManifest::new("demo.drip", "Drip")
+            .add_card(&surface, WidgetSpan::s1x1())
+            .unwrap();
+
+        assert!(
+            ServeConfig::new(
+                "127.0.0.1:0".parse().unwrap(),
+                manifest.clone(),
+                vec![surface.clone().into_document()],
+            )
+            .with_handshake_timeout(Duration::ZERO)
+            .is_err()
+        );
+
+        let cfg = ServeConfig::new(
+            "127.0.0.1:0".parse().unwrap(),
+            manifest,
+            vec![surface.into_document()],
+        )
+        .max_clients(1)
+        .with_handshake_timeout(Duration::from_millis(150))
+        .unwrap();
+
+        let server = serve_widget(cfg, |inv| {
+            CommandResult::completed(inv, Seq::first(), None, false, None)
+        })
+        .expect("start slow-drip test server");
+        let addr = server.local_addr();
+
+        {
+            let mut drip = TcpStream::connect(addr).expect("tcp connect");
+            drip.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            drip.set_write_timeout(Some(Duration::from_secs(1))).unwrap();
+
+            // Drip 1 byte every 40ms (< 150ms per read, > 150ms total) so per-read timeouts alone
+            // would never trigger; the total upgrade deadline must close this connection cleanly.
+            let payload = b"GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Slow: 1234567890\r\n";
+            let start = Instant::now();
+            for byte in payload {
+                if drip.write_all(&[*byte]).is_err() {
+                    break;
+                }
+                if start.elapsed() > Duration::from_millis(450) {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(40));
+            }
+
+            let mut buf = [0u8; 64];
+            let mut closed = false;
+            while start.elapsed() < Duration::from_secs(2) {
+                match drip.read(&mut buf) {
+                    Ok(0) => {
+                        closed = true;
+                        break;
+                    }
+                    Ok(_) => continue,
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            ErrorKind::ConnectionReset
+                                | ErrorKind::ConnectionAborted
+                                | ErrorKind::UnexpectedEof
+                        ) =>
+                    {
+                        closed = true;
+                        break;
+                    }
+                    Err(e) => panic!("unexpected read error from evicted slow-drip client: {e}"),
+                }
+            }
+            assert!(closed, "slow-drip upgrade client must be closed at total deadline");
+            assert!(
+                start.elapsed() < Duration::from_secs(2),
+                "eviction took too long: {:?}",
+                start.elapsed()
+            );
+        }
+
+        // Connection slot (max_clients = 1) must be freed immediately after eviction.
+        let url = format!("ws://{addr}/ws");
+        let mut live_client = None;
+        for _ in 0..25 {
+            if let Ok((c, _)) = tungstenite::connect(&url) {
+                live_client = Some(c);
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        let mut live_client = live_client.expect("slot must recover after slow-drip eviction");
+        set_read_timeout(&mut live_client, Some(Duration::from_secs(2)));
+        assert!(matches!(read_ws_frame(&mut live_client), Frame::SchemaCatalog { .. }));
+
+        drop(live_client);
         server.join();
     }
 }

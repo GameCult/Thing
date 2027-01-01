@@ -11,11 +11,12 @@ use thing_starfire_dash::collect::demo::DemoGenerator;
 use thing_starfire_dash::collect::{CollectorConfig, LiveCollector, spawn_collector_loop};
 use thing_starfire_dash::net_guard::validate_bind_addr;
 use thing_starfire_dash::provider::StarfireWidgetProvider;
-use thing_starfire_dash::server::{ClientHub, serve};
+use thing_starfire_dash::server::{ClientHub, ServerConfig, serve_with_config};
 
 struct CliArgs {
     bind: SocketAddr,
     allow_non_private: bool,
+    allowed_origins: Vec<String>,
     demo: bool,
     agy_db: PathBuf,
     agy_brain_dir: PathBuf,
@@ -26,6 +27,7 @@ fn parse_args() -> Result<Option<CliArgs>> {
     let defaults = CollectorConfig::default();
     let mut bind: SocketAddr = "127.0.0.1:18891".parse().unwrap();
     let mut allow_non_private = false;
+    let mut allowed_origins = Vec::new();
     let mut demo = false;
     let mut agy_db = defaults.agy_db;
     let mut agy_brain_dir = defaults.agy_brain_dir;
@@ -39,6 +41,13 @@ fn parse_args() -> Result<Option<CliArgs>> {
                 return Ok(None);
             }
             "--allow-non-private" => allow_non_private = true,
+            "--allowed-origin" => {
+                let val = args.next().context("--allowed-origin requires <ORIGIN>")?;
+                if val.trim().is_empty() {
+                    bail!("--allowed-origin must be non-empty");
+                }
+                allowed_origins.push(val);
+            }
             "--demo" => demo = true,
             "--bind" => {
                 let val = args.next().context("--bind requires <addr:port>")?;
@@ -65,6 +74,7 @@ fn parse_args() -> Result<Option<CliArgs>> {
     Ok(Some(CliArgs {
         bind,
         allow_non_private,
+        allowed_origins,
         demo,
         agy_db,
         agy_brain_dir,
@@ -83,6 +93,7 @@ fn print_help() {
          OPTIONS:\n\
          \t--bind <addr:port>      Bind address (default: 127.0.0.1:18891; rejects non-loopback)\n\
          \t--allow-non-private     Permit binding non-loopback address\n\
+         \t--allowed-origin <orig> Repeatable WebSocket origin allowlist entry (e.g. https://dash.example.com)\n\
          \t--agy-db <path>         Antigravity conversation_summaries.db (default: {})\n\
          \t--agy-brain-dir <path>  Antigravity brain dir (default: {})\n\
          \t--jobs-dir <path>       Background jobs JSON dir (default: {})\n\
@@ -132,7 +143,16 @@ fn main() -> Result<()> {
         "starfire-dash listening on http://{bind_addr}/ (ws://{bind_addr}/ws, ws://{bind_addr}/ws?mode=widgets, demo={})",
         cli.demo
     );
-    let serve_res = serve(bind_addr, provider, hub, Arc::clone(&shutdown));
+    let serve_res = serve_with_config(
+        bind_addr,
+        provider,
+        hub,
+        Arc::clone(&shutdown),
+        ServerConfig {
+            allowed_origins: cli.allowed_origins,
+            ..ServerConfig::default()
+        },
+    );
     shutdown.store(true, Ordering::Relaxed);
     let _ = collector_handle.join();
     serve_res
