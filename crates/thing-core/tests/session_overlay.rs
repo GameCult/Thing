@@ -29,6 +29,7 @@ fn select_node(id: &str) -> Node {
         }),
         value: record_bind(path(&["Choice"]), None),
         on_change: command("choose"),
+        enabled: None,
     })
 }
 

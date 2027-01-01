@@ -3201,6 +3201,9 @@ mod tests {
             initial: build::lit_text("a😀"),
             submit: build::command("ask"),
             on_change: None,
+            enabled: None,
+            read_only: None,
+            max_length: None,
         });
         let doc = SurfaceDocument {
             provider_id: String::from("ygg.dash"),
@@ -4878,6 +4881,9 @@ mod tests {
                         multiline: false,
                         submit: build::command("submit"),
                         on_change: Some(build::command("changed")),
+                        enabled: None,
+                        read_only: None,
+                        max_length: None,
                     }),
                 ],
                 on_pointer: None,
@@ -5203,6 +5209,9 @@ mod tests {
             multiline: false,
             submit: build::command("sub"),
             on_change: None,
+            enabled: None,
+            read_only: None,
+            max_length: None,
         });
         let doc = SurfaceDocument {
             provider_id: "ygg.dash".into(),

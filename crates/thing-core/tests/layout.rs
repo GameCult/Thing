@@ -1292,7 +1292,7 @@ fn a_buttons_content_runs_in_a_row() {
 fn bordered(kind: &str) -> Node {
     match kind {
         "button" => Node::Button(ButtonNode { common: common(kind), content: vec![text("label", "Go")], on_activate: command("dismiss"), enabled: lit_bool(true), active: None, tooltip_node: None, arg: None }),
-        "toggle" => Node::Toggle(ToggleNode { common: common(kind), checked: lit_bool(true), on_change: command("dismiss") }),
+        "toggle" => Node::Toggle(ToggleNode { common: common(kind), checked: lit_bool(true), on_change: command("dismiss"), enabled: None }),
         "input" => Node::TextInput(TextInputNode {
             common: common(kind),
             multiline: false,
@@ -1301,11 +1301,14 @@ fn bordered(kind: &str) -> Node {
             initial: lit_text("hi"),
             submit: command("dismiss"),
             on_change: None,
+            enabled: None,
+            read_only: None,
+            max_length: None,
         }),
         "select" => {
             let options = OptionList::Literal(LiteralOptions { options: vec![SelectOption { value: "a".into(), label: "Alpha".into() }] });
             let value = Bind { source: StateSource::Record(StateRef { provider: Some("provider.layout".into()), schema: "gamecult.thing3.test.swarm.v1".into(), key: "row".into() }), member: path(&["Name"]), format: None, transform: None };
-            Node::Select(SelectNode { common: common(kind), options, value, on_change: command("dismiss") })
+            Node::Select(SelectNode { common: common(kind), options, value, on_change: command("dismiss"), enabled: None })
         }
         other => panic!("no control {other}"),
     }

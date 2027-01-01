@@ -170,6 +170,7 @@ fn select_node(id: &str, options: Vec<(&str, &str)>, cmd: &str) -> Node {
         }),
         value: record_bind(path(&["Choice"]), None),
         on_change: command(cmd),
+        enabled: None,
     })
 }
 
@@ -397,6 +398,7 @@ fn scrollable_chooser_reveals_highlight_on_keys_and_alt_down_does_not_leak() {
         value: lit_number(0.0),
         commit: command("set"),
         on_scrub: None,
+        enabled: None,
     });
     let doc = surface(
         column(

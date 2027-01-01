@@ -583,12 +583,12 @@ pub(crate) fn resolve_down_hit(
     }
 }
 
+pub(crate) fn is_enabled(tree: &BoundTree, id: &str) -> bool {
+    tree.value(id, Field::Enabled) != Some(&Bound::Bool(false))
+}
+
 fn is_enabled_control(tree: &BoundTree, id: &str, node: &Node) -> bool {
-    match node {
-        Node::Button(_) => tree.value(id, Field::Enabled) != Some(&Bound::Bool(false)),
-        Node::Toggle(_) | Node::Slider(_) | Node::Select(_) | Node::TextInput(_) => true,
-        _ => false,
-    }
+    control_of(node).is_some() && is_enabled(tree, id)
 }
 
 /// Single unified surface-presence and drop-target hit query at logical coordinates `at`.
@@ -907,8 +907,7 @@ fn nearest_cursor(
         let id = &laid_node.id;
         if let Some(node) = index.get(id).copied() {
             if let Some(c) = common(node) {
-                let is_disabled =
-                    tree.value(id, Field::Enabled) == Some(&Bound::Bool(false)) || commands.busy(surface, id);
+                let is_disabled = !is_enabled(tree, id) || commands.busy(surface, id);
                 let (class_base, merged) = resolve_node_style(
                     style_map,
                     id,
@@ -1098,17 +1097,15 @@ pub(crate) fn scrollbar_hit_at(
 
 fn control_cursor(control: Control, node: &str, tree: &BoundTree, surface: &str, commands: &Commands) -> CursorShape {
     match control {
-        Control::TextInput => CursorShape::Text,
-        Control::Button => {
-            let enabled = tree.value(node, Field::Enabled) != Some(&Bound::Bool(false));
-            if enabled && !commands.busy(surface, node) {
-                CursorShape::Pointer
+        Control::TextInput => {
+            if is_enabled(tree, node) {
+                CursorShape::Text
             } else {
                 CursorShape::Default
             }
         }
-        Control::Toggle | Control::Slider | Control::Select => {
-            if !commands.busy(surface, node) {
+        Control::Button | Control::Toggle | Control::Slider | Control::Select => {
+            if is_enabled(tree, node) && !commands.busy(surface, node) {
                 CursorShape::Pointer
             } else {
                 CursorShape::Default
@@ -1200,8 +1197,7 @@ pub(super) fn hints(
                     && let Some(c) = index.get(id).copied().and_then(common)
                     && c.hit_mode == HitMode::DropTarget
                 {
-                    let is_disabled = tree.value(id, Field::Enabled) == Some(&Bound::Bool(false))
-                        || commands.busy(surface, id);
+                    let is_disabled = !is_enabled(tree, id) || commands.busy(surface, id);
                     if !is_disabled {
                         let (_, merged) = resolve_node_style(
                             &style_map,

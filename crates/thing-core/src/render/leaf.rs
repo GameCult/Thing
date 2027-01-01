@@ -4,7 +4,10 @@
 
 use std::borrow::Cow;
 
-use thing_contract::{ButtonNode, Channel, ImageFit, ImageNode, Rgba, SelectNode, SliderNode, TextInputNode, TextNode, ToggleNode};
+use thing_contract::{
+    ButtonNode, Channel, ImageFit, ImageNode, InputKind, Rgba, SelectNode, SliderNode,
+    TextInputNode, TextNode, ToggleNode,
+};
 
 use super::{MergedOverride, Painter};
 use super::ir::{CornerRadii, DropShadow, FillPaint, IrIndex, IrSpan, PathOp, RenderOp, TextRunRef};
@@ -588,8 +591,10 @@ impl<'a> Painter<'a, '_> {
         merged: &MergedOverride<'a>,
     ) {
         let id = &n.common.id;
+        let busy = self.input.session.states.is_some_and(|states| states.get(id).busy);
+        let enabled = self.flag(id, Field::Enabled) != Some(false) && !busy;
         let inner = control.content;
-        let border = self.named(id, "thing.control.border");
+        let border = self.named(id, if enabled { "thing.control.border" } else { "thing.control.disabled" });
         let track_radii = CornerRadii::uniform((rect.h * 0.5).min(rect.w * 0.5).max(0.0));
         self.paint_control_chrome(id, rect, track_radii, None, Some((FillPaint::Solid(border), 1.0)), class_base, merged);
         let side = inner.h.min(inner.w / 2.0).max(0.0);
@@ -597,7 +602,7 @@ impl<'a> Painter<'a, '_> {
         let x = if checked { inner.x + inner.w - side } else { inner.x };
         let thumb_rect = Rect { x, y: inner.y + (inner.h - side) / 2.0, w: side, h: side };
         let thumb_radii = CornerRadii::uniform((thumb_rect.h * 0.5).min(thumb_rect.w * 0.5).max(0.0));
-        let accent = self.named(id, "thing.control.accent");
+        let accent = self.named(id, if enabled { "thing.control.accent" } else { "thing.control.disabled" });
         self.out.ir.push_op(RenderOp::FillRect {
             rect: thumb_rect,
             radii: thumb_radii,
@@ -614,6 +619,8 @@ impl<'a> Painter<'a, '_> {
         merged: &MergedOverride<'a>,
     ) {
         let id = &n.common.id;
+        let busy = self.input.session.states.is_some_and(|states| states.get(id).busy);
+        let enabled = self.flag(id, Field::Enabled) != Some(false) && !busy;
         if merged.background.is_some()
             || merged.border.is_some()
             || merged.shadow.is_some()
@@ -624,7 +631,7 @@ impl<'a> Painter<'a, '_> {
         let thickness = rect.h / 4.0;
         let track_rect = Rect { x: rect.x, y: rect.y + (rect.h - thickness) / 2.0, w: rect.w, h: thickness };
         let track_radii = CornerRadii::uniform((track_rect.h * 0.5).min(track_rect.w * 0.5).max(0.0));
-        let border = self.named(id, "thing.control.border");
+        let border = self.named(id, if enabled { "thing.control.border" } else { "thing.control.disabled" });
         self.out.ir.push_op(RenderOp::FillRect {
             rect: track_rect,
             radii: track_radii,
@@ -651,7 +658,7 @@ impl<'a> Painter<'a, '_> {
         let x = rect.x + (rect.w - side) * fraction as f32;
         let thumb_rect = Rect { x, y: rect.y, w: side, h: side };
         let thumb_radii = CornerRadii::uniform((thumb_rect.h * 0.5).min(thumb_rect.w * 0.5).max(0.0));
-        let accent = self.named(id, "thing.control.accent");
+        let accent = self.named(id, if enabled { "thing.control.accent" } else { "thing.control.disabled" });
         self.out.ir.push_op(RenderOp::FillRect {
             rect: thumb_rect,
             radii: thumb_radii,
@@ -671,8 +678,10 @@ impl<'a> Painter<'a, '_> {
         node_text_color: Option<Rgba>,
     ) {
         let id = &n.common.id;
+        let busy = self.input.session.states.is_some_and(|states| states.get(id).busy);
+        let enabled = self.flag(id, Field::Enabled) != Some(false) && !busy;
         let inner = control.content;
-        let border = self.named(id, "thing.control.border");
+        let border = self.named(id, if enabled { "thing.control.border" } else { "thing.control.disabled" });
         self.paint_control_chrome(id, rect, CornerRadii::ZERO, None, Some((FillPaint::Solid(border), 1.0)), class_base, merged);
         let chevron_w = (inner.h * 0.45).clamp(6.0, 10.0).min(inner.w * 0.25);
         let chevron_gap = if inner.w > chevron_w + 4.0 { 4.0 } else { 0.0 };
@@ -681,9 +690,13 @@ impl<'a> Painter<'a, '_> {
             let cy = inner.y + inner.h * 0.5;
             let hw = chevron_w * 0.35;
             let hh = (chevron_w * 0.22).max(1.5).min(inner.h * 0.35);
-            let chevron_color = node_text_color
-                .or_else(|| self.input.theme.text.get("thing.text").map(|s| s.color))
-                .unwrap_or_else(|| self.named(id, "thing.control.text"));
+            let chevron_color = node_text_color.unwrap_or_else(|| {
+                if enabled {
+                    self.input.theme.text.get("thing.text").map(|s| s.color).unwrap_or_else(|| self.named(id, "thing.control.text"))
+                } else {
+                    self.named(id, "thing.control.disabled")
+                }
+            });
             let ops = self.out.ir.push_path_ops(&[
                 PathOp::MoveTo { x: cx - hw, y: cy - hh },
                 PathOp::LineTo { x: cx + hw, y: cy - hh },
@@ -728,21 +741,24 @@ impl<'a> Painter<'a, '_> {
         node_text_color: Option<Rgba>,
     ) {
         let id = &n.common.id;
+        let busy = self.input.session.states.is_some_and(|states| states.get(id).busy);
+        let enabled = self.flag(id, Field::Enabled) != Some(false) && !busy;
         let inner = control.content;
-        let border = self.named(id, "thing.control.border");
+        let border = self.named(id, if enabled { "thing.control.border" } else { "thing.control.disabled" });
         self.paint_control_chrome(id, rect, CornerRadii::ZERO, None, Some((FillPaint::Solid(border), 1.0)), class_base, merged);
         self.out.ir.push_op(RenderOp::ClipPush { rect: inner, radii: CornerRadii::ZERO });
-        let disp = edit::display(self.tree, self.input.session.drafts, id);
+        let eff_multiline = edit::effective_multiline(n);
+        let disp = edit::display_for(self.tree, self.input.session.drafts, id, n.input_kind == InputKind::Password);
         let view = edit::view(self.tree, self.input.session.drafts, id);
-        let focused = self.input.session.focus.is_some_and(|focus| focus.window && focus.node == id);
+        let focused = enabled && self.input.session.focus.is_some_and(|focus| focus.window && focus.node == id);
         if disp.text.is_empty() {
             if let Some(placeholder) = self.shown_text(id, Field::Placeholder) {
                 self.draw_text(
                     id,
                     &placeholder,
                     "thing.text.placeholder",
-                    n.multiline,
-                    if n.multiline { None } else { Some(1) },
+                    eff_multiline,
+                    if eff_multiline { None } else { Some(1) },
                     false,
                     inner,
                     inner.h,
@@ -755,7 +771,7 @@ impl<'a> Painter<'a, '_> {
                 );
             }
             if focused {
-                let req = edit::request(id, n.multiline, &disp);
+                let req = edit::request(id, eff_multiline, &disp);
                 let layout = text.text(&req, inner.w);
                 let caret_w = caret::caret_width(self.input.scale);
                 if let Some(cbox) = caret::caret_box(&layout.lines, 0, caret_w) {
@@ -775,7 +791,7 @@ impl<'a> Painter<'a, '_> {
                     None => (self.fault(id, "thing.text"), 16.0, Vec::new(), None, None, false),
                 };
             let text_color = node_text_color.unwrap_or(base_text_color);
-            let req = edit::request(id, n.multiline, &disp);
+            let req = edit::request(id, eff_multiline, &disp);
             let layout = text.text(&req, inner.w);
             let place = |r: Rect| Rect { x: inner.x + r.x - view.0, y: inner.y + r.y - view.1, w: r.w, h: r.h };
             let visible_rect = |r: &Rect| r.y + r.h > view.1 && r.y < view.1 + inner.h;

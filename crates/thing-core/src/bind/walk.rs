@@ -448,15 +448,31 @@ fn sites(node: &Node) -> Vec<(Field, Site<'_>)> {
                 found.push((Field::ButtonArg, Site::Text(arg)));
             }
         }
-        Node::Toggle(n) => found.push((Field::Checked, Site::Bool(&n.checked))),
-        Node::Slider(n) => found.push((Field::Value, Site::Number(&n.value))),
+        Node::Toggle(n) => {
+            found.push((Field::Checked, Site::Bool(&n.checked)));
+            if let Some(enabled) = &n.enabled {
+                found.push((Field::Enabled, Site::Bool(enabled)));
+            }
+        }
+        Node::Slider(n) => {
+            found.push((Field::Value, Site::Number(&n.value)));
+            if let Some(enabled) = &n.enabled {
+                found.push((Field::Enabled, Site::Bool(enabled)));
+            }
+        }
         Node::TextInput(n) => {
             found.push((Field::Placeholder, Site::Text(&n.placeholder)));
             found.push((Field::Initial, Site::Text(&n.initial)));
+            if let Some(enabled) = &n.enabled {
+                found.push((Field::Enabled, Site::Bool(enabled)));
+            }
         }
         Node::Select(n) => {
             found.push((Field::Options, Site::Options(&n.options)));
             found.push((Field::Selected, Site::Bind(&n.value, Want::Text)));
+            if let Some(enabled) = &n.enabled {
+                found.push((Field::Enabled, Site::Bool(enabled)));
+            }
         }
         Node::Plot(n) => found.push((Field::Series, Site::Bind(&n.series, Want::Series))),
         _ => {}

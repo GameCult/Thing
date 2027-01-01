@@ -588,13 +588,19 @@ impl Core {
                     ) {
                         Some(hit::DownHit::Control(h)) if h.control == hit::Control::Scrim => {}
                         Some(hit::DownHit::Control(h)) => {
-                            if focused_node.as_deref() != Some(h.node.as_str()) {
+                            if !hit::is_enabled(tree, &h.node) {
+                                focused_node = None;
+                                focus_visible = false;
                                 in_compose = false;
-                            }
-                            focused_node = Some(h.node);
-                            focus_visible = false;
-                            if h.control == hit::Control::Slider {
-                                escape_press = true;
+                            } else {
+                                if focused_node.as_deref() != Some(h.node.as_str()) {
+                                    in_compose = false;
+                                }
+                                focused_node = Some(h.node);
+                                focus_visible = false;
+                                if h.control == hit::Control::Slider {
+                                    escape_press = true;
+                                }
                             }
                         }
                         Some(hit::DownHit::Drag { node, button_target }) => {
@@ -1351,6 +1357,7 @@ mod tests {
             }),
             value: record_bind(path(&["Choice"]), None),
             on_change: command("choose"),
+            enabled: None,
         })
     }
 
@@ -1597,6 +1604,9 @@ mod tests {
             initial: lit_text("hello"),
             submit: command("other"),
             on_change: None,
+            enabled: None,
+            read_only: None,
+            max_length: None,
         });
         let doc_a = doc(
             "unit-a",
@@ -1851,6 +1861,9 @@ mod tests {
             multiline: false,
             submit: command("submit"),
             on_change: None,
+            enabled: None,
+            read_only: None,
+            max_length: None,
         });
         let modal_vp = Node::Overlay(OverlayNode {
             common: common("modal-vp"),
@@ -2679,6 +2692,9 @@ mod tests {
             multiline: false,
             submit: command("sub"),
             on_change: None,
+            enabled: None,
+            read_only: None,
+            max_length: None,
         });
         let btn = Node::Button(ButtonNode {
             common: common("btn"),

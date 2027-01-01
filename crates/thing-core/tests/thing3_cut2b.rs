@@ -563,6 +563,9 @@ fn text_color_inheritance_descendants_overlay_barrier_and_control_tokens() {
         initial: lit_text("C"),
         submit: command("cmd"),
         on_change: None,
+        enabled: None,
+        read_only: None,
+        max_length: None,
     });
     let styled_ti = Node::TextInput(TextInputNode {
         common: NodeCommon {
@@ -578,12 +581,16 @@ fn text_color_inheritance_descendants_overlay_barrier_and_control_tokens() {
         initial: lit_text("D"),
         submit: command("cmd"),
         on_change: None,
+        enabled: None,
+        read_only: None,
+        max_length: None,
     });
     let plain_sel = Node::Select(SelectNode {
         common: common("plain-sel"),
         options: OptionList::Literal(LiteralOptions { options: vec![SelectOption { value: "e".into(), label: "E".into() }] }),
         value: bind_member("sel", "Plain"),
         on_change: command("cmd"),
+        enabled: None,
     });
     let styled_sel = Node::Select(SelectNode {
         common: NodeCommon {
@@ -596,6 +603,7 @@ fn text_color_inheritance_descendants_overlay_barrier_and_control_tokens() {
         options: OptionList::Literal(LiteralOptions { options: vec![SelectOption { value: "f".into(), label: "F".into() }] }),
         value: bind_member("sel", "Styled"),
         on_change: command("cmd"),
+        enabled: None,
     });
     let ov = Node::Overlay(OverlayNode {
         common: common("ov"),
@@ -791,6 +799,7 @@ fn drag_over_positive_predicate_activation_suppression_and_clearing() {
         value: val_f64(5.0),
         commit: command("cmd"),
         on_scrub: None,
+        enabled: None,
     });
     let ti = Node::TextInput(TextInputNode {
         common: common("ti"),
@@ -800,12 +809,16 @@ fn drag_over_positive_predicate_activation_suppression_and_clearing() {
         initial: lit_text("hello"),
         submit: command("cmd"),
         on_change: None,
+        enabled: None,
+        read_only: None,
+        max_length: None,
     });
     let sel = Node::Select(SelectNode {
         common: common("sel"),
         options: OptionList::Literal(LiteralOptions { options: vec![SelectOption { value: "a".into(), label: "Alpha".into() }] }),
         value: bind_member("s", "V"),
         on_change: command("cmd"),
+        enabled: None,
     });
 
     let root = Node::Box(BoxNode {
@@ -1253,6 +1266,7 @@ fn soul_cut2a_medium_fixes_and_runtime_val_bind_negatives() {
                 value: ValFiniteF64::Bind(bind_member("bad", "Val")),
                 commit: command("go"),
                 on_scrub: None,
+                enabled: None,
             })],
             on_pointer: None,
             on_wheel: None,

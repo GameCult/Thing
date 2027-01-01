@@ -1555,6 +1555,9 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
                         multiline: false,
                         submit: command("submit_text"),
                         on_change: None,
+                        enabled: None,
+                        read_only: None,
+                        max_length: None,
                     }),
                     Node::Select(SelectNode {
                         common: common("sel"),
@@ -1575,6 +1578,7 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
                             transform: None,
                         },
                         on_change: command("pick_opt"),
+                        enabled: None,
                     }),
                     Node::Button(thing_contract::ButtonNode {
                         common: common("btn"),
@@ -3585,6 +3589,9 @@ fn host_config_debounce_stream_timeout_and_theme_bold_italic_underline() {
             multiline: false,
             submit: command("submit"),
             on_change: Some(command("changed")),
+            enabled: None,
+            read_only: None,
+            max_length: None,
         });
         let mut pad_style = style();
         pad_style.size = Size2 { width: px(200.0), height: px(60.0) };
@@ -4155,6 +4162,9 @@ fn host_transforms_scroll_to_would_start_press_and_paste_falsification() {
             multiline: true,
             submit: command("submit"),
             on_change: None,
+            enabled: None,
+            read_only: None,
+            max_length: None,
         });
         let mut marker_s = zero_box_style();
         marker_s.size = size2(px(100.0), px(40.0));
@@ -4908,6 +4918,9 @@ fn ffi_reset_store_clears_records_and_drafts_preserving_fonts_variants_and_theme
                     multiline: false,
                     submit: command("submit"),
                     on_change: None,
+                    enabled: None,
+                    read_only: None,
+                    max_length: None,
                 })],
             ),
             commands: vec![CommandDecl {

@@ -591,11 +591,15 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
                 multiline: false,
                 submit: command("go"),
                 on_change: None,
+                enabled: None,
+                read_only: None,
+                max_length: None,
             }),
             Node::Toggle(ToggleNode {
                 common: common("tog"),
                 checked: lit_bool(false),
                 on_change: command("toggle"),
+                enabled: None,
             }),
             Node::Slider(SliderNode {
                 common: common("sld"),
@@ -605,6 +609,7 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
                 value: val_f64(5.0),
                 commit: command("slide"),
                 on_scrub: None,
+                enabled: None,
             }),
             Node::Select(SelectNode {
                 common: common("sel"),
@@ -616,6 +621,7 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
                 }),
                 value: record_bind(path(&["Choice"]), None),
                 on_change: command("pick"),
+                enabled: None,
             }),
             sized_box(
                 "scroller",
@@ -1123,6 +1129,7 @@ fn host_hints_handle_borders_media_busy_controls_and_frame_errors() {
                 common: common("tog"),
                 checked: lit_bool(false),
                 on_change: command("toggle"),
+                enabled: None,
             }),
             Node::Slider(SliderNode {
                 common: common("sld"),
@@ -1132,6 +1139,7 @@ fn host_hints_handle_borders_media_busy_controls_and_frame_errors() {
                 value: val_f64(5.0),
                 commit: command("slide"),
                 on_scrub: None,
+                enabled: None,
             }),
             Node::Select(SelectNode {
                 common: common("sel"),
@@ -1143,6 +1151,7 @@ fn host_hints_handle_borders_media_busy_controls_and_frame_errors() {
                 }),
                 value: record_bind(path(&["Choice"]), None),
                 on_change: command("pick"),
+                enabled: None,
             }),
         ],
         on_pointer: None,
@@ -1496,6 +1505,7 @@ fn clear_focus_preserves_modal_trap_ends_compose_restores_slider_and_blocks_ghos
                     }),
                     value: record_bind(path(&["Choice"]), None),
                     on_change: command("pick"),
+                    enabled: None,
                 }),
                 sized_box(
                     "under-scroll",
@@ -1524,6 +1534,7 @@ fn clear_focus_preserves_modal_trap_ends_compose_restores_slider_and_blocks_ghos
                     value: val_f64(5.0),
                     commit: command("slide"),
                     on_scrub: None,
+                    enabled: None,
                 }),
                 Node::TextInput(TextInputNode {
                     common: common("ti"),
@@ -1533,6 +1544,9 @@ fn clear_focus_preserves_modal_trap_ends_compose_restores_slider_and_blocks_ghos
                     multiline: false,
                     submit: command("submit"),
                     on_change: None,
+                    enabled: None,
+                    read_only: None,
+                    max_length: None,
                 }),
                 Node::Button(ButtonNode {
                     common: common("opener"),
@@ -1824,6 +1838,9 @@ fn reset_drafts_isolates_surfaces_closes_chooser_and_prevents_drag_resurrection(
                         multiline: false,
                         submit: command("submit"),
                         on_change: None,
+                        enabled: None,
+                        read_only: None,
+                        max_length: None,
                     }),
                     Node::Slider(SliderNode {
                         common: common("sld"),
@@ -1833,6 +1850,7 @@ fn reset_drafts_isolates_surfaces_closes_chooser_and_prevents_drag_resurrection(
                         value: val_f64(5.0),
                         commit: command("slide"),
                         on_scrub: None,
+                        enabled: None,
                     }),
                     Node::Select(SelectNode {
                         common: common("sel"),
@@ -1841,6 +1859,7 @@ fn reset_drafts_isolates_surfaces_closes_chooser_and_prevents_drag_resurrection(
                         }),
                         value: record_bind(path(&["Choice"]), None),
                         on_change: command("pick"),
+                        enabled: None,
                     }),
                     Node::Button(ButtonNode {
                         common: common("check"),
@@ -2052,6 +2071,9 @@ fn clear_surface_with_drafts_purges_shown_only_immediately_and_survives_mid_drag
                     multiline: false,
                     submit: command("submit"),
                     on_change: None,
+                    enabled: None,
+                    read_only: None,
+                    max_length: None,
                 }),
                 Node::Slider(SliderNode {
                     common: common("sld"),
@@ -2061,6 +2083,7 @@ fn clear_surface_with_drafts_purges_shown_only_immediately_and_survives_mid_drag
                     value: val_f64(5.0),
                     commit: command("slide"),
                     on_scrub: None,
+                    enabled: None,
                 }),
                 Node::Button(ButtonNode {
                     common: common("check"),

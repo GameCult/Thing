@@ -107,6 +107,9 @@ fn text_input(id: &str, initial: &str, cmd: &str) -> Node {
         initial: lit_text(initial),
         submit: command(cmd),
         on_change: None,
+        enabled: None,
+        read_only: None,
+        max_length: None,
     })
 }
 
@@ -119,6 +122,7 @@ fn slider(id: &str, cmd: &str) -> Node {
         value: lit_number(50.0),
         commit: command(cmd),
         on_scrub: None,
+        enabled: None,
     })
 }
 
@@ -133,6 +137,7 @@ fn select_node(id: &str, cmd: &str) -> Node {
         }),
         value: record_bind(path(&["Choice"]), None),
         on_change: command(cmd),
+        enabled: None,
     })
 }
 
@@ -2389,6 +2394,9 @@ fn host_hints_wants_keyboard_shortcuts_unfocused_vs_active_and_wants_wheel_scrol
         multiline: false,
         submit: command("submit"),
         on_change: None,
+        enabled: None,
+        read_only: None,
+        max_length: None,
     });
     let btn = Node::Button(ButtonNode {
         common: common("btn"),

@@ -4,8 +4,8 @@
 
 use thing_contract::{
     BoolValue, ChoiceValue, CommandRef, DragConfig, DragEventPayload, DragPhase, HitMode,
-    InputValue, KeyModifiers, Node, NumberValue, PointerEventPayload, PointerPhase, SliderNode,
-    TextInputNode,
+    InputKind, InputValue, KeyModifiers, Node, NumberValue, PointerEventPayload, PointerPhase,
+    SliderNode, TextInputNode,
 };
 
 use super::caret;
@@ -751,6 +751,7 @@ impl Input {
                 if self.session.is_some()
                     || self.focus.node() != Some(node)
                     || !matches!(tree.index().get(node).copied(), Some(Node::TextInput(_)))
+                    || !hit::is_enabled(tree, node)
                 {
                     self.pointer.press = None;
                 }
@@ -781,13 +782,33 @@ impl Input {
             drafts.end_compose(&surface, &old);
         }
         let index = tree.index();
+        if let Some(focused) = self.focus.node().cloned()
+            && matches!(
+                index.get(&focused).copied(),
+                Some(Node::Toggle(_) | Node::Slider(_) | Node::TextInput(_) | Node::Select(_))
+            )
+            && !hit::is_enabled(tree, &focused)
+        {
+            drafts.end_compose(&surface, &focused);
+            self.focus.set(None, false);
+        }
         drafts.retain_edits(&surface, |id| matches!(index.get(&id.to_string()).copied(), Some(Node::TextInput(_))));
         if let Some(session) = &mut self.session {
-            if self.focus.node() != Some(&session.owner) {
+            if self.focus.node() != Some(&session.owner) || !hit::is_enabled(tree, &session.owner) {
                 self.session = None;
             } else {
                 chooser::reveal(session, laid, scroll);
             }
+        }
+        if self.session.is_none() && matches!(self.pointer.press, Some(Press::SessionRow(_))) {
+            self.pointer.press = None;
+        }
+        if let Some(Press::Target(t)) = &self.pointer.press
+            && t.control != Control::Scrim
+            && t.control != Control::Button
+            && !hit::is_enabled(tree, &t.node)
+        {
+            self.pointer.press = None;
         }
         self.drop_stale_select(tree);
         let floor = hit::modal_floor(laid, &index, hidden_by_host);
@@ -897,7 +918,8 @@ impl Input {
         if let Some(Press::Drag { node, .. }) = &self.pointer.press {
             let laid_pos = laid.nodes.iter().position(|n| &n.id == node);
             let still_valid = laid_pos.is_some_and(|pos| pos >= floor && !hit::in_ignored_subtree(laid, &index, pos))
-                && matches!(index.get(node).copied(), Some(Node::Slider(_)));
+                && matches!(index.get(node).copied(), Some(Node::Slider(_)))
+                && hit::is_enabled(tree, node);
             if !still_valid
                 && let Some(Press::Drag { node, prior }) = self.pointer.press.take()
             {
@@ -1201,9 +1223,15 @@ impl Input {
 
     fn text(&self, text: &str, seen: &Seen<'_>, owners: &mut Owners<'_>, now: Timestamp) -> Vec<Diagnostic> {
         let Some(focused) = self.focus.node() else { return Vec::new() };
+        if !hit::is_enabled(seen.tree, focused) {
+            return Vec::new();
+        }
         let index = seen.tree.index();
         let Some(Node::TextInput(input)) = index.get(focused).copied() else { return Vec::new() };
-        if edit::insert_text(seen.tree, owners.drafts, focused, input.multiline, text) {
+        if input.read_only == Some(true) {
+            return Vec::new();
+        }
+        if edit::insert_text(seen.tree, owners.drafts, focused, edit::effective_multiline(input), text) {
             return notify_text_change(focused, input, seen, owners, now);
         }
         Vec::new()
@@ -1211,8 +1239,14 @@ impl Input {
 
     fn compose(&self, text: &str, cursor: Option<(u32, u32)>, seen: &Seen<'_>, owners: &mut Owners<'_>) {
         let Some(focused) = self.focus.node() else { return };
+        if !hit::is_enabled(seen.tree, focused) {
+            return;
+        }
         let index = seen.tree.index();
-        let Some(Node::TextInput(_)) = index.get(focused).copied() else { return };
+        let Some(Node::TextInput(input)) = index.get(focused).copied() else { return };
+        if input.input_kind == InputKind::Password || input.read_only == Some(true) {
+            return;
+        }
         edit::compose(seen.tree, owners.drafts, focused, text, cursor);
     }
 
@@ -1529,6 +1563,15 @@ impl Input {
             }
             Some(DownHit::Control(hit)) => {
                 self.text_selection = None;
+                if hit.control != Control::Scrim && !hit::is_enabled(seen.tree, &hit.node) {
+                    self.click_streak = None;
+                    let old_focus = self.focus.node().cloned();
+                    self.focus.set(None, false);
+                    if let Some(old) = old_focus {
+                        owners.drafts.end_compose(surface, &old);
+                    }
+                    return said;
+                }
                 if hit.control != Control::TextInput {
                     self.click_streak = None;
                 }
@@ -1577,13 +1620,13 @@ impl Input {
                             seen.rendered,
                             owners.drafts,
                             &hit.node,
-                            ti.multiline,
+                            edit::effective_multiline(ti),
                             at,
                             extend,
                             granularity,
                             owners.measure,
                         )
-                        .map(|(anchor_start, anchor_end)| {
+                        .map(|(anchor_start, anchor_end, eff_granularity)| {
                             if extend {
                                 self.click_streak = None;
                             } else {
@@ -1591,7 +1634,7 @@ impl Input {
                             }
                             Press::Select {
                                 node: hit.node,
-                                granularity,
+                                granularity: eff_granularity,
                                 anchor_start,
                                 anchor_end,
                             }
@@ -1759,6 +1802,9 @@ impl Input {
                 return Vec::new();
             }
             Some(Press::Drag { node, .. }) => {
+                if !hit::is_enabled(seen.tree, node) {
+                    return Vec::new();
+                }
                 let Some(Node::Slider(slider)) = index.get(node) else { return Vec::new() };
                 if let Some(held) = owners.commands.refuses_change(seen.tree, node) {
                     return vec![held];
@@ -1816,6 +1862,7 @@ impl Input {
                 }
                 if self.session.is_none()
                     && self.focus.node() == Some(node)
+                    && hit::is_enabled(seen.tree, node)
                     && let Some(Node::TextInput(ti)) = index.get(node).copied()
                 {
                     edit::drag_to(
@@ -1823,7 +1870,7 @@ impl Input {
                         seen.rendered,
                         owners.drafts,
                         node,
-                        ti.multiline,
+                        edit::effective_multiline(ti),
                         *granularity,
                         (*anchor_start, *anchor_end),
                         at,
@@ -2005,6 +2052,9 @@ impl Input {
                 None => return Vec::new(),
             },
             Some(Press::Target(pressed)) => {
+                if pressed.control != Control::Scrim && !hit::is_enabled(seen.tree, &pressed.node) {
+                    return Vec::new();
+                }
                 let ignored = (!hit::session_visible(self.session.as_ref(), seen.rendered))
                     .then(|| seen.tree.session_ids());
                 if target(seen.rendered, seen.laid, seen.tree, seen.theme, &seen.tree.index(), ignored.as_ref(), at, seen.k()).as_ref() != Some(&pressed) {

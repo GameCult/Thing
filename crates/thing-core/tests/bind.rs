@@ -305,6 +305,7 @@ fn no_value_is_coerced() {
                 common: common("number-as-bool"),
                 checked: ValBool::Bind(swarm_bind("summary", vec![name("Load")], None)),
                 on_change: command("x"),
+                enabled: None,
             }),
             Node::Slider(SliderNode {
                 common: common("text-as-slider"),
@@ -314,6 +315,7 @@ fn no_value_is_coerced() {
                 value: ValFiniteF64::Bind(swarm_bind("summary", vec![name("Name")], None)),
                 commit: command("x"),
                 on_scrub: None,
+                enabled: None,
             }),
             Node::Slider(SliderNode {
                 common: common("formatted-slider"),
@@ -323,6 +325,7 @@ fn no_value_is_coerced() {
                 value: ValFiniteF64::Bind(swarm_bind("summary", vec![name("Load")], Some(Format::Duration))),
                 commit: command("x"),
                 on_scrub: None,
+                enabled: None,
             }),
         ],
     );
@@ -405,6 +408,7 @@ fn f07_series_and_f06_options() {
         }),
         value: swarm_bind("none", vec![name("Id")], None),
         on_change: command("x"),
+        enabled: None,
     });
     let mut document = page("options", vec![select]);
     document.commands = vec![CommandDecl { id: "x".into(), payload_schema: "gamecult.thing3.test.x.v1".into(), captures: vec![], confirm: None }];
@@ -722,8 +726,8 @@ fn with_x(mut document: SurfaceDocument) -> SurfaceDocument {
 fn site_of(kind: &str, bind: Bind) -> Node {
     match kind {
         "text" => bound_text(kind, bind),
-        "number" => Node::Slider(SliderNode { common: common(kind), min: fin(0.0), max: fin(1.0), step: non_neg(0.1), value: ValFiniteF64::Bind(bind), commit: command("x"), on_scrub: None }),
-        "bool" => Node::Toggle(ToggleNode { common: common(kind), checked: ValBool::Bind(bind), on_change: command("x") }),
+        "number" => Node::Slider(SliderNode { common: common(kind), min: fin(0.0), max: fin(1.0), step: non_neg(0.1), value: ValFiniteF64::Bind(bind), commit: command("x"), on_scrub: None, enabled: None }),
+        "bool" => Node::Toggle(ToggleNode { common: common(kind), checked: ValBool::Bind(bind), on_change: command("x"), enabled: None }),
         "series" => Node::Plot(PlotNode { common: common(kind), series: bind, mark: PlotMark::Line, x_min: None, x_max: None, y_min: None, y_max: None, width: None, height: None, on_pointer: None, on_wheel: None, stroke_paint: None, fill_paint: None, stroke_width: None, glow: None, guide_color: None, peak_marker: None, extra_series: None }),
         _ => unreachable!(),
     }
@@ -821,6 +825,7 @@ fn nil_is_absence_at_the_end_and_in_the_middle_but_an_error_as_an_option() {
         options: OptionList::Bound(BoundOptions { collection: mixed_records("m"), value_member: path(&["Id"]), label_member: path(&["Maybe"]) }),
         value: mixed_bind("m1", vec![name("Maybe"), name("deeper")], None),
         on_change: command("x"),
+        enabled: None,
     });
     let document = with_x(page(
         "nil",
@@ -1016,6 +1021,7 @@ fn options_and_keys_take_text_and_int_only() {
             options: OptionList::Bound(BoundOptions { collection: records(), value_member: path(&[value_member]), label_member: path(&[label_member]) }),
             value: bind_at(RAW, "none", vec![name("Id")], None),
             on_change: command("x"),
+            enabled: None,
         })
     };
     let mut nodes_ = vec![select("opt-text", "Id", "Id")];

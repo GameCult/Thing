@@ -3,8 +3,8 @@
 //! surface-level keyboard shortcuts, focused control activation, Slider stepping, and key scrolling.
 
 use thing_contract::{
-    CharKey, CommandRef, DragEventPayload, DragPhase, FunctionKey, FunctionKeyNumber, InputValue,
-    Node, NumberValue, ShortcutKey, ShortcutKeyChar, TextInputNode,
+    CharKey, CommandRef, DragEventPayload, DragPhase, FunctionKey, FunctionKeyNumber, InputKind,
+    InputValue, Node, NumberValue, ShortcutKey, ShortcutKeyChar, TextInputNode,
 };
 
 use super::chooser;
@@ -92,14 +92,14 @@ fn try_control_key(
     let has_cmd_mod = modifiers.ctrl || modifiers.alt || modifiers.meta;
     match node {
         Node::Button(_) if !has_cmd_mod && matches!(key, Key::Enter | Key::Char(' ')) => {
-            if repeat {
+            if repeat || !hit::is_enabled(seen.tree, focused) {
                 return Some(Vec::new());
             }
             let act = Activation { node: focused.to_string(), kind: ActivationKind::Press };
             Some(owners.commands.activate(act, seen.tree, owners.drafts, now, owners.ids, owners.port, owners.ledger))
         }
         Node::Toggle(_) if !has_cmd_mod && matches!(key, Key::Enter | Key::Char(' ')) => {
-            if repeat {
+            if repeat || !hit::is_enabled(seen.tree, focused) {
                 return Some(Vec::new());
             }
             let act = toggle_activation(seen.tree, owners.drafts, focused.to_string());
@@ -112,7 +112,7 @@ fn try_control_key(
                     Key::Left | Key::Right | Key::Up | Key::Down | Key::PageUp | Key::PageDown | Key::Home | Key::End
                 ) =>
         {
-            if repeat {
+            if repeat || !hit::is_enabled(seen.tree, focused) {
                 return Some(Vec::new());
             }
             let min = slider.min.get();
@@ -148,7 +148,7 @@ fn try_control_key(
                 && ((!modifiers.alt && matches!(key, Key::Enter | Key::Char(' ') | Key::Down))
                     || (modifiers.alt && !modifiers.shift && key == Key::Down)) =>
         {
-            if repeat {
+            if repeat || !hit::is_enabled(seen.tree, focused) {
                 return Some(Vec::new());
             }
             Some(chooser::open(session, focused.to_string(), seen, owners))
@@ -442,7 +442,12 @@ fn text_input_key(
     owners: &mut Owners<'_>,
     now: Timestamp,
 ) -> Option<Vec<Diagnostic>> {
-    let multiline = input.multiline;
+    if !hit::is_enabled(seen.tree, focused) {
+        return Some(Vec::new());
+    }
+    let multiline = edit::effective_multiline(input);
+    let is_password = input.input_kind == InputKind::Password;
+    let read_only = input.read_only == Some(true);
     let has_cmd_mod = modifiers.ctrl || modifiers.alt || modifiers.meta;
     let cmd = (modifiers.ctrl || modifiers.meta) && !modifiers.alt;
     let is_submit = if multiline {
@@ -452,7 +457,7 @@ fn text_input_key(
     };
     if is_submit {
         focus.show_visible();
-        if repeat {
+        if repeat || read_only {
             return Some(Vec::new());
         }
         edit::break_run(seen.tree, owners.drafts, focused);
@@ -461,14 +466,14 @@ fn text_input_key(
     }
     if multiline && key == Key::Enter && !has_cmd_mod {
         focus.show_visible();
-        if edit::apply_on_node(seen.tree, owners.drafts, focused, Op::Insert("\n")) {
+        if !read_only && edit::apply_on_node(seen.tree, owners.drafts, focused, Op::Insert("\n")) {
             return Some(notify_text_change(focused, input, seen, owners, now));
         }
         return Some(Vec::new());
     }
     if cmd && !modifiers.shift && matches!(key, Key::Char('z' | 'Z')) {
         focus.show_visible();
-        if edit::undo(seen.tree, owners.drafts, focused) {
+        if !read_only && edit::undo(seen.tree, owners.drafts, focused) {
             return Some(notify_text_change(focused, input, seen, owners, now));
         }
         return Some(Vec::new());
@@ -477,20 +482,25 @@ fn text_input_key(
         || (cmd && modifiers.shift && matches!(key, Key::Char('z' | 'Z')))
     {
         focus.show_visible();
-        if edit::redo(seen.tree, owners.drafts, focused) {
+        if !read_only && edit::redo(seen.tree, owners.drafts, focused) {
             return Some(notify_text_change(focused, input, seen, owners, now));
         }
         return Some(Vec::new());
     }
     if cmd && !modifiers.shift && matches!(key, Key::Char('c' | 'C') | Key::Insert) {
-        if let Some(copied) = edit::copy(seen.tree, owners.drafts, focused) {
+        if !is_password
+            && let Some(copied) = edit::copy(seen.tree, owners.drafts, focused)
+        {
             focus.show_visible();
             *owners.clipboard = Some(copied);
         }
         return Some(Vec::new());
     }
     if cmd && !modifiers.shift && matches!(key, Key::Char('x' | 'X')) {
-        if let Some(cut) = edit::cut(seen.tree, owners.drafts, focused) {
+        if !is_password
+            && !read_only
+            && let Some(cut) = edit::cut(seen.tree, owners.drafts, focused)
+        {
             focus.show_visible();
             *owners.clipboard = Some(cut);
             return Some(notify_text_change(focused, input, seen, owners, now));
@@ -513,8 +523,18 @@ fn text_input_key(
     }
     let op = match key {
         Key::Char('a' | 'A') if cmd => Op::SelectAll,
-        Key::Backspace if !modifiers.meta => Op::Backspace { word: modifiers.ctrl || modifiers.alt },
-        Key::Delete if !modifiers.meta => Op::Delete { word: modifiers.ctrl || modifiers.alt },
+        Key::Backspace if !modifiers.meta => {
+            if read_only {
+                return Some(Vec::new());
+            }
+            Op::Backspace { word: modifiers.ctrl || modifiers.alt }
+        }
+        Key::Delete if !modifiers.meta => {
+            if read_only {
+                return Some(Vec::new());
+            }
+            Op::Delete { word: modifiers.ctrl || modifiers.alt }
+        }
         Key::Left if !modifiers.meta => Op::Move {
             unit: if modifiers.ctrl || modifiers.alt { Unit::Word } else { Unit::Cluster },
             dir: Dir::Backward,

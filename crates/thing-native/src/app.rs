@@ -1885,6 +1885,7 @@ mod tests {
                         step: build::non_neg(1.0),
                         commit: build::command("set"),
                         on_scrub: None,
+                        enabled: None,
                     }),
                     Node::Button(ButtonNode {
                         common: build::common(&build::nid("go")),

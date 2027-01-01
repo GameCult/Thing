@@ -6,8 +6,8 @@ use std::collections::{HashMap, HashSet};
 
 use thing_contract::Node;
 
-use super::hit::{self, Control};
-use crate::bind::{Bound, BoundTree, Field};
+use super::hit;
+use crate::bind::BoundTree;
 use crate::layout::LaidTree;
 use crate::render::{FocusView, ScrollOffsets, clamp};
 
@@ -221,7 +221,7 @@ fn compute_order(tree: &BoundTree, laid: &LaidTree, index: &HashMap<&String, &No
             .get(&laid_node.id)
             .copied()
             .and_then(hit::control_of)
-            .is_some_and(|control| control != Control::Button || tree.value(&laid_node.id, Field::Enabled) != Some(&Bound::Bool(false)));
+            .is_some_and(|_| hit::is_enabled(tree, &laid_node.id));
         let can_scroll = laid_node.max_scroll.is_some_and(|m| m.0 > 0.0 || m.1 > 0.0);
         let is_scroller = can_scroll && !has_focusable[i];
         let focusable = is_control || is_scroller;

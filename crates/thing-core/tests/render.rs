@@ -600,6 +600,9 @@ fn a_control_layout_states_no_form_for_paints_the_placeholder() {
         initial: lit_text("hi"),
         submit: command("dismiss"),
         on_change: None,
+        enabled: None,
+        read_only: None,
+        max_length: None,
     });
     let root = flat("root", BoxStyle { direction: Direction::Column, size: size2(px(160.0), px(160.0)), ..plain() }, vec![button, field]);
     let tree = bind(&mut MemState::new(), &surface_of(root)).expect("resolves");
@@ -669,7 +672,7 @@ fn random_documents_render_without_panic_balanced_and_equal() {
             match (pick % 13, depth) {
                 (0, _) => embed(&id, sizes[(next() % 10) as usize].max(0.0), sizes[(next() % 10) as usize].max(0.0)),
                 (1, _) => Node::Text(TextNode { common: common(&id), content: lit_text("some wrapping words"), style_token: tokens[(next() % 4) as usize].into(), wrap: next() % 2 == 0, max_lines: None, selectable: false, axes: vec![], features: vec![], palette: None, ellipsis: None, spans: None }),
-                (3, _) => Node::Toggle(ToggleNode { common: common(&id), checked: lit_bool(next() % 2 == 0), on_change: command("dismiss") }),
+                (3, _) => Node::Toggle(ToggleNode { common: common(&id), checked: lit_bool(next() % 2 == 0), on_change: command("dismiss"), enabled: None }),
                 (4, _) => Node::Slider(SliderNode {
                     common: common(&id),
                     min: fin(sizes[(next() % 10) as usize]),
@@ -678,6 +681,7 @@ fn random_documents_render_without_panic_balanced_and_equal() {
                     value: lit_number(sizes[(next() % 10) as usize]),
                     commit: command("dismiss"),
                     on_scrub: None,
+                    enabled: None,
                 }),
                 (5, _) => image(&id, "x", [ImageFit::Fill, ImageFit::Contain, ImageFit::Cover, ImageFit::Unscaled][(next() % 4) as usize].clone()),
                 (6, _) => Node::Button(ButtonNode { common: common(&id), content: vec![], on_activate: command("dismiss"), enabled: lit_bool(next() % 2 == 0), active: None, tooltip_node: None, arg: None }),
@@ -689,6 +693,9 @@ fn random_documents_render_without_panic_balanced_and_equal() {
                     initial: lit_text(["", "typed words"][(next() % 2) as usize]),
                     submit: command("dismiss"),
                     on_change: None,
+                    enabled: None,
+                    read_only: None,
+                    max_length: None,
                 }),
                 (8 | 9, _) => Node::Plot(PlotNode { common: common(&id), series: series_bind("s"), mark: [PlotMark::Line, PlotMark::Area, PlotMark::Bar][(next() % 3) as usize].clone(), x_min: None, x_max: None, y_min: None, y_max: None, width: None, height: None, on_pointer: None, on_wheel: None, stroke_paint: None, fill_paint: None, stroke_width: None, glow: None, guide_color: None, peak_marker: None, extra_series: None }),
                 (2, d) if d < 3 => {
@@ -1145,14 +1152,14 @@ fn knob(rendered: &Rendered) -> Rect {
 #[test]
 fn a_toggle_knob_follows_checked_and_a_slider_thumb_is_clamped() {
     let toggle = |checked: bool| {
-        let node = Node::Toggle(ToggleNode { common: common("t"), checked: lit_bool(checked), on_change: command("dismiss") });
+        let node = Node::Toggle(ToggleNode { common: common("t"), checked: lit_bool(checked), on_change: command("dismiss"), enabled: None });
         rendered(flat("root", plain(), vec![node]))
     };
     // A 40x20 toggle inset by 2: a 16 knob at the left or at the right.
     assert_eq!(knob(&toggle(false)), rect(2.0, 2.0, 16.0, 16.0));
     assert_eq!(knob(&toggle(true)), rect(22.0, 2.0, 16.0, 16.0));
     let slider = |min: f64, max: f64, value: f64| {
-        let node = Node::Slider(SliderNode { common: common("s"), min: fin(min), max: fin(max), step: non_neg(1.0), value: lit_number(value), commit: command("dismiss"), on_scrub: None });
+        let node = Node::Slider(SliderNode { common: common("s"), min: fin(min), max: fin(max), step: non_neg(1.0), value: lit_number(value), commit: command("dismiss"), on_scrub: None, enabled: None });
         rendered(flat("root", plain(), vec![node]))
     };
     // A 160x20 slider: the thumb is 20 wide and travels 140.
@@ -1196,6 +1203,9 @@ fn a_placeholder_shows_only_while_the_input_is_empty_and_a_select_shows_its_labe
             initial: lit_text(initial),
             submit: command("dismiss"),
             on_change: None,
+            enabled: None,
+            read_only: None,
+            max_length: None,
         });
         rendered(flat("root", plain(), vec![node]))
     };
@@ -1222,7 +1232,7 @@ fn a_placeholder_shows_only_while_the_input_is_empty_and_a_select_shows_its_labe
             format: None,
             transform: None,
         };
-        let node = Node::Select(SelectNode { common: common("sel"), options, value, on_change: command("dismiss") });
+        let node = Node::Select(SelectNode { common: common("sel"), options, value, on_change: command("dismiss"), enabled: None });
         with_state(&mut state, flat("root", plain(), vec![node]), &pixels(1.0))
     };
     assert_eq!(lines_of(&select("b")), ["Beta"]);
@@ -1324,6 +1334,9 @@ fn a_pixels_control_draws_its_content_in_logical_px_at_any_scale() {
         initial: lit_text("hi"),
         submit: command("dismiss"),
         on_change: None,
+        enabled: None,
+        read_only: None,
+        max_length: None,
     });
     let out = with_state(&mut MemState::new(), flat("root", plain(), vec![input]), &pixels(2.0));
     assert!(balanced(&out.ir));
@@ -1637,6 +1650,9 @@ fn text_input_caret_selection_and_composition_decorations() {
         initial: lit_text("abc\ndef"),
         submit: command("dismiss"),
         on_change: None,
+        enabled: None,
+        read_only: None,
+        max_length: None,
     });
     let mut ml_core = Core::new(Config::new("renderer.test"), Box::new(FixedMeasure::pixels()));
     let ml_doc = surface_of(flat("root", ml_style, vec![ml_node]));
@@ -1709,6 +1725,9 @@ fn text_input_caret_selection_and_composition_decorations() {
         initial: lit_text("l0\nl1\nl2\nl3\nl4"),
         submit: command("dismiss"),
         on_change: None,
+        enabled: None,
+        read_only: None,
+        max_length: None,
     });
     let sc_doc = surface_of(flat("root", scroll_style, vec![sc_node]));
     let mut sc_state = MemState::new();
@@ -3376,6 +3395,7 @@ fn control_chrome_rounded_pills_select_chevron_and_ellipsis() {
                 common: common("tog"),
                 checked: lit_bool(true),
                 on_change: command("dismiss"),
+                enabled: None,
             }),
             Node::Slider(SliderNode {
                 common: common("sld"),
@@ -3385,6 +3405,7 @@ fn control_chrome_rounded_pills_select_chevron_and_ellipsis() {
                 value: val_f64(5.0),
                 commit: command("dismiss"),
                 on_scrub: None,
+                enabled: None,
             }),
             Node::Select(SelectNode {
                 common: common("sel"),
@@ -3393,6 +3414,7 @@ fn control_chrome_rounded_pills_select_chevron_and_ellipsis() {
                 }),
                 value: sel_value,
                 on_change: command("dismiss"),
+                enabled: None,
             }),
         ],
     );
@@ -3643,4 +3665,138 @@ fn selectable_text_render_highlight_before_text_rich_spans_ellipsis_and_core_ime
     core.clear_focus();
     let out4 = core.frame(f_in(300, vec![]), Ports { state: &mut state, ids: &mut ids });
     assert!(!out4.ir.ops.iter().any(|op| matches!(op, RenderOp::FillRect { fill: FillPaint::Solid(c), .. } if *c == sel_color)));
+}
+
+#[test]
+fn password_renders_bullets_and_disabled_four_controls_apply_disabled_style() {
+    use thing_contract::{ColorRef, InteractionStyles, Opacity, StaticFillPaint, StaticSolidFill, StyleOverride};
+
+    struct CaptureTexts {
+        inner: FixedMeasure,
+        texts: Vec<(String, String)>,
+    }
+    impl Measure for CaptureTexts {
+        fn set_theme(&mut self, theme: &Theme) {
+            self.inner.set_theme(theme);
+        }
+        fn measure(&mut self, leaf: &thing_core::layout::Leaf, c: thing_core::layout::Constraint) -> (f32, f32) {
+            self.inner.measure(leaf, c)
+        }
+        fn text(&mut self, req: &thing_core::layout::TextRequest, max_width: f32) -> thing_core::layout::TextLayout {
+            self.texts.push((req.node.to_string(), req.text.to_string()));
+            self.inner.text(req, max_width)
+        }
+    }
+
+    let disabled_style = InteractionStyles {
+        hover: None,
+        active: None,
+        focus: None,
+        dragging: None,
+        drag_over: None,
+        selected: None,
+        disabled: Some(StyleOverride {
+            background: Some(StaticFillPaint::Solid(StaticSolidFill {
+                color: ColorRef::Rgba(rgba_u8(12, 34, 56, 255)),
+            })),
+            border: None,
+            radii: None,
+            shadow: None,
+            opacity: Some(Opacity::try_new(0.4).unwrap()),
+            text_color: None,
+            path_fill: None,
+            path_stroke_paint: None,
+            cursor: None,
+        }),
+    };
+    let with_disabled_style = |id: &str| NodeCommon {
+        states: Some(disabled_style.clone()),
+        ..common(id)
+    };
+
+    let pw = Node::TextInput(TextInputNode {
+        common: common("pw"),
+        multiline: false,
+        input_kind: InputKind::Password,
+        placeholder: lit_text(""),
+        initial: lit_text("a😀漢"),
+        submit: command("dismiss"),
+        on_change: None,
+        enabled: None,
+        read_only: None,
+        max_length: None,
+    });
+    let dis_tog = Node::Toggle(ToggleNode {
+        common: with_disabled_style("dtog"),
+        checked: lit_bool(true),
+        on_change: command("dismiss"),
+        enabled: Some(lit_bool(false)),
+    });
+    let dis_sld = Node::Slider(SliderNode {
+        common: with_disabled_style("dsld"),
+        min: fin(0.0),
+        max: fin(10.0),
+        step: non_neg(1.0),
+        value: lit_number(5.0),
+        commit: command("dismiss"),
+        on_scrub: None,
+        enabled: Some(lit_bool(false)),
+    });
+    let dis_ti = Node::TextInput(TextInputNode {
+        common: with_disabled_style("dti"),
+        multiline: false,
+        input_kind: InputKind::Text,
+        placeholder: lit_text(""),
+        initial: lit_text("off"),
+        submit: command("dismiss"),
+        on_change: None,
+        enabled: Some(lit_bool(false)),
+        read_only: None,
+        max_length: None,
+    });
+    let dis_sel = Node::Select(SelectNode {
+        common: with_disabled_style("dsel"),
+        options: OptionList::Literal(LiteralOptions {
+            options: vec![SelectOption { value: "a".into(), label: "Alpha".into() }],
+        }),
+        value: record_bind(path(&["Choice"]), None),
+        on_change: command("dismiss"),
+        enabled: Some(lit_bool(false)),
+    });
+
+    let doc = surface_of(flat("root", plain(), vec![pw, dis_tog, dis_sld, dis_ti, dis_sel]));
+    let tree = bind(&mut MemState::new(), &doc).expect("resolves");
+    let f = pixels(1.0);
+    let scroll = ScrollOffsets::default();
+    let mut cap = CaptureTexts { inner: FixedMeasure::pixels(), texts: Vec::new() };
+    let laid = layout(&tree, &f, &mut cap).unwrap();
+    cap.texts.clear();
+    let rendered = render(&tree, &laid, &input(&f, &scroll, &Theme::std()), &mut cap);
+
+    assert!(
+        cap.texts.iter().any(|(id, txt)| id == "pw" && txt == "•••"),
+        "Password must render exact bullet count matching Unicode scalars: {:?}",
+        cap.texts
+    );
+    assert!(
+        !cap.texts.iter().any(|(_, txt)| txt.contains("a😀漢")),
+        "Raw password secret must never reach text measurement: {:?}",
+        cap.texts
+    );
+
+    let dis_bg = rgba_u8(12, 34, 56, 255);
+    let bg_count = rendered
+        .ir
+        .ops
+        .iter()
+        .filter(|op| matches!(op, RenderOp::FillRect { fill: FillPaint::Solid(c), .. } if *c == dis_bg))
+        .count();
+    assert_eq!(bg_count, 4, "all 4 disabled controls must apply :disabled background override");
+    let opacity_count = rendered
+        .ir
+        .ops
+        .iter()
+        .filter(|op| matches!(op, RenderOp::OpacityPush { alpha } if (*alpha - 0.4).abs() < 1e-6))
+        .count();
+    assert_eq!(opacity_count, 4, "all 4 disabled controls must apply :disabled opacity override");
 }

@@ -557,6 +557,9 @@ fn text_input(id: &str, kind: InputKind, initial: &str, submit: CommandRef) -> N
         initial: lit_text(initial),
         submit,
         on_change: None,
+        enabled: None,
+        read_only: None,
+        max_length: None,
     })
 }
 
@@ -687,6 +690,7 @@ fn form() -> FixtureSet {
         common: common("enabled"),
         checked: ValBool::Bind(record_member(provider, "settings", "current", &["Enabled"])),
         on_change: command("save"),
+        enabled: None,
     });
     let slider = Node::Slider(SliderNode {
         common: common("volume"),
@@ -696,6 +700,7 @@ fn form() -> FixtureSet {
         value: ValFiniteF64::Bind(record_member(provider, "settings", "current", &["Volume"])),
         commit: command("save"),
         on_scrub: None,
+        enabled: None,
     });
     let select = Node::Select(SelectNode {
         common: common("theme"),
@@ -707,6 +712,7 @@ fn form() -> FixtureSet {
         }),
         value: record_member(provider, "settings", "current", &["Theme"]),
         on_change: command("save"),
+        enabled: None,
     });
     let port = text_input("port", InputKind::Number, "8080", command("save"));
     let root = boxed("root", vec![toggle, slider, select, port]);

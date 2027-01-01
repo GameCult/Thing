@@ -1138,7 +1138,7 @@ fn disabled_button_is_skipped_in_order_but_keeps_focus_until_next_traversal() {
 
 #[test]
 fn slider_press_ignores_zero_width_track_and_nan_x() {
-    let slider = Node::Slider(SliderNode { common: common("level"), min: fin(0.0), max: fin(100.0), step: non_neg(10.0), value: lit_number(0.0), commit: command("set"), on_scrub: None });
+    let slider = Node::Slider(SliderNode { common: common("level"), min: fin(0.0), max: fin(100.0), step: non_neg(10.0), value: lit_number(0.0), commit: command("set"), on_scrub: None, enabled: None });
     let zero_doc = surface(column("root", Some((0.0, 40.0)), Overflow::Visible, vec![slider]), vec![decl("set", &["level"])]);
     let mut zero_rig = Rig::new(Port::new(), &zero_doc, MODES[0]);
     zero_rig.click((0.0, 5.0));
@@ -1163,6 +1163,7 @@ fn select_control(id: &str, cmd: &str) -> Node {
         }),
         value: record_bind(path(&["Choice"]), None),
         on_change: command(cmd),
+        enabled: None,
     })
 }
 
@@ -1478,6 +1479,7 @@ fn pointer_hit_handles_session_overlay_ghost_guard_and_modal_floor_ignore_defens
         }),
         value: record_bind(path(&["Choice"]), None),
         on_change: command("choose"),
+        enabled: None,
     });
     let mut drop_box = painted("under-drop", 160.0, 80.0);
     if let Node::Box(b) = &mut drop_box {
@@ -1560,6 +1562,7 @@ fn wants_wheel_delta_respects_scroll_boundaries_on_wheel_and_session() {
         }),
         value: record_bind(path(&["Choice"]), None),
         on_change: command("choose"),
+        enabled: None,
     });
 
     // Nested scrollers: inner at bottom + outer scrollable -> true; both at bottom -> false.
@@ -1654,6 +1657,9 @@ fn escape_blurs_focused_text_input_and_drops_wants_keyboard() {
             multiline: false,
             submit: command("submit_search"),
             on_change: None,
+            enabled: None,
+            read_only: None,
+            max_length: None,
         })
     };
     let doc = surface(
@@ -2242,6 +2248,9 @@ fn ti_with(id: &str, initial: &str, multiline: bool) -> Node {
         initial: lit_text(initial),
         submit: command("submit"),
         on_change: None,
+        enabled: None,
+        read_only: None,
+        max_length: None,
     })
 }
 
@@ -2829,4 +2838,725 @@ fn selectable_text_with_drag_starts_item_drag_not_text_select() {
     assert!(rig.input.text_selection().is_none());
     rig.send(up(p1));
     assert_eq!(commands_of(&rig.commands.take_outbound()), ["drop"]);
+}
+
+#[test]
+fn password_masks_blocks_copy_cut_compose_selects_all_on_dblclick_and_forces_single_line() {
+    use super::edit::{mask_password, masked_to_raw_byte, raw_to_masked_byte};
+    use crate::{Config, Core, FrameInput, Ports};
+
+    // 1. Uniform bullet masking & exact bidirectional byte mapping across ASCII, 4-byte emoji, 3-byte CJK
+    let secret = "a😀漢";
+    assert_eq!(mask_password(secret), "•••");
+    assert_eq!(raw_to_masked_byte(secret, 0), 0);
+    assert_eq!(raw_to_masked_byte(secret, 1), 3);
+    assert_eq!(raw_to_masked_byte(secret, 5), 6);
+    assert_eq!(raw_to_masked_byte(secret, 8), 9);
+    assert_eq!(masked_to_raw_byte(secret, 0), 0);
+    assert_eq!(masked_to_raw_byte(secret, 3), 1);
+    assert_eq!(masked_to_raw_byte(secret, 6), 5);
+    assert_eq!(masked_to_raw_byte(secret, 9), 8);
+
+    // 2. Password with multiline: true authored -> forced single-line, Enter submits, Compose ignored,
+    //    ImeRequest == None, wants_keyboard == true, Ctrl+C/X blocked, dblclick selects all.
+    let pw = Node::TextInput(TextInputNode {
+        common: common("pw"),
+        multiline: true,
+        input_kind: InputKind::Password,
+        placeholder: lit_text(""),
+        initial: lit_text("ab cde"),
+        submit: command("login"),
+        on_change: Some(command("live")),
+        enabled: None,
+        read_only: None,
+        max_length: None,
+    });
+    let doc = surface(
+        column("root", Some((100.0, 48.0)), Overflow::Visible, vec![pw]),
+        vec![decl("login", &["pw"]), decl("live", &[])],
+    );
+    let mut state = Port::new();
+    state.put(&doc.provider_id, &doc);
+    let mut core = Core::new(Config::new("renderer.test"), Box::new(MonoMeasure));
+    core.show(doc.provider_id.clone(), doc.record_key());
+    let mut ids = Counter::default();
+
+    let f0 = core.frame(
+        FrameInput { now: Timestamp(10), viewport: VIEWPORT, scale: 1.0, events: vec![] },
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    let pw_box = f0
+        .ir
+        .ops
+        .iter()
+        .find_map(|op| match *op {
+            crate::render::RenderOp::StrokeRect { rect, .. } => Some(rect),
+            _ => None,
+        })
+        .expect("pw stroke rect");
+    let content = Rect { x: pw_box.x + 2.0, y: pw_box.y + 2.0, w: pw_box.w - 4.0, h: pw_box.h - 4.0 };
+    assert!(f0.ime.is_none());
+
+    // Click at 16px (2 bullets in) -> focuses, sets wants_keyboard = true, ime = None
+    let click_2 = (content.x + 16.0, content.y + 4.0);
+    let f1 = core.frame(
+        FrameInput {
+            now: Timestamp(20),
+            viewport: VIEWPORT,
+            scale: 1.0,
+            events: vec![down(click_2), up(click_2)],
+        },
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    assert!(f1.ime.is_none(), "Password must never emit ImeRequest");
+    assert!(core.host_hints(None).wants_keyboard, "focused Password must report wants_keyboard == true");
+
+    // Compose is ignored on Password
+    let f_comp = core.frame(
+        FrameInput {
+            now: Timestamp(30),
+            viewport: VIEWPORT,
+            scale: 1.0,
+            events: vec![InputEvent::Compose { text: "か".into(), cursor: None }],
+        },
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    assert!(f_comp.ime.is_none());
+
+    // Insert at clicked offset 2 ("ab| cde") with embedded '\n' (stripped because forced single-line)
+    let f_ins = core.frame(
+        FrameInput {
+            now: Timestamp(40),
+            viewport: VIEWPORT,
+            scale: 1.0,
+            events: vec![InputEvent::Text("!\n?".into())],
+        },
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    assert_eq!(f_ins.outbound[0].captured[0].value, InputValue::Text(TextValue { value: "ab!? cde".into() }));
+
+    // Double-click at bullet 0 selects ENTIRE input (0..8), NOT just word "ab!?", and Ctrl+C / Ctrl+X are blocked
+    let click_0 = (content.x + 2.0, content.y + 4.0);
+    core.frame(
+        FrameInput { now: Timestamp(100), viewport: VIEWPORT, scale: 1.0, events: vec![down(click_0), up(click_0)] },
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    let f_dbl = core.frame(
+        FrameInput {
+            now: Timestamp(200),
+            viewport: VIEWPORT,
+            scale: 1.0,
+            events: vec![
+                down(click_0),
+                InputEvent::PointerMove { at: (content.x + 24.0, content.y + 4.0), buttons: 1, modifiers: mods() },
+                up((content.x + 24.0, content.y + 4.0)),
+                InputEvent::Key { key: Key::Char('c'), modifiers: Modifiers { ctrl: true, ..mods() }, repeat: false },
+            ],
+        },
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    assert_eq!(f_dbl.clipboard, None, "Ctrl+C must be blocked on Password");
+
+    let f_cut = core.frame(
+        FrameInput {
+            now: Timestamp(210),
+            viewport: VIEWPORT,
+            scale: 1.0,
+            events: vec![InputEvent::Key { key: Key::Char('x'), modifiers: Modifiers { ctrl: true, ..mods() }, repeat: false }],
+        },
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    assert_eq!(f_cut.clipboard, None, "Ctrl+X must be blocked on Password");
+    assert!(f_cut.outbound.is_empty(), "Ctrl+X on Password must not mutate or fire on_change");
+
+    // Plain Enter submits unmasked secret (does NOT insert newline despite multiline: true!)
+    let f_sub = core.frame(
+        FrameInput {
+            now: Timestamp(220),
+            viewport: VIEWPORT,
+            scale: 1.0,
+            events: vec![InputEvent::Key { key: Key::Enter, modifiers: mods(), repeat: false }],
+        },
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    assert_eq!(commands_of(&f_sub.outbound), ["login"]);
+    assert_eq!(f_sub.outbound[0].captured[0].value, InputValue::Text(TextValue { value: "ab!? cde".into() }));
+
+    // Horizontal scroll reveal still runs on narrow Password input (40 chars > 100px) while ime stays None
+    let long_pw = "0123456789abcdefghijklmnopqrstuvwxyzABCD";
+    let f_long = core.frame(
+        FrameInput {
+            now: Timestamp(230),
+            viewport: VIEWPORT,
+            scale: 1.0,
+            events: vec![
+                InputEvent::Text(long_pw.into()),
+                InputEvent::Key { key: Key::End, modifiers: mods(), repeat: false },
+            ],
+        },
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    assert!(f_long.ime.is_none());
+    let mut rig_scroll = TextRig::new(Port::new(), &doc, 1.0);
+    let r_content = rig_scroll.placed("pw").content.unwrap();
+    rig_scroll.click_at((r_content.x + 4.0, r_content.y + 4.0));
+    rig_scroll.send(InputEvent::Text(long_pw.into()));
+    rig_scroll.send(InputEvent::Key { key: Key::End, modifiers: mods(), repeat: false });
+    let (_, scroll_ime) = super::edit::reconcile_views(
+        &rig_scroll.tree,
+        &rig_scroll.rendered,
+        &mut rig_scroll.drafts,
+        rig_scroll.input.focus_view(),
+        1.0,
+        &mut MonoMeasure,
+    );
+    assert!(scroll_ime.is_none());
+    let view = super::edit::view(&rig_scroll.tree, Some(&rig_scroll.drafts), "pw");
+    assert!(view.0 > 0.0, "horizontal scroll reveal must update Edit.view.0 for long Password, got {view:?}");
+}
+
+#[test]
+fn enabled_on_all_four_controls_blocks_input_skips_tab_and_reconciles_dynamic_disable() {
+    let flag_bind = |key: &str| {
+        ValBool::Bind(Bind {
+            source: StateSource::Record(StateRef {
+                provider: Some(PROVIDER.into()),
+                schema: "gamecult.thing3.test.flag.v1".into(),
+                key: key.into(),
+            }),
+            member: path(&["Enabled"]),
+            format: None,
+            transform: None,
+        })
+    };
+    let set_flag = |port: &mut Port, key: &str, enabled: bool| {
+        let addr = Address {
+            provider: PROVIDER.into(),
+            schema: "gamecult.thing3.test.flag.v1".into(),
+            key: key.into(),
+        };
+        let value = StateValue::Record(vec![("Enabled".into(), StateValue::Bool(enabled))]);
+        let record = Record::State { schema: addr.schema.clone(), value };
+        port.records.insert(addr.clone(), Entry { address: addr, record });
+    };
+
+    // 1. Const-disabled controls + reactive controls + CompositionDocument Param("on") expansion
+    let comp_doc = CompositionDocument {
+        publisher: PROVIDER.into(),
+        name: seg("comp-controls"),
+        version: ver(1),
+        params: vec![
+            ParamDecl { name: "on".into(), kind: ParamKind::Bool },
+            ParamDecl { name: "flip".into(), kind: ParamKind::Command },
+            ParamDecl { name: "slide".into(), kind: ParamKind::Command },
+            ParamDecl { name: "scrub".into(), kind: ParamKind::Command },
+            ParamDecl { name: "sub".into(), kind: ParamKind::Command },
+            ParamDecl { name: "pick".into(), kind: ParamKind::Command },
+        ],
+        body: boxed(
+            "croot",
+            vec![
+                Node::Toggle(ToggleNode {
+                    common: common("ctog"),
+                    checked: lit_bool(false),
+                    on_change: CommandRef::Param(param("flip")),
+                    enabled: Some(ValBool::Param(param("on"))),
+                }),
+                Node::Slider(SliderNode {
+                    common: common("csld"),
+                    min: fin(0.0),
+                    max: fin(100.0),
+                    step: non_neg(10.0),
+                    value: lit_number(20.0),
+                    commit: CommandRef::Param(param("slide")),
+                    on_scrub: Some(CommandRef::Param(param("scrub"))),
+                    enabled: Some(ValBool::Param(param("on"))),
+                }),
+                Node::TextInput(TextInputNode {
+                    common: common("cti"),
+                    multiline: false,
+                    input_kind: InputKind::Text,
+                    placeholder: lit_text(""),
+                    initial: lit_text("hi"),
+                    submit: CommandRef::Param(param("sub")),
+                    on_change: None,
+                    enabled: Some(ValBool::Param(param("on"))),
+                    read_only: None,
+                    max_length: None,
+                }),
+                Node::Select(SelectNode {
+                    common: common("csel"),
+                    options: OptionList::Literal(LiteralOptions {
+                        options: vec![
+                            SelectOption { value: "a".into(), label: "Alpha".into() },
+                            SelectOption { value: "b".into(), label: "Beta".into() },
+                        ],
+                    }),
+                    value: record_bind(path(&["Choice"]), None),
+                    on_change: CommandRef::Param(param("pick")),
+                    enabled: Some(ValBool::Param(param("on"))),
+                }),
+            ],
+        ),
+    };
+    let cmd_arg = |name: &str, cmd_name: &str| Arg {
+        name: name.into(),
+        value: std::boxed::Box::new(ArgValue::Command(CommandArg { command: command(cmd_name) })),
+    };
+    let use_off = Node::Use(UseNode {
+        common: common("off"),
+        composition: CompositionRef { publisher: PROVIDER.into(), name: seg("comp-controls"), version: ver(1) },
+        args: vec![
+            Arg {
+                name: "on".into(),
+                value: std::boxed::Box::new(ArgValue::Bool(BoolArg { value: false })),
+            },
+            cmd_arg("flip", "flip"),
+            cmd_arg("slide", "slide"),
+            cmd_arg("scrub", "scrub"),
+            cmd_arg("sub", "sub"),
+            cmd_arg("pick", "pick"),
+        ],
+    });
+    let dyn_tog = Node::Toggle(ToggleNode {
+        common: common("dtog"),
+        checked: lit_bool(false),
+        on_change: command("flip"),
+        enabled: Some(flag_bind("f_tog")),
+    });
+    let dyn_sld = Node::Slider(SliderNode {
+        common: common("dsld"),
+        min: fin(0.0),
+        max: fin(100.0),
+        step: non_neg(10.0),
+        value: lit_number(10.0),
+        commit: command("slide"),
+        on_scrub: Some(command("scrub")),
+        enabled: Some(flag_bind("f_sld")),
+    });
+    let dyn_ti = Node::TextInput(TextInputNode {
+        common: common("dti"),
+        multiline: false,
+        input_kind: InputKind::Text,
+        placeholder: lit_text(""),
+        initial: lit_text("abc"),
+        submit: command("sub"),
+        on_change: None,
+        enabled: Some(flag_bind("f_ti")),
+        read_only: None,
+        max_length: None,
+    });
+    let dyn_sel = Node::Select(SelectNode {
+        common: common("dsel"),
+        options: OptionList::Literal(LiteralOptions {
+            options: vec![
+                SelectOption { value: "a".into(), label: "Alpha".into() },
+                SelectOption { value: "b".into(), label: "Beta".into() },
+            ],
+        }),
+        value: record_bind(path(&["Choice"]), None),
+        on_change: command("pick"),
+        enabled: Some(flag_bind("f_sel")),
+    });
+    let doc = surface(
+        column("root", None, Overflow::Visible, vec![use_off, dyn_tog, dyn_sld, dyn_ti, dyn_sel]),
+        vec![
+            decl("flip", &[]),
+            decl("slide", &[]),
+            decl("scrub", &[]),
+            decl("sub", &["dti"]),
+            decl("pick", &[]),
+        ],
+    );
+
+    let mut port = Port::new();
+    let comp_addr = Address {
+        provider: comp_doc.publisher.clone(),
+        schema: CompositionDocument::SCHEMA_NAME.into(),
+        key: comp_doc.record_key(),
+    };
+    port.records.insert(comp_addr.clone(), Entry { address: comp_addr, record: Record::Composition(comp_doc) });
+    for k in ["f_tog", "f_sld", "f_ti", "f_sel"] {
+        set_flag(&mut port, k, true);
+    }
+    let mut rig = Rig::new(port, &doc, MODES[0]);
+    let res_diag = resolve(&doc, &rig.state, &Limits::default()).diagnostics;
+    assert!(res_diag.is_empty(), "resolve diagnostics: {res_diag:?}");
+
+    // Const-disabled composition controls are skipped in Tab order
+    assert_eq!(
+        rig.input.focus().order().iter().map(|s| s.as_str()).collect::<Vec<_>>(),
+        ["dtog", "dsld", "dti", "dsel"]
+    );
+
+    // Clicking disabled controls does not focus, open session, scrub slider, or mint commands
+    for id in ["off/ctog", "off/csld", "off/cti", "off/csel"] {
+        let pt = inside(rig.rect(id));
+        let hints = rig.input.hints(&rig.rendered, &rig.laid, &rig.tree, &Theme::std(), 1.0, Some(pt), &rig.surface, &rig.commands, false);
+        assert_eq!(hints.cursor_shape, super::CursorShape::Default, "disabled {id} cursor must be Default");
+        let said = rig.click(pt);
+        assert!(said.is_empty());
+        assert!(rig.minted().is_empty());
+        assert!(rig.input.session().is_none());
+        assert_eq!(rig.input.focus().node(), None);
+    }
+
+    // Dynamic disable while Slider is actively dragging -> cancels drag, restores draft, drops scrub, blurs focus!
+    let sld_pt = (rig.rect("dsld").x + 80.0, rig.rect("dsld").y + 10.0);
+    rig.send(down(sld_pt));
+    assert_eq!(rig.input.focus().node().map(|s| s.as_str()), Some("dsld"));
+    assert!(rig.draft("dsld").is_some());
+    assert_eq!(commands_of(&rig.minted()), ["scrub"]);
+    set_flag(&mut rig.state, "f_sld", false);
+    let resolved = resolve(&doc, &rig.state, &Limits::default()).tree.unwrap();
+    let mut binder = Binder::new(Limits::default());
+    binder.bind(resolved, &mut rig.state, &mut rig.ledger);
+    rig.tree = binder.tree(&rig.surface).unwrap().clone();
+    rig.draw();
+    assert_eq!(rig.input.focus().node(), None, "disabled Slider must blur immediately");
+    assert_eq!(rig.draft("dsld"), None, "disabled Slider must restore prior draft");
+    rig.send(up(sld_pt));
+    assert!(rig.minted().is_empty(), "releasing cancelled Slider drag must not commit");
+
+    // Dynamic disable while Select SessionOverlay is open -> closes session and blurs focus
+    let sel_pt = inside(rig.rect("dsel"));
+    rig.click(sel_pt);
+    assert!(rig.input.session().is_some());
+    assert_eq!(rig.input.focus().node().map(|s| s.as_str()), Some("dsel"));
+    set_flag(&mut rig.state, "f_sel", false);
+    let resolved = resolve(&doc, &rig.state, &Limits::default()).tree.unwrap();
+    let mut binder = Binder::new(Limits::default());
+    binder.bind(resolved, &mut rig.state, &mut rig.ledger);
+    rig.tree = binder.tree(&rig.surface).unwrap().clone();
+    rig.draw();
+    assert!(rig.input.session().is_none(), "disabled Select must close open SessionOverlay");
+    assert_eq!(rig.input.focus().node(), None, "disabled Select must blur immediately");
+
+    // Dynamic disable while TextInput is focused + composing -> ends compose and blurs focus
+    let ti_pt = inside(rig.rect("dti"));
+    rig.click(ti_pt);
+    rig.send(InputEvent::Compose { text: "あ".into(), cursor: None });
+    assert_eq!(rig.input.focus().node().map(|s| s.as_str()), Some("dti"));
+    set_flag(&mut rig.state, "f_ti", false);
+    let resolved = resolve(&doc, &rig.state, &Limits::default()).tree.unwrap();
+    let mut binder = Binder::new(Limits::default());
+    binder.bind(resolved, &mut rig.state, &mut rig.ledger);
+    rig.tree = binder.tree(&rig.surface).unwrap().clone();
+    rig.draw();
+    assert_eq!(rig.input.focus().node(), None, "disabled TextInput must blur immediately");
+    assert!(rig.drafts.edit(&rig.surface, "dti").is_none_or(|e| e.compose.is_none()));
+
+    // Dynamic disable while Toggle is focused -> blurs focus
+    let tog_pt = inside(rig.rect("dtog"));
+    rig.send(down(tog_pt));
+    assert_eq!(rig.input.focus().node().map(|s| s.as_str()), Some("dtog"));
+    set_flag(&mut rig.state, "f_tog", false);
+    let resolved = resolve(&doc, &rig.state, &Limits::default()).tree.unwrap();
+    let mut binder = Binder::new(Limits::default());
+    binder.bind(resolved, &mut rig.state, &mut rig.ledger);
+    rig.tree = binder.tree(&rig.surface).unwrap().clone();
+    rig.draw();
+    assert_eq!(rig.input.focus().node(), None, "disabled Toggle must blur immediately");
+    rig.send(up(tog_pt));
+    assert!(rig.minted().is_empty());
+}
+
+#[test]
+fn read_only_allows_navigation_selection_copy_and_blocks_all_mutations_and_submit() {
+    use crate::{Config, Core, FrameInput, Ports};
+    let ro = Node::TextInput(TextInputNode {
+        common: common("ro"),
+        multiline: false,
+        input_kind: InputKind::Text,
+        placeholder: lit_text(""),
+        initial: lit_text("hello world 0123456789abcdefghijklmnopqrstuvwxyz"),
+        submit: command("sub"),
+        on_change: Some(command("live")),
+        enabled: None,
+        read_only: Some(true),
+        max_length: None,
+    });
+    let ro_pw = Node::TextInput(TextInputNode {
+        common: common("ropw"),
+        multiline: false,
+        input_kind: InputKind::Password,
+        placeholder: lit_text(""),
+        initial: lit_text("secret"),
+        submit: command("sub"),
+        on_change: None,
+        enabled: None,
+        read_only: Some(true),
+        max_length: None,
+    });
+    let doc = surface(
+        column("root", Some((100.0, 96.0)), Overflow::Visible, vec![ro, ro_pw]),
+        vec![decl("sub", &["ro"]), decl("live", &[])],
+    );
+    let mut state = Port::new();
+    state.put(&doc.provider_id, &doc);
+    let mut core = Core::new(Config::new("renderer.test"), Box::new(MonoMeasure));
+    core.show(doc.provider_id.clone(), doc.record_key());
+    let mut ids = Counter::default();
+
+    let f_init = core.frame(
+        FrameInput { now: Timestamp(10), viewport: VIEWPORT, scale: 1.0, events: vec![] },
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    let ro_box = f_init
+        .ir
+        .ops
+        .iter()
+        .find_map(|op| match *op {
+            crate::render::RenderOp::StrokeRect { rect, .. } => Some(rect),
+            _ => None,
+        })
+        .expect("ro stroke rect");
+    let ro_content = Rect { x: ro_box.x + 2.0, y: ro_box.y + 2.0, w: ro_box.w - 4.0, h: ro_box.h - 4.0 };
+    let click_ro = (ro_content.x + 16.0, ro_content.y + 4.0);
+
+    // Focus, double-click word "hello", Ctrl+C copies "hello", ImeRequest == None, wants_keyboard == true
+    core.frame(
+        FrameInput { now: Timestamp(20), viewport: VIEWPORT, scale: 1.0, events: vec![down(click_ro), up(click_ro)] },
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    let f_copy = core.frame(
+        FrameInput {
+            now: Timestamp(100),
+            viewport: VIEWPORT,
+            scale: 1.0,
+            events: vec![
+                down(click_ro),
+                up(click_ro),
+                InputEvent::Key { key: Key::Char('c'), modifiers: Modifiers { ctrl: true, ..mods() }, repeat: false },
+            ],
+        },
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    assert_eq!(f_copy.clipboard.as_deref(), Some("hello"));
+    assert!(f_copy.ime.is_none(), "read_only TextInput must suppress ImeRequest");
+    assert!(core.host_hints(None).wants_keyboard);
+
+    // Typing, Backspace, Delete, Ctrl+X, Compose, Enter submit all blocked
+    let f_blocked = core.frame(
+        FrameInput {
+            now: Timestamp(150),
+            viewport: VIEWPORT,
+            scale: 1.0,
+            events: vec![
+                InputEvent::Text("INSERT".into()),
+                InputEvent::Compose { text: "か".into(), cursor: None },
+                InputEvent::Key { key: Key::Backspace, modifiers: mods(), repeat: false },
+                InputEvent::Key { key: Key::Delete, modifiers: mods(), repeat: false },
+                InputEvent::Key { key: Key::Char('x'), modifiers: Modifiers { ctrl: true, ..mods() }, repeat: false },
+                InputEvent::Key { key: Key::Enter, modifiers: mods(), repeat: false },
+            ],
+        },
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    assert_eq!(f_blocked.clipboard, None, "Ctrl+X must be blocked on read_only");
+    assert!(f_blocked.outbound.is_empty(), "read_only must block submit and edits");
+    assert!(f_blocked.ime.is_none());
+
+    // End moves caret and horizontal scroll reveal updates Edit.view.0 on read_only
+    let mut ro_rig = TextRig::new(Port::new(), &doc, 1.0);
+    let r_c = ro_rig.placed("ro").content.unwrap();
+    ro_rig.click_at((r_c.x + 4.0, r_c.y + 4.0));
+    ro_rig.send(InputEvent::Key { key: Key::End, modifiers: mods(), repeat: false });
+    let (_, ro_ime) = super::edit::reconcile_views(
+        &ro_rig.tree,
+        &ro_rig.rendered,
+        &mut ro_rig.drafts,
+        ro_rig.input.focus_view(),
+        1.0,
+        &mut MonoMeasure,
+    );
+    assert!(ro_ime.is_none());
+    let view = super::edit::view(&ro_rig.tree, Some(&ro_rig.drafts), "ro");
+    assert!(view.0 > 0.0, "read_only must still reveal caret horizontally: {view:?}");
+
+    // Tab to read_only Password -> Ctrl+A + Ctrl+C must STILL be blocked
+    let f_ropw = core.frame(
+        FrameInput {
+            now: Timestamp(250),
+            viewport: VIEWPORT,
+            scale: 1.0,
+            events: vec![
+                InputEvent::Key { key: Key::Tab, modifiers: mods(), repeat: false },
+                InputEvent::Key { key: Key::Char('a'), modifiers: Modifiers { ctrl: true, ..mods() }, repeat: false },
+                InputEvent::Key { key: Key::Char('c'), modifiers: Modifiers { ctrl: true, ..mods() }, repeat: false },
+            ],
+        },
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    assert_eq!(f_ropw.clipboard, None, "read_only Password must still block Ctrl+C");
+}
+
+#[test]
+fn max_length_enforces_scalar_limits_across_typing_paste_replacement_initial_and_zero() {
+    use crate::{Config, Core, FrameInput, Ports};
+    // 1. Typing / paste truncation at Unicode scalar boundary + selection replacement + initial clamping
+    let ti_limit = Node::TextInput(TextInputNode {
+        common: common("lim"),
+        multiline: false,
+        input_kind: InputKind::Text,
+        placeholder: lit_text(""),
+        initial: lit_text("abcdef"), // 6 chars > max_length 5 -> clamped to "abcde"
+        submit: command("sub"),
+        on_change: Some(command("live")),
+        enabled: None,
+        read_only: None,
+        max_length: Some(Count::try_new(5).unwrap()),
+    });
+    let ti_emoji = Node::TextInput(TextInputNode {
+        common: common("emo"),
+        multiline: false,
+        input_kind: InputKind::Text,
+        placeholder: lit_text(""),
+        initial: lit_text(""),
+        submit: command("sub"),
+        on_change: Some(command("live")),
+        enabled: None,
+        read_only: None,
+        max_length: Some(Count::try_new(2).unwrap()),
+    });
+    let ti_zero = Node::TextInput(TextInputNode {
+        common: common("zero"),
+        multiline: false,
+        input_kind: InputKind::Text,
+        placeholder: lit_text(""),
+        initial: lit_text("abc"),
+        submit: command("sub"),
+        on_change: Some(command("live")),
+        enabled: None,
+        read_only: None,
+        max_length: Some(Count::try_new(0).unwrap()),
+    });
+    let doc = surface(
+        column("root", None, Overflow::Visible, vec![ti_limit, ti_emoji, ti_zero]),
+        vec![decl("sub", &["lim", "emo", "zero"]), decl("live", &[])],
+    );
+    let mut state = Port::new();
+    state.put(&doc.provider_id, &doc);
+    let mut core = Core::new(Config::new("renderer.test"), Box::new(MonoMeasure));
+    core.show(doc.provider_id.clone(), doc.record_key());
+    let mut ids = Counter::default();
+
+    core.frame(
+        FrameInput { now: Timestamp(1), viewport: VIEWPORT, scale: 1.0, events: vec![] },
+        Ports { state: &mut state, ids: &mut ids },
+    );
+
+    // Focus "lim" (initial "abcdef" clamped to "abcde"):
+    // Typing at end is blocked; selecting 3 middle chars ("bcd") and inserting "12345" replaces with "123" -> "a123e"!
+    let f_tab1 = core.frame(
+        FrameInput { now: Timestamp(2), viewport: VIEWPORT, scale: 1.0, events: vec![tab(false)] },
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    assert_eq!(f_tab1.ime.as_ref().unwrap().window.text, "abcde");
+    let f_full = core.frame(
+        FrameInput { now: Timestamp(3), viewport: VIEWPORT, scale: 1.0, events: vec![InputEvent::Text("Z".into())] },
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    assert!(f_full.outbound.is_empty(), "typing at max_length must not fire on_change");
+
+    // Move left once (before 'e'), Shift+Left 3 times (select "bcd"), paste "12345" -> "a123e"
+    let f_rep = core.frame(
+        FrameInput {
+            now: Timestamp(4),
+            viewport: VIEWPORT,
+            scale: 1.0,
+            events: vec![
+                InputEvent::Key { key: Key::Left, modifiers: mods(), repeat: false },
+                InputEvent::Key { key: Key::Left, modifiers: Modifiers { shift: true, ..mods() }, repeat: false },
+                InputEvent::Key { key: Key::Left, modifiers: Modifiers { shift: true, ..mods() }, repeat: false },
+                InputEvent::Key { key: Key::Left, modifiers: Modifiers { shift: true, ..mods() }, repeat: false },
+                InputEvent::Text("12345".into()),
+            ],
+        },
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    assert_eq!(f_rep.outbound[0].captured[0].value, InputValue::Text(TextValue { value: "a123e".into() }));
+
+    // Tab to "emo" (max_length = 2): insert "a😀b" -> truncates cleanly at UTF-8 scalar boundary to "a😀"
+    let f_emo = core.frame(
+        FrameInput {
+            now: Timestamp(5),
+            viewport: VIEWPORT,
+            scale: 1.0,
+            events: vec![tab(false), InputEvent::Text("a😀b".into())],
+        },
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    assert_eq!(f_emo.outbound[0].captured[0].value, InputValue::Text(TextValue { value: "a😀".into() }));
+
+    // Tab to "zero" (max_length = 0): displays "", blocks inserts, submits ""
+    let f_zero_tab = core.frame(
+        FrameInput { now: Timestamp(6), viewport: VIEWPORT, scale: 1.0, events: vec![tab(false)] },
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    assert_eq!(f_zero_tab.ime.as_ref().unwrap().window.text, "");
+    let f_zero_ins = core.frame(
+        FrameInput { now: Timestamp(7), viewport: VIEWPORT, scale: 1.0, events: vec![InputEvent::Text("abc".into())] },
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    assert!(f_zero_ins.outbound.is_empty());
+    let f_zero_sub = core.frame(
+        FrameInput {
+            now: Timestamp(8),
+            viewport: VIEWPORT,
+            scale: 1.0,
+            events: vec![InputEvent::Key { key: Key::Enter, modifiers: mods(), repeat: false }],
+        },
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    assert_eq!(f_zero_sub.outbound[0].captured[0].value, InputValue::Text(TextValue { value: "a123e".into() }));
+    assert_eq!(f_zero_sub.outbound[0].captured[1].value, InputValue::Text(TextValue { value: "a😀".into() }));
+    assert_eq!(f_zero_sub.outbound[0].captured[2].value, InputValue::Text(TextValue { value: "".into() }));
+
+    // 2. Narrowing max_length leaves raw Drafts untouched if no edit occurs (widening restores raw draft)
+    let mut wide_doc = surface(
+        column(
+            "root",
+            None,
+            Overflow::Visible,
+            vec![Node::TextInput(TextInputNode {
+                common: common("w"),
+                multiline: false,
+                input_kind: InputKind::Text,
+                placeholder: lit_text(""),
+                initial: lit_text(""),
+                submit: command("sub"),
+                on_change: None,
+                enabled: None,
+                read_only: None,
+                max_length: Some(Count::try_new(10).unwrap()),
+            })],
+        ),
+        vec![decl("sub", &["w"])],
+    );
+    let mut drafts = Drafts::new();
+    let resolve_tree = |d: &SurfaceDocument| {
+        let mut p = Port::new();
+        p.put(&d.provider_id, d);
+        let r = resolve(d, &p, &Limits::default()).tree.unwrap();
+        let mut b = Binder::new(Limits::default());
+        b.bind(r, &mut p, &mut Ledger::new());
+        b.tree(&d.record_key()).unwrap().clone()
+    };
+    let tree_wide = resolve_tree(&wide_doc);
+    assert!(super::edit::insert_text(&tree_wide, &mut drafts, "w", false, "abcdefgh"));
+    assert_eq!(super::edit::shown_clamped(&tree_wide, Some(&drafts), "w"), "abcdefgh");
+
+    // Narrow to 3 without editing -> shown_clamped returns "abc", raw draft stays "abcdefgh"
+    if let Node::Box(ref mut b) = wide_doc.root
+        && let Node::TextInput(ref mut ti) = b.children[0]
+    {
+        ti.max_length = Some(Count::try_new(3).unwrap());
+    }
+    let tree_narrow = resolve_tree(&wide_doc);
+    assert_eq!(super::edit::shown_clamped(&tree_narrow, Some(&drafts), "w"), "abc");
+    assert_eq!(drafts.get(&wide_doc.record_key(), "w"), Some(&InputValue::Text(TextValue { value: "abcdefgh".into() })));
+
+    // Widen back to 10 -> full "abcdefgh" reappears intact
+    assert_eq!(super::edit::shown_clamped(&tree_wide, Some(&drafts), "w"), "abcdefgh");
 }
