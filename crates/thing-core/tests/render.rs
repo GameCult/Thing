@@ -2434,19 +2434,15 @@ fn path_node_all_ops_lowering_and_whole_op_drop_invariants() {
         None,
     );
 
-    // Invalid Path 3: DoubleStroke (Arc + StrokeStyle) with valid gradient & shadow -> must drop WHOLE op & not push into ir.paths/ir.gradients/ir.shadows!
-    let p_double_stroke = path_node(
-        "p-double-stroke",
+    // Invalid Path 3: invalid StrokeStyle (miter_limit < 1.0) with valid gradient & shadow -> must drop WHOLE op & not push into ir.paths/ir.gradients/ir.shadows!
+    let p_bad_stroke = path_node(
+        "p-bad-stroke",
         20.0,
         20.0,
-        vec![thing_contract::PathOp::Arc(thing_contract::PathArc {
-            cx: fin(10.0),
-            cy: fin(10.0),
-            radius: non_neg(5.0),
-            start_rad: fin(0.0),
-            end_rad: val_f64(1.0),
-            stroke_width: Some(val_f64(2.0)),
-        })],
+        vec![
+            thing_contract::PathOp::MoveTo(thing_contract::PathMoveTo { x: fin(0.0), y: fin(0.0) }),
+            thing_contract::PathOp::LineTo(thing_contract::PathLineTo { x: fin(10.0), y: fin(0.0) }),
+        ],
         None,
         Some(thing_contract::FillPaint::Gradient(thing_contract::Gradient {
             gradient_kind: thing_contract::GradientKind::Linear(thing_contract::LinearGradient {
@@ -2465,7 +2461,7 @@ fn path_node_all_ops_lowering_and_whole_op_drop_invariants() {
             width: non_neg(1.0),
             cap: thing_contract::StrokeCap::Butt,
             join: thing_contract::StrokeJoin::Miter,
-            miter_limit: fin(4.0),
+            miter_limit: fin(0.5),
         }),
         Some(stroke_paint.clone()),
         Some(sh.clone()),
@@ -2517,7 +2513,7 @@ fn path_node_all_ops_lowering_and_whole_op_drop_invariants() {
         None,
     );
 
-    let root = flat("root", plain(), vec![p_bezier, p_expanded, p_double_stroke, p_round_line, p_bad_op]);
+    let root = flat("root", plain(), vec![p_bezier, p_expanded, p_bad_stroke, p_round_line, p_bad_op]);
     let (_, rendered) = inline(root, &pixels(1.0), &ScrollOffsets::default());
     assert_eq!(validate(&rendered.ir), Ok(()));
     assert_eq!(rendered.ir.gradients.len(), 0, "dropped path must not push gradient");
@@ -2551,7 +2547,134 @@ fn path_node_all_ops_lowering_and_whole_op_drop_invariants() {
         .filter(|d| d.code == Code::StyleValueInvalid)
         .filter_map(|d| d.node.as_ref().map(|n| n.as_str()))
         .collect();
-    assert_eq!(bad_nodes, ["p-double-stroke", "p-bad-op"]);
+    assert_eq!(bad_nodes, ["p-bad-stroke", "p-bad-op"]);
+}
+
+#[test]
+fn path_node_split_lowering_pre_expanded_and_mixed_with_stroke_styled() {
+    use thing_contract::authoring::{hex, linear_grad, path as author_path};
+
+    let dark = hex("#11131a");
+    let dark_rgba = rgba_u8(0x11, 0x13, 0x1a, 255);
+    let blue = hex("#38bdf8");
+    let blue_rgba = rgba_u8(0x38, 0xbd, 0xf8, 255);
+    let style = thing_contract::StrokeStyle {
+        width: non_neg(2.0),
+        cap: thing_contract::StrokeCap::Butt,
+        join: thing_contract::StrokeJoin::Miter,
+        miter_limit: fin(4.0),
+    };
+
+    // 1. Pure pre-expanded Arc + fill + stroke_styled(style, blue):
+    //    lowers with ZERO StyleValueInvalid, passes validate(&ir), emits the Arc painted with blue,
+    //    and claims surface via Core::host_hints.
+    let arc_only = author_path(120.0, 120.0)
+        .id("arc-only")
+        .fill(linear_grad(0.0, 0.0, 1.0, 1.0, [(0.0, dark.clone()), (1.0, blue.clone())]))
+        .stroke_styled(style.clone(), blue.clone())
+        .arc(60.0, 60.0, 42.0, -1.5, 1.5, 6.0)
+        .build();
+    let doc_arc = surface_of(flat("root", plain(), vec![arc_only]));
+    let mut state = MemState::new();
+    let mut core = Core::new(Config::new("test"), measure(&pixels(1.0)));
+    core.show(PROVIDER.into(), doc_arc.record_key());
+    state.put(PROVIDER, &doc_arc);
+    let mut ids = SeqIds::new();
+    let out = core.frame(
+        FrameInput { now: Timestamp(1), viewport: (400.0, 400.0), scale: 1.0, events: Vec::new() },
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    assert!(
+        !out.diagnostics.iter().any(|d| d.code == Code::StyleValueInvalid),
+        "unexpected StyleValueInvalid: {:?}",
+        out.diagnostics
+    );
+    assert_eq!(validate(&out.ir), Ok(()));
+    assert_eq!(out.ir.gradients.len(), 0, "unused fill gradient must not be committed when outline_ops is empty");
+    let arc_paths: Vec<_> = out
+        .ir
+        .ops
+        .iter()
+        .filter_map(|op| match op {
+            RenderOp::Path { ops, fill, stroke, stroke_paint, .. } => Some((*ops, *fill, *stroke, *stroke_paint)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(arc_paths.len(), 1);
+    assert_eq!(arc_paths[0].1, Some(FillPaint::Solid(blue_rgba)));
+    assert_eq!(arc_paths[0].2, None);
+    assert_eq!(arc_paths[0].3, None);
+    assert!(matches!(out.ir.path_ops(arc_paths[0].0), Some([PathOp::Arc { .. }])));
+    assert!(core.host_hints(Some((60.0, 60.0))).over_surface, "node_claims_surface must return true");
+
+    // 1b. Pure pre-expanded Arc with opaque fill + alpha-0 stroke_paint -> invisible -> over_surface == false.
+    let arc_alpha0 = author_path(120.0, 120.0)
+        .id("arc-alpha0")
+        .fill(dark.clone())
+        .stroke_styled(style.clone(), hex("#38bdf800"))
+        .arc(60.0, 60.0, 42.0, -1.5, 1.5, 6.0)
+        .build();
+    let mut doc_alpha0 = surface_of(flat("root", plain(), vec![arc_alpha0]));
+    doc_alpha0.version = ver(2);
+    state.put(PROVIDER, &doc_alpha0);
+    let _ = core.frame(
+        FrameInput { now: Timestamp(2), viewport: (400.0, 400.0), scale: 1.0, events: Vec::new() },
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    assert!(!core.host_hints(Some((60.0, 60.0))).over_surface, "alpha-0 stroke_paint on pure pre-expanded Path must not claim surface");
+
+    // 2. Mixed circle (outline op) + arc (pre-expanded op) with fill, stroke_styled, and cache_key:
+    //    emits BOTH ops with distinct cache keys, zero duplicate gradient entries, passes validate(&ir),
+    //    and claims surface.
+    let mixed = author_path(120.0, 120.0)
+        .id("mixed-path")
+        .cache_key(0x1234_5678)
+        .fill(dark.clone())
+        .stroke_styled(style, linear_grad(0.0, 0.0, 1.0, 0.0, [(0.0, blue), (1.0, dark)]))
+        .circle(60.0, 60.0, 40.0)
+        .arc(60.0, 60.0, 42.0, -1.5, 1.5, 6.0)
+        .build();
+    let mut doc_mixed = surface_of(flat("root", plain(), vec![mixed]));
+    doc_mixed.version = ver(3);
+    state.put(PROVIDER, &doc_mixed);
+    let out_mixed = core.frame(
+        FrameInput { now: Timestamp(3), viewport: (400.0, 400.0), scale: 1.0, events: Vec::new() },
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    assert!(
+        !out_mixed.diagnostics.iter().any(|d| d.code == Code::StyleValueInvalid),
+        "unexpected StyleValueInvalid: {:?}",
+        out_mixed.diagnostics
+    );
+    assert_eq!(validate(&out_mixed.ir), Ok(()));
+    assert_eq!(out_mixed.ir.gradients.len(), 1, "shared stroke gradient must be committed ONCE");
+    let mixed_paths: Vec<_> = out_mixed
+        .ir
+        .ops
+        .iter()
+        .filter_map(|op| match op {
+            RenderOp::Path { ops, cache_key, fill, stroke, stroke_paint, .. } => {
+                Some((*ops, *cache_key, *fill, *stroke, *stroke_paint))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(mixed_paths.len(), 2);
+    // First op: outline circle with fill + stroke + stroke_paint + scoped key
+    assert!(matches!(out_mixed.ir.path_ops(mixed_paths[0].0), Some([PathOp::Circle { stroke_width: None, .. }])));
+    assert_eq!(mixed_paths[0].2, Some(FillPaint::Solid(dark_rgba)));
+    assert!(mixed_paths[0].3.is_some());
+    assert!(matches!(mixed_paths[0].4, Some(FillPaint::Gradient(_))));
+    // Second op: pre-expanded arc painted with stroke_paint, distinct cache key
+    assert!(matches!(out_mixed.ir.path_ops(mixed_paths[1].0), Some([PathOp::Arc { .. }])));
+    assert_eq!(mixed_paths[1].2, mixed_paths[0].4);
+    assert_eq!(mixed_paths[1].3, None);
+    assert_eq!(mixed_paths[1].4, None);
+    let k0 = mixed_paths[0].1.expect("outline cache key");
+    let k1 = mixed_paths[1].1.expect("pre-expanded cache key");
+    assert_ne!(k0, k1);
+    assert_eq!(k1, k0 ^ 0x9e37_79b9_7f4a_7c15);
+    assert!(core.host_hints(Some((60.0, 60.0))).over_surface, "mixed PathNode must claim surface");
 }
 
 #[test]

@@ -65,7 +65,15 @@ extern "C" {
 #define THING_UI_SHADER_VS_IMAGE 6u
 #define THING_UI_SHADER_FS_IMAGE 7u
 
-/* GPU atlas layout & texel format constants. */
+/* GPU atlas layout & texel format constants.
+ *
+ * IMPORTANT — composite UI shaders (`thing_ffi_ui_shader_source`):
+ *   `thing_ffi_ui_shader_source` REQUIRES `THING_ATLAS_LAYOUT_LINEAR` + `THING_ATLAS_FORMAT_RGBA32I`
+ *   (`array<vec4<i32>>`, 16 bytes/texel). `THING_ATLAS_FORMAT_RGBA16I` (8 bytes/texel) and
+ *   `THING_ATLAS_LAYOUT_TEX2D` are ONLY for custom shaders written against raw `thing_ffi_shader_source`;
+ *   passing `THING_ATLAS_FORMAT_RGBA16I` with `thing_ffi_ui_shader_source` will silently misread
+ *   8-byte texels as 16-byte `vec4<i32>` and corrupt output.
+ */
 #define THING_ATLAS_LAYOUT_LINEAR 0u
 #define THING_ATLAS_LAYOUT_TEX2D 1u
 
@@ -637,14 +645,32 @@ int32_t thing_ffi_shader_source(
 
 /*
  * Returns the composite Thing 3 UI shader (hbgpu.wgsl or naga 30.0.2 HLSL/MSL/GLSL).
+ *
+ * Mandatory atlas configuration for `thing_ffi_ui_shader_source`:
+ *   REQUIRES `THING_ATLAS_LAYOUT_LINEAR` + `THING_ATLAS_FORMAT_RGBA32I` (`array<vec4<i32>>`,
+ *   16 bytes/texel). `THING_ATLAS_FORMAT_RGBA16I` (8 bytes/texel) and `THING_ATLAS_LAYOUT_TEX2D`
+ *   are ONLY for custom shaders written against raw `thing_ffi_shader_source`; passing `RGBA16I`
+ *   with `thing_ffi_ui_shader_source` will silently misread 8-byte texels as 16-byte `vec4<i32>`
+ *   and corrupt output.
+ *
+ * Mandatory GPU pipeline state for `thing_ffi_ui_shader_source`:
+ *   - Primitive topology: TriangleStrip, 4 vertices per instance (`0..4`), zero vertex buffers
+ *     (`draw(0..4, first_instance..first_instance + instance_count)`).
+ *   - Color/alpha blending: premultiplied alpha (`src = One`, `dst = OneMinusSrcAlpha`, `op = Add`
+ *     for both color and alpha).
+ *   - Depth/stencil: disabled (painter's order).
+ *   - Face culling: None (no backface culling).
+ *   - `fs_image` (`img_tex`, used by `THING_BATCH_IMAGE` and `THING_BATCH_BITMAP_GLYPH`):
+ *     straight-alpha `RGBA8_UNORM` textures (in-shader sRGB conversion + premultiplication — do NOT
+ *     bind `RGBA8_UNORM_SRGB` or premultiplied textures).
+ *
+ * Backend bindings:
  * - WGSL/HLSL/MSL: unified module containing all 7 entry points (entry_point 0..=7).
  *   HLSL is drop-in SM 5.0 (compiles directly in Unity ShaderLab, DX11 FXC vs_5_0/ps_5_0, and DX12 DXC)
  *   with globals @ b0, cbuffer _NagaConstants { first_vertex, first_instance } @ b1 (set first_instance = batch.start),
  *   img_tex @ t0, img_sampler @ s0, and ByteAddressBuffer storage (clips @ t1, instances @ t2, stops @ t3, hb_gpu_atlas @ t4).
  *   MSL 2.3 binds globals @ buffer(0), clips @ buffer(1), instances @ buffer(2), stops @ buffer(3),
  *   hb_gpu_atlas @ buffer(4), runtime array buffer-sizes @ buffer(5), img_tex @ texture(0), img_sampler @ sampler(0).
- *   fs_image (used by THING_BATCH_IMAGE and THING_BATCH_BITMAP_GLYPH) expects straight-alpha RGBA8_UNORM
- *   textures (in-shader sRGB conversion + premultiplication — do NOT bind RGBA8_UNORM_SRGB or premultiplied textures).
  * - GLSL 430: entry_point MUST be THING_UI_SHADER_VS_RECT..THING_UI_SHADER_FS_IMAGE (1..=7; ALL returns
  *   THING_ERR_INVALID_ARG). Renders right-side-up on standard OpenGL Y-up framebuffers (no Y-flip, clipping
  *   interpolated via vertex logical_pos), exposes uniform uint naga_vs_first_instance, and documents

@@ -1068,7 +1068,6 @@ impl<'a, 'p> Painter<'a, 'p> {
                     || width <= 0.0
                     || !miter_limit.is_finite()
                     || miter_limit < 1.0
-                    || ops.iter().any(PathOp::is_pre_expanded)
                 {
                     self.style_invalid(id, "path");
                     return;
@@ -1141,18 +1140,51 @@ impl<'a, 'p> Painter<'a, 'p> {
         } else {
             None
         };
-        let fill = prepared_fill.map(|pf| self.commit_fill(pf));
-        let stroke_paint = prepared_stroke_paint.map(|pf| self.commit_fill(pf));
-        let ops_span = self.out.ir.push_path_ops(&ops);
-        self.out.ir.push_op(RenderOp::Path {
-            origin,
-            ops: ops_span,
-            cache_key,
-            fill,
-            stroke,
-            stroke_paint,
-            shadow,
-        });
+        if stroke.is_some() && ops.iter().any(PathOp::is_pre_expanded) {
+            let (outline_ops, pre_expanded_ops): (Vec<_>, Vec<_>) =
+                ops.into_iter().partition(|op| !op.is_pre_expanded());
+            let stroke_paint = prepared_stroke_paint.map(|pf| self.commit_fill(pf));
+            let fill = if !outline_ops.is_empty() || stroke_paint.is_none() {
+                prepared_fill.map(|pf| self.commit_fill(pf))
+            } else {
+                None
+            };
+            if !outline_ops.is_empty() {
+                let outline_span = self.out.ir.push_path_ops(&outline_ops);
+                self.out.ir.push_op(RenderOp::Path {
+                    origin,
+                    ops: outline_span,
+                    cache_key,
+                    fill,
+                    stroke,
+                    stroke_paint,
+                    shadow,
+                });
+            }
+            let pre_span = self.out.ir.push_path_ops(&pre_expanded_ops);
+            self.out.ir.push_op(RenderOp::Path {
+                origin,
+                ops: pre_span,
+                cache_key: cache_key.map(|k| k ^ 0x9e37_79b9_7f4a_7c15),
+                fill: stroke_paint.or(fill),
+                stroke: None,
+                stroke_paint: None,
+                shadow: if outline_ops.is_empty() { shadow } else { None },
+            });
+        } else {
+            let fill = prepared_fill.map(|pf| self.commit_fill(pf));
+            let stroke_paint = prepared_stroke_paint.map(|pf| self.commit_fill(pf));
+            let ops_span = self.out.ir.push_path_ops(&ops);
+            self.out.ir.push_op(RenderOp::Path {
+                origin,
+                ops: ops_span,
+                cache_key,
+                fill,
+                stroke,
+                stroke_paint,
+                shadow,
+            });
+        }
     }
 
     /// The border a Box draws: its fill and width, when it has a legal width.
