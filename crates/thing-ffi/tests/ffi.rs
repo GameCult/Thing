@@ -1385,6 +1385,7 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
             })],
             on_pointer: None,
             on_wheel: None,
+            tooltip_node: None,
         });
         let filled_path = Node::Path(PathNode {
             common: common("badge-path"),
@@ -1398,6 +1399,7 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
             shadow: None,
             on_pointer: None,
             on_wheel: None,
+            tooltip_node: None,
         });
         let mut root_style = style();
         root_style.size = Size2 { width: px(480.0), height: px(500.0) };
@@ -1464,6 +1466,7 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
                         on_activate: command("do_action"),
                         enabled: lit_bool(true),
                         active: None,
+                        tooltip_node: None,
                     }),
                     Node::Button(thing_contract::ButtonNode {
                         common: common("btn-ext"),
@@ -1471,6 +1474,7 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
                         on_activate: command("open_ext"),
                         enabled: lit_bool(true),
                         active: None,
+                        tooltip_node: None,
                     }),
                     Node::Embed(EmbedNode {
                         common: common("emb"),
@@ -1485,6 +1489,7 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
                         asset: "logo".into(),
                         fit: ImageFit::Unscaled,
                         alt: lit_text("Icon"),
+                        tooltip_node: None,
                     }),
                     Node::Plot(PlotNode {
                         common: common("plot-area"),
@@ -1545,13 +1550,16 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
                             children: vec![],
                             on_pointer: None,
                             on_wheel: None,
+                            tooltip_node: None,
                         })],
                         on_pointer: None,
                         on_wheel: None,
+                        tooltip_node: None,
                     }),
                 ],
                 on_pointer: None,
                 on_wheel: None,
+                tooltip_node: None,
             }),
             commands: vec![
                 CommandDecl {
@@ -1913,6 +1921,7 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
                         on_activate: command("go"),
                         enabled: lit_bool(true),
                         active: None,
+                        tooltip_node: None,
                     }),
                 ],
             ),
@@ -1983,6 +1992,7 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
                     on_activate: command("go"),
                     enabled: lit_bool(true),
                     active: None,
+                    tooltip_node: None,
                 })],
             ),
             commands: big_doc.commands.clone(),
@@ -2068,6 +2078,7 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
                     shadow: None,
                     on_pointer: None,
                     on_wheel: None,
+                    tooltip_node: None,
                 })],
             ),
             commands: vec![],
@@ -2218,6 +2229,7 @@ fn host_hints_at_and_frame_view_hints_cover_dnd_wheel_pointer_and_errors() {
                 children: vec![],
                 on_pointer: on_pointer.map(command),
                 on_wheel: on_wheel.map(command),
+                tooltip_node: None,
             })
         };
 
@@ -2248,6 +2260,7 @@ fn host_hints_at_and_frame_view_hints_cover_dnd_wheel_pointer_and_errors() {
                 ],
                 on_pointer: None,
                 on_wheel: None,
+                tooltip_node: None,
             }),
             commands: vec![
                 CommandDecl {
@@ -2455,6 +2468,7 @@ fn abi_v4_cursor_left_buttons_all_12_cursors_and_simultaneous_path_fill_stroke()
                 children: vec![],
                 on_pointer: None,
                 on_wheel: None,
+                tooltip_node: None,
             }));
         }
 
@@ -2518,6 +2532,7 @@ fn abi_v4_cursor_left_buttons_all_12_cursors_and_simultaneous_path_fill_stroke()
             children: vec![],
             on_pointer: None,
             on_wheel: None,
+            tooltip_node: None,
         });
         children.push(drop_zone);
 
@@ -2543,6 +2558,7 @@ fn abi_v4_cursor_left_buttons_all_12_cursors_and_simultaneous_path_fill_stroke()
             shadow: None,
             on_pointer: None,
             on_wheel: None,
+            tooltip_node: None,
         });
         let dual_path_box = Node::Box(BoxNode {
             common: common("dual-path-wrap"),
@@ -2564,6 +2580,7 @@ fn abi_v4_cursor_left_buttons_all_12_cursors_and_simultaneous_path_fill_stroke()
             children: vec![dual_path],
             on_pointer: None,
             on_wheel: None,
+            tooltip_node: None,
         });
         children.push(dual_path_box);
 
@@ -2584,6 +2601,7 @@ fn abi_v4_cursor_left_buttons_all_12_cursors_and_simultaneous_path_fill_stroke()
                 children,
                 on_pointer: None,
                 on_wheel: None,
+                tooltip_node: None,
             }),
             commands: vec![],
             shortcuts: vec![],
@@ -3209,6 +3227,7 @@ fn abi_v5_live_drag_active_drag_and_hints() {
             children: vec![],
             on_pointer: None,
             on_wheel: None,
+            tooltip_node: None,
         });
 
         let mut drop_common = common("drop_zone");
@@ -3230,6 +3249,7 @@ fn abi_v5_live_drag_active_drag_and_hints() {
             children: vec![],
             on_pointer: None,
             on_wheel: None,
+            tooltip_node: None,
         });
 
         let mut root_style = style();
@@ -3244,6 +3264,7 @@ fn abi_v5_live_drag_active_drag_and_hints() {
             children: vec![tile, drop_zone],
             on_pointer: None,
             on_wheel: None,
+            tooltip_node: None,
         });
 
         let drag_decl = |id: &str| CommandDecl {

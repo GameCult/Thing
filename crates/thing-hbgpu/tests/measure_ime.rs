@@ -81,6 +81,7 @@ fn single_input_doc(id: &str, initial: &str, multiline: bool) -> SurfaceDocument
         children: vec![ti],
         on_pointer: None,
         on_wheel: None,
+        tooltip_node: None,
     };
     root.style.padding.left = px(16.0);
     let decl = CommandDecl {

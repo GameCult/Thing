@@ -1934,6 +1934,7 @@ mod tests {
             on_activate: build::command("run"),
             enabled: build::lit_bool(true),
             active: None,
+            tooltip_node: None,
         });
         SurfaceDocument {
             provider_id: String::from(provider),
@@ -1954,6 +1955,7 @@ mod tests {
                 children: vec![btn],
                 on_pointer: None,
                 on_wheel: None,
+                tooltip_node: None,
             }),
             shortcuts: vec![],
         }
@@ -2178,6 +2180,7 @@ mod tests {
             on_activate: build::command("ask"),
             enabled: build::lit_bool(true),
             active: None,
+            tooltip_node: None,
         });
         let input = Node::TextInput(thing_contract::TextInputNode {
             common: build::common("box-in"),
@@ -2207,6 +2210,7 @@ mod tests {
                 children: vec![btn, input],
                 on_pointer: None,
                 on_wheel: None,
+                tooltip_node: None,
             }),
             shortcuts: vec![],
         };
@@ -2647,6 +2651,7 @@ mod tests {
             on_activate: build::command("run"),
             enabled: build::lit_bool(true),
             active: None,
+            tooltip_node: None,
         });
         let img = Node::Image(thing_contract::ImageNode {
             common: build::common("logo"),
@@ -2654,6 +2659,7 @@ mod tests {
             asset: "logo".into(),
             fit: thing_contract::ImageFit::Contain,
             alt: build::lit_text("Logo"),
+            tooltip_node: None,
         });
         let p_filled = build::path_node(
             "badge-path",
@@ -2803,6 +2809,7 @@ mod tests {
                 children: vec![btn, img, p_filled, p_stroked],
                 on_pointer: None,
                 on_wheel: None,
+                tooltip_node: None,
             }),
             shortcuts: vec![],
         };
@@ -2939,9 +2946,11 @@ mod tests {
                     children: vec![],
                     on_pointer: Some(build::command("ptr")),
                     on_wheel: Some(build::command("whl")),
+                    tooltip_node: None,
                 })],
                 on_pointer: None,
                 on_wheel: None,
+                tooltip_node: None,
             }),
             shortcuts: vec![],
         };
@@ -3016,6 +3025,7 @@ mod tests {
                 children: vec![],
                 on_pointer: on_pointer.map(build::command),
                 on_wheel: None,
+                tooltip_node: None,
             })
         };
 
@@ -3047,6 +3057,7 @@ mod tests {
                 ],
                 on_pointer: None,
                 on_wheel: None,
+                tooltip_node: None,
             }),
             shortcuts: vec![],
         };
@@ -3187,6 +3198,7 @@ mod tests {
                         children: vec![],
                         on_pointer: None,
                         on_wheel: None,
+                        tooltip_node: None,
                     }),
                     Node::Box(BoxNode {
                         common: drop_common,
@@ -3206,10 +3218,12 @@ mod tests {
                         children: vec![],
                         on_pointer: None,
                         on_wheel: None,
+                        tooltip_node: None,
                     }),
                 ],
                 on_pointer: None,
                 on_wheel: None,
+                tooltip_node: None,
             }),
             shortcuts: vec![],
         };
@@ -3433,6 +3447,7 @@ mod tests {
                 })],
                 on_pointer: None,
                 on_wheel: None,
+                tooltip_node: None,
             }),
             shortcuts: vec![],
         };
@@ -3584,6 +3599,7 @@ mod tests {
                 ],
                 on_pointer: None,
                 on_wheel: None,
+                tooltip_node: None,
             }),
             shortcuts: vec![],
         };
@@ -3729,6 +3745,7 @@ mod tests {
                 )],
                 on_pointer: None,
                 on_wheel: None,
+                tooltip_node: None,
             }),
             shortcuts: vec![],
         };

@@ -181,6 +181,7 @@ pub fn boxed(id: &str, children: Vec<Node>) -> Node {
         children,
         on_pointer: None,
         on_wheel: None,
+        tooltip_node: None,
     })
 }
 
@@ -221,6 +222,7 @@ pub fn path_node(
         shadow,
         on_pointer: None,
         on_wheel: None,
+        tooltip_node: None,
     })
 }
 

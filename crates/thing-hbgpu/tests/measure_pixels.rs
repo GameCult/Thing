@@ -872,6 +872,7 @@ fn matrix_button_content_box_max_lines_and_controls_never_overflow_or_clip() {
                             on_activate: command("go"),
                             enabled: lit_bool(true),
                             active: None,
+                            tooltip_node: None,
                         }),
                         Node::Button(ButtonNode {
                             common: common("btn-max1"),
@@ -889,10 +890,12 @@ fn matrix_button_content_box_max_lines_and_controls_never_overflow_or_clip() {
                             on_activate: command("go"),
                             enabled: lit_bool(true),
                             active: None,
+                            tooltip_node: None,
                         }),
                     ],
                     on_pointer: None,
                     on_wheel: None,
+                    tooltip_node: None,
                 }),
                 Node::Box(BoxNode {
                     common: common("wrap-box"),
@@ -912,6 +915,7 @@ fn matrix_button_content_box_max_lines_and_controls_never_overflow_or_clip() {
                     })],
                     on_pointer: None,
                     on_wheel: None,
+                    tooltip_node: None,
                 }),
                 Node::Text(TextNode {
                     common: common("text-max1"),
@@ -953,6 +957,7 @@ fn matrix_button_content_box_max_lines_and_controls_never_overflow_or_clip() {
             ],
             on_pointer: None,
             on_wheel: None,
+            tooltip_node: None,
         }),
         commands: vec![CommandDecl {
             id: String::from("go"),
@@ -1073,6 +1078,7 @@ fn matrix_button_content_box_max_lines_and_controls_never_overflow_or_clip() {
             children: vec![text_node("lbl", "x")],
             on_pointer: None,
             on_wheel: None,
+            tooltip_node: None,
         }),
         commands: vec![],
         shortcuts: vec![],

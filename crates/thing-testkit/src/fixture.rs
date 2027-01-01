@@ -238,6 +238,7 @@ fn swarm_dashboard() -> SurfaceDocument {
         on_activate: command("restart"),
         enabled: lit_bool(true),
         active: None,
+        tooltip_node: None,
     });
     let mut grid = style();
     grid.display = Display::Grid;
@@ -256,6 +257,7 @@ fn swarm_dashboard() -> SurfaceDocument {
         children: vec![load_text, minds, restart],
         on_pointer: None,
         on_wheel: None,
+        tooltip_node: None,
     });
     SurfaceDocument {
         provider_id: SWARM.into(),
@@ -365,6 +367,7 @@ fn stack_card() -> CompositionDocument {
         on_activate: CommandRef::Param(param("act")),
         enabled: ValBool::Param(param("on")),
         active: None,
+        tooltip_node: None,
     });
     CompositionDocument {
         publisher: STACK.into(),
@@ -418,6 +421,7 @@ fn hostile() -> Vec<SurfaceDocument> {
         on_activate: command("missing"),
         enabled: lit_bool(true),
         active: None,
+        tooltip_node: None,
     });
     let mismatched = Node::Text(TextNode {
         common: common("mismatch"),
@@ -542,6 +546,7 @@ fn button(id: &str, label: &str, on_activate: CommandRef) -> Node {
         on_activate,
         enabled: lit_bool(true),
         active: None,
+        tooltip_node: None,
     })
 }
 
@@ -592,6 +597,7 @@ fn input_target() -> FixtureSet {
         asset: "board".into(),
         fit: ImageFit::Contain,
         alt: lit_text("The board the target sits on"),
+        tooltip_node: None,
     });
     let label = Node::Text(TextNode {
         common: common("target-label"),
@@ -617,6 +623,7 @@ fn input_target() -> FixtureSet {
         children: vec![label],
         on_pointer: None,
         on_wheel: None,
+        tooltip_node: None,
     });
     let mut frame = style();
     frame.size = size2(px(640.0), px(360.0));
@@ -628,6 +635,7 @@ fn input_target() -> FixtureSet {
         children: vec![board, target],
         on_pointer: None,
         on_wheel: None,
+        tooltip_node: None,
     });
     let catalog = AssetCatalog {
         provider_id: provider.into(),
@@ -715,6 +723,7 @@ fn modal_overlay() -> SurfaceDocument {
         ],
         on_pointer: None,
         on_wheel: None,
+        tooltip_node: None,
     });
     let overlay = Node::Overlay(OverlayNode {
         common: common("confirm-overlay"),
@@ -751,6 +760,7 @@ fn scroll_list() -> SurfaceDocument {
         })],
         on_pointer: None,
         on_wheel: None,
+        tooltip_node: None,
     });
     let items = Node::Repeat(RepeatNode {
         common: common("items"),
@@ -773,6 +783,7 @@ fn scroll_list() -> SurfaceDocument {
         children: vec![items],
         on_pointer: None,
         on_wheel: None,
+        tooltip_node: None,
     });
     surface(provider, "scroll-list", root, vec![])
 }
@@ -824,6 +835,7 @@ fn embed_viewport() -> SurfaceDocument {
         children: vec![text("before", "before"), embed, text("after", "after")],
         on_pointer: None,
         on_wheel: None,
+        tooltip_node: None,
     });
     surface("provider.viewport", "embed-viewport", root, vec![])
 }

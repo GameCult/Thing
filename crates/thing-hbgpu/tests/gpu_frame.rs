@@ -1658,6 +1658,7 @@ fn prescan_guards_degenerate_polyline_empty_glyph_plot_image_embed_and_coalescin
                     asset: "icon".into(),
                     fit: ImageFit::Contain,
                     alt: lit_text("Icon"),
+                    tooltip_node: None,
                 }),
                 Node::Embed(EmbedNode {
                     common: common("emb"),
@@ -2156,6 +2157,7 @@ fn two_surfaces_same_caller_cache_key_do_not_collide_in_atlas() {
             shadow: None,
             on_pointer: None,
             on_wheel: None,
+            tooltip_node: None,
         });
         SurfaceDocument {
             provider_id: provider_id.into(),

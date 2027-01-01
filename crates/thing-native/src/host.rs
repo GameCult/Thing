@@ -3096,6 +3096,7 @@ mod tests {
             on_activate: build::command("run"),
             enabled: build::lit_bool(true),
             active: None,
+            tooltip_node: None,
         }));
         SurfaceDocument {
             provider_id: String::from(provider),
@@ -3116,6 +3117,7 @@ mod tests {
                 children,
                 on_pointer: None,
                 on_wheel: None,
+                tooltip_node: None,
             }),
             shortcuts: vec![],
         }
@@ -3430,10 +3432,12 @@ mod tests {
                         on_activate: build::command("run"),
                         enabled: build::lit_bool(true),
                         active: None,
+                        tooltip_node: None,
                     }),
                 ],
                 on_pointer: None,
                 on_wheel: None,
+                tooltip_node: None,
             }),
             shortcuts: vec![],
         };
@@ -4116,6 +4120,7 @@ mod tests {
                         })],
                         on_pointer: None,
                         on_wheel: None,
+                        tooltip_node: None,
                     }),
                     shortcuts: vec![],
                 }
@@ -4330,6 +4335,7 @@ mod tests {
                 children: vec![],
                 on_pointer: with_pointer.then(|| build::command("ptr")),
                 on_wheel: with_wheel.then(|| build::command("whl")),
+                tooltip_node: None,
             }),
             shortcuts: vec![],
         }
@@ -4691,9 +4697,11 @@ mod tests {
                     on_activate: build::command("btn_cmd"),
                     enabled: build::lit_bool(true),
                     active: None,
+                    tooltip_node: None,
                 })],
                 on_pointer: Some(build::command("ptr")),
                 on_wheel: None,
+                tooltip_node: None,
             }),
             shortcuts: vec![],
         }
@@ -4944,6 +4952,7 @@ mod tests {
                     children: vec![],
                     on_pointer: None,
                     on_wheel: None,
+                    tooltip_node: None,
                 }),
                 shortcuts: vec![],
             }
@@ -5118,6 +5127,7 @@ mod tests {
                     children: vec![],
                     on_pointer: None,
                     on_wheel: None,
+                    tooltip_node: None,
                 }),
                 shortcuts: vec![],
             }

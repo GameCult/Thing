@@ -1894,10 +1894,12 @@ mod tests {
                         on_activate: build::command("run"),
                         enabled: build::lit_bool(true),
                         active: None,
+                        tooltip_node: None,
                     }),
                 ],
                 on_pointer: None,
                 on_wheel: None,
+                tooltip_node: None,
             }),
             shortcuts: vec![],
         };
@@ -2624,6 +2626,7 @@ mod tests {
                 children: vec![],
                 on_pointer: Some(build::command("ptr")),
                 on_wheel: None,
+                tooltip_node: None,
             }),
             shortcuts: vec![],
         };
