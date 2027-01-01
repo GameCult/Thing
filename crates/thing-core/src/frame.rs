@@ -916,6 +916,7 @@ impl Core {
         } else {
             None
         };
+        let tooltip_anchor_x = tooltip.and_then(|_| self.input.tooltip_anchor_x());
         macro_rules! build_session {
             () => {
                 Session::new(&self.drafts, &states)
@@ -926,6 +927,7 @@ impl Core {
                     .with_pressed(self.input.pressed_node())
                     .with_tooltip(tooltip)
                     .with_tooltip_laid(tooltip_laid)
+                    .with_tooltip_anchor_x(tooltip_anchor_x)
                     .with_drag_ghost(self.input.drag_ghost_view())
                     .with_host_transforms(active_host_transforms)
             };
@@ -1955,5 +1957,303 @@ mod tests {
             .count();
         assert_eq!(red_count, 2, "visible child should render once in tree + once in drag ghost");
         assert_eq!(blue_count, 0, "host-hidden child must be omitted from both tree and drag ghost");
+    }
+
+    #[test]
+    fn wide_host_tooltip_anchors_near_cursor_and_freezes_after_dwell() {
+        let mut s_wide = style();
+        s_wide.size = size2(px(600.0), px(40.0));
+        s_wide.grow = non_neg(0.0);
+        s_wide.margin = edges(px(0.0));
+        let mut c_wide = common("wide-bar");
+        c_wide.tooltip = Some(lit_text("Tip"));
+        let wide = Node::Box(BoxNode {
+            common: c_wide,
+            style: s_wide,
+            paint: plain_paint(),
+            role: Role::Group,
+            children: vec![],
+            on_pointer: None,
+            on_wheel: None,
+            tooltip_node: None,
+        });
+
+        let mut s_narrow = style();
+        s_narrow.size = size2(px(20.0), px(20.0));
+        s_narrow.grow = non_neg(0.0);
+        s_narrow.margin = edges(px(0.0));
+        let mut c_narrow = common("narrow-btn");
+        c_narrow.tooltip = Some(lit_text("Longer Tooltip Text"));
+        let narrow = Node::Box(BoxNode {
+            common: c_narrow,
+            style: s_narrow,
+            paint: plain_paint(),
+            role: Role::Group,
+            children: vec![],
+            on_pointer: None,
+            on_wheel: None,
+            tooltip_node: None,
+        });
+
+        let mut s_tip = style();
+        s_tip.size = size2(px(80.0), px(24.0));
+        s_tip.grow = non_neg(0.0);
+        s_tip.margin = edges(px(0.0));
+        let tip_node_box = Node::Box(BoxNode {
+            common: common("rich-tip-root"),
+            style: s_tip,
+            paint: Paint {
+                background: Some(solid(ColorVal::Rgba(rgba_u8(33, 44, 55, 255)))),
+                ..plain_paint()
+            },
+            role: Role::Group,
+            children: vec![],
+            on_pointer: None,
+            on_wheel: None,
+            tooltip_node: None,
+        });
+        let mut s_wide_node = style();
+        s_wide_node.size = size2(px(600.0), px(40.0));
+        s_wide_node.grow = non_neg(0.0);
+        s_wide_node.margin = edges(px(0.0));
+        let wide_rich = Node::Box(BoxNode {
+            common: common("wide-rich-bar"),
+            style: s_wide_node,
+            paint: plain_paint(),
+            role: Role::Group,
+            children: vec![],
+            on_pointer: None,
+            on_wheel: None,
+            tooltip_node: Some(Box::new(tip_node_box)),
+        });
+
+        let mut s_root = style();
+        s_root.size = size2(px(800.0), px(300.0));
+        s_root.direction = Direction::Column;
+        s_root.justify_content = ContentAlign::Start;
+        s_root.padding = edges(px(0.0));
+        s_root.margin = edges(px(0.0));
+        s_root.gap = size2(px(0.0), px(0.0));
+        let doc_a = doc(
+            "wide-tooltip",
+            1,
+            Node::Box(BoxNode {
+                common: common("root"),
+                style: s_root,
+                paint: plain_paint(),
+                role: Role::Group,
+                children: vec![wide, narrow, wide_rich],
+                on_pointer: None,
+                on_wheel: None,
+                tooltip_node: None,
+            }),
+            vec![],
+        );
+
+        let mut port = Port::default();
+        port.put_surface(&doc_a);
+        let mut ids = Counter::default();
+        let mut core = Core::new(Config::new("test"), Box::new(StubMeasure));
+        core.show(PROVIDER.into(), doc_a.record_key());
+
+        let frame_in = |ms: i64, events: Vec<InputEvent>| FrameInput {
+            now: Timestamp(ms),
+            viewport: (800.0, 300.0),
+            scale: 1.0,
+            events,
+        };
+        let _ = core.frame(frame_in(0, vec![]), Ports { state: &mut port, ids: &mut ids });
+
+        let tip_rect_of = |ir: &crate::render::RenderIr| {
+            ir.ops.iter().find_map(|op| match op {
+                crate::render::RenderOp::FillRect { rect, .. } if rect.w < 100.0 && rect.y > 40.0 => Some(*rect),
+                _ => None,
+            })
+        };
+
+        // Move onto wide-bar at x=120 at t=100, then move to x=520 pre-dwell at t=300.
+        let _ = core.frame(
+            frame_in(100, vec![InputEvent::PointerMove { at: (120.0, 20.0), buttons: 0, modifiers: Default::default() }]),
+            Ports { state: &mut port, ids: &mut ids },
+        );
+        let _ = core.frame(
+            frame_in(300, vec![InputEvent::PointerMove { at: (520.0, 20.0), buttons: 0, modifiers: Default::default() }]),
+            Ports { state: &mut port, ids: &mut ids },
+        );
+        // At t=550 (past 450ms dwell), tooltip opens anchored near x=520 (not x=0!).
+        let out_open = core.frame(frame_in(550, vec![]), Ports { state: &mut port, ids: &mut ids });
+        let r1 = tip_rect_of(&out_open.ir).expect("wide text tooltip should open");
+        assert!((r1.x - 520.0).abs() < 1e-3, "expected tooltip near 520, got {}", r1.x);
+
+        // Moving pointer post-dwell while still on wide-bar must NOT jitter tooltip X.
+        let out_freeze = core.frame(
+            frame_in(600, vec![InputEvent::PointerMove { at: (220.0, 20.0), buttons: 0, modifiers: Default::default() }]),
+            Ports { state: &mut port, ids: &mut ids },
+        );
+        let r2 = tip_rect_of(&out_freeze.ir).expect("wide text tooltip remains open");
+        assert!((r2.x - r1.x).abs() < 1e-3, "tooltip X must freeze once visible: {} vs {}", r1.x, r2.x);
+
+        // Wide TooltipView::Node also anchors near pointer X (clamped within anchor_rect.w - w).
+        let _ = core.frame(
+            frame_in(700, vec![InputEvent::PointerMove { at: (580.0, 75.0), buttons: 0, modifiers: Default::default() }]),
+            Ports { state: &mut port, ids: &mut ids },
+        );
+        let out_rich = core.frame(frame_in(1200, vec![]), Ports { state: &mut port, ids: &mut ids });
+        let rich_r = out_rich
+            .ir
+            .ops
+            .iter()
+            .find_map(|op| match op {
+                crate::render::RenderOp::FillRect { rect, fill: crate::render::FillPaint::Solid(c), .. }
+                    if c.r.get() == 33 => Some(*rect),
+                _ => None,
+            })
+            .expect("wide rich tooltip should render");
+        assert!((rich_r.x - 520.0).abs() < 1e-3, "rich tooltip should clamp at anchor.x + anchor.w - w = 520, got {}", rich_r.x);
+
+        // Narrow host (anchor.w < tip.w) anchors at anchor_rect.x regardless of pointer X.
+        let _ = core.frame(
+            frame_in(1300, vec![InputEvent::PointerMove { at: (15.0, 50.0), buttons: 0, modifiers: Default::default() }]),
+            Ports { state: &mut port, ids: &mut ids },
+        );
+        let out_narrow = core.frame(frame_in(1800, vec![]), Ports { state: &mut port, ids: &mut ids });
+        let narrow_r = out_narrow
+            .ir
+            .ops
+            .iter()
+            .find_map(|op| match op {
+                crate::render::RenderOp::FillRect { rect, .. } if rect.w > 100.0 && rect.w < 250.0 => Some(*rect),
+                _ => None,
+            })
+            .expect("narrow tooltip should open");
+        assert!((narrow_r.x - 4.0).abs() < 1e-3, "narrow host clamps to pad=4 from anchor.x=0, got {}", narrow_r.x);
+    }
+
+    #[test]
+    fn hidden_select_session_does_not_light_dismiss_or_swallow_visible_clicks_and_wheel() {
+        let btn = Node::Button(ButtonNode {
+            common: common("btn"),
+            content: vec![text("btn-lbl", "Go")],
+            on_activate: command("go"),
+            enabled: lit_bool(true),
+            active: None,
+            tooltip_node: None,
+            arg: None,
+        });
+
+        let mut s_scroll_child = style();
+        s_scroll_child.size = size2(px(100.0), px(200.0));
+        s_scroll_child.grow = non_neg(0.0);
+        let scroll_child = Node::Box(BoxNode {
+            common: common("scroll-inner"),
+            style: s_scroll_child,
+            paint: plain_paint(),
+            role: Role::Group,
+            children: vec![],
+            on_pointer: None,
+            on_wheel: None,
+            tooltip_node: None,
+        });
+        let mut s_scroller = style();
+        s_scroller.size = size2(px(100.0), px(60.0));
+        s_scroller.grow = non_neg(0.0);
+        s_scroller.overflow = Overflow::Scroll;
+        let scroller = Node::Box(BoxNode {
+            common: common("scroller"),
+            style: s_scroller,
+            paint: plain_paint(),
+            role: Role::Group,
+            children: vec![scroll_child],
+            on_pointer: None,
+            on_wheel: None,
+            tooltip_node: None,
+        });
+
+        let mut s_root = style();
+        s_root.size = size2(px(300.0), px(300.0));
+        s_root.direction = Direction::Column;
+        let doc_a = doc(
+            "hidden-session-align",
+            1,
+            Node::Box(BoxNode {
+                common: common("root"),
+                style: s_root,
+                paint: plain_paint(),
+                role: Role::Group,
+                children: vec![select_node("pick", lit_bool(true)), btn, scroller],
+                on_pointer: None,
+                on_wheel: None,
+                tooltip_node: None,
+            }),
+            vec![decl("choose"), decl("go")],
+        );
+
+        let mut port = Port::default();
+        port.put_surface(&doc_a);
+        let mut ids = Counter::default();
+        let mut core = Core::new(Config::new("test"), Box::new(StubMeasure));
+        core.show(PROVIDER.into(), doc_a.record_key());
+
+        let frame_in = |ms: i64, events: Vec<InputEvent>| FrameInput {
+            now: Timestamp(ms),
+            viewport: (300.0, 300.0),
+            scale: 1.0,
+            events,
+        };
+        let _ = core.frame(frame_in(10, vec![]), Ports { state: &mut port, ids: &mut ids });
+        core.input.open_session(SessionOverlay::select(
+            nid("pick"),
+            vec![("a".into(), "Alpha".into()), ("b".into(), "Beta".into())],
+        ));
+        core.set_node_transforms(
+            &doc_a.record_key(),
+            &[("pick", NodeTransformOverride { visible: Some(false), ..Default::default() })],
+        )
+        .unwrap();
+        let _ = core.frame(frame_in(20, vec![]), Ports { state: &mut port, ids: &mut ids });
+
+        let placed = &core.last.as_ref().unwrap().2.placed;
+        let btn_rect = placed.iter().find(|p| p.id == "btn").unwrap().rect;
+        let scroll_rect = placed.iter().find(|p| p.id == "scroller").unwrap().rect;
+
+        // Clicking visible button must activate it WITHOUT dismissing the hidden Select session.
+        let out_click = core.frame(
+            frame_in(
+                30,
+                vec![
+                    InputEvent::PointerDown {
+                        at: (btn_rect.x + 10.0, btn_rect.y + 10.0),
+                        button: PointerButton::Primary,
+                        modifiers: Default::default(),
+                    },
+                    InputEvent::PointerUp {
+                        at: (btn_rect.x + 10.0, btn_rect.y + 10.0),
+                        button: PointerButton::Primary,
+                        modifiers: Default::default(),
+                    },
+                ],
+            ),
+            Ports { state: &mut port, ids: &mut ids },
+        );
+        assert_eq!(out_click.outbound.len(), 1);
+        assert_eq!(out_click.outbound[0].command.as_str(), "go");
+        assert!(core.input.session().is_some(), "hidden session must not be light-dismissed");
+
+        // Wheel over visible scroller must scroll when open Select session is hidden by host.
+        let _ = core.frame(
+            frame_in(
+                40,
+                vec![InputEvent::Wheel {
+                    at: (scroll_rect.x + 10.0, scroll_rect.y + 10.0),
+                    delta: (0.0, 20.0),
+                    unit: crate::input::WheelUnit::Units,
+                    modifiers: Default::default(),
+                }],
+            ),
+            Ports { state: &mut port, ids: &mut ids },
+        );
+        let laid = &core.last.as_ref().unwrap().1;
+        let scroller_laid = laid.nodes.iter().find(|n| n.id == "scroller").unwrap();
+        assert!(core.scroll.of(scroller_laid).1 > 0.0, "scroller should scroll despite hidden Select session");
     }
 }

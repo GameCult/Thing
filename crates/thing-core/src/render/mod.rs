@@ -85,6 +85,7 @@ pub struct Session<'a> {
     pub pressed: Option<&'a str>,
     pub tooltip: Option<TooltipView<'a>>,
     pub tooltip_laid: Option<&'a LaidTree>,
+    pub tooltip_anchor_x: Option<f32>,
     pub drag_ghost: Option<DragGhostView<'a>>,
     pub host_transforms: Option<&'a HashMap<String, NodeTransformOverride>>,
 }
@@ -100,6 +101,7 @@ impl Session<'static> {
         pressed: None,
         tooltip: None,
         tooltip_laid: None,
+        tooltip_anchor_x: None,
         drag_ghost: None,
         host_transforms: None,
     };
@@ -117,6 +119,7 @@ impl<'a> Session<'a> {
             pressed: None,
             tooltip: None,
             tooltip_laid: None,
+            tooltip_anchor_x: None,
             drag_ghost: None,
             host_transforms: None,
         }
@@ -154,6 +157,11 @@ impl<'a> Session<'a> {
 
     pub fn with_tooltip_laid(mut self, tooltip_laid: Option<&'a LaidTree>) -> Self {
         self.tooltip_laid = tooltip_laid;
+        self
+    }
+
+    pub fn with_tooltip_anchor_x(mut self, tooltip_anchor_x: Option<f32>) -> Self {
+        self.tooltip_anchor_x = tooltip_anchor_x;
         self
     }
 
@@ -907,10 +915,13 @@ impl<'a, 'p> Painter<'a, 'p> {
                         || w0 < 0.0
                         || !w1.is_finite()
                         || w1 < 0.0
-                        || l.cap == thing_contract::StrokeCap::Round
                     {
                         self.style_invalid(id, "path");
                         return;
+                    }
+                    if l.cap == thing_contract::StrokeCap::Round {
+                        ops.extend(stroke::expand_tapered_line(x0, y0, w0, x1, y1, w1));
+                        continue;
                     }
                     PathOp::Line { x0, y0, w0, x1, y1, w1, cap: lower_stroke_cap(l.cap) }
                 }
@@ -1819,19 +1830,29 @@ impl<'a, 'p> Painter<'a, 'p> {
             return;
         }
         let anchor_rect = anchor_placed.rect;
+        let tooltip_anchor_x = self.input.session.tooltip_anchor_x;
         let clamp_pos = |w: f32, h: f32| -> (f32, f32) {
             let pad = 4.0_f32;
             let gap = 6.0_f32;
             let (vw, vh) = self.input.viewport;
             let max_x = (vw - w - pad).max(pad);
             let max_y = (vh - h - pad).max(pad);
+            let base_x = if anchor_rect.w > w {
+                tooltip_anchor_x
+                    .filter(|px| px.is_finite())
+                    .map_or(anchor_rect.x, |px| {
+                        px.clamp(anchor_rect.x, anchor_rect.x + anchor_rect.w - w)
+                    })
+            } else {
+                anchor_rect.x
+            };
             let below_y = anchor_rect.y + anchor_rect.h + gap;
             if below_y + h <= vh - pad {
-                return (anchor_rect.x.clamp(pad, max_x), below_y.clamp(pad, max_y));
+                return (base_x.clamp(pad, max_x), below_y.clamp(pad, max_y));
             }
             let above_y = anchor_rect.y - gap - h;
             if above_y >= pad {
-                return (anchor_rect.x.clamp(pad, max_x), above_y.clamp(pad, max_y));
+                return (base_x.clamp(pad, max_x), above_y.clamp(pad, max_y));
             }
             let right_x = anchor_rect.x + anchor_rect.w + gap;
             if right_x >= pad && right_x + w <= vw - pad {
@@ -1841,7 +1862,7 @@ impl<'a, 'p> Painter<'a, 'p> {
             if left_x >= pad && left_x + w <= vw - pad {
                 return (left_x.clamp(pad, max_x), anchor_rect.y.clamp(pad, max_y));
             }
-            (anchor_rect.x.clamp(pad, max_x), above_y.clamp(pad, max_y))
+            (base_x.clamp(pad, max_x), above_y.clamp(pad, max_y))
         };
 
         match view {

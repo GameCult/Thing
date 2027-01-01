@@ -184,10 +184,11 @@ impl Pointer {
 
 pub const TOOLTIP_DELAY_MS: u64 = 450;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct TooltipState {
     pub(crate) node: String,
     pub(crate) hover_since: Timestamp,
+    pub(crate) anchor_x: Option<f32>,
 }
 
 /// The routes every pointer, wheel, key and window-focus event takes; it owns `Pointer`, `Focus`,
@@ -386,6 +387,10 @@ impl Input {
         };
         let deadline = st.hover_since.plus_ms(TOOLTIP_DELAY_MS as u32);
         (now >= deadline).then_some(view)
+    }
+
+    pub(crate) fn tooltip_anchor_x(&self) -> Option<f32> {
+        self.tooltip.as_ref().and_then(|st| st.anchor_x)
     }
 
     pub(crate) fn tooltip_wake(&mut self, now: Timestamp) -> Option<Timestamp> {
@@ -816,10 +821,17 @@ impl Input {
                     Some(st) if st.node == node => {
                         if now < st.hover_since {
                             st.hover_since = now;
+                            st.anchor_x = self.pointer_at.map(|p| p.0);
+                        } else if now < st.hover_since.plus_ms(TOOLTIP_DELAY_MS as u32) {
+                            st.anchor_x = self.pointer_at.map(|p| p.0);
                         }
                     }
                     _ => {
-                        self.tooltip = Some(TooltipState { node, hover_since: now });
+                        self.tooltip = Some(TooltipState {
+                            node,
+                            hover_since: now,
+                            anchor_x: self.pointer_at.map(|p| p.0),
+                        });
                     }
                 },
                 None => self.tooltip = None,
@@ -976,7 +988,8 @@ impl Input {
 
         if owners.commands.confirming().is_some() {
             let index = seen.tree.index();
-            let ignored = self.session.is_none().then(|| seen.tree.session_ids());
+            let ignored = (!hit::session_visible(self.session.as_ref(), seen.rendered))
+                .then(|| seen.tree.session_ids());
             let node = match resolve_down_hit(
                 seen.rendered,
                 seen.laid,
@@ -1053,7 +1066,9 @@ impl Input {
             });
             return said;
         }
-        if let Some(session) = &mut self.session {
+        if hit::session_visible(self.session.as_ref(), seen.rendered)
+            && let Some(session) = &mut self.session
+        {
             if let Some(Reach::Node(i)) = reach(seen.rendered, seen.laid, seen.tree, seen.theme, &index, None, at, seen.k())
                 && session.contains(seen.laid, i)
             {
@@ -1547,7 +1562,8 @@ impl Input {
                 return Vec::new();
             }
             Some(Press::PendingDrag { button_target: Some(pressed), .. }) => {
-                let ignored = self.session.is_none().then(|| seen.tree.session_ids());
+                let ignored = (!hit::session_visible(self.session.as_ref(), seen.rendered))
+                    .then(|| seen.tree.session_ids());
                 if target(seen.rendered, seen.laid, seen.tree, seen.theme, &seen.tree.index(), ignored.as_ref(), at, seen.k()).as_ref() != Some(&pressed) {
                     return Vec::new();
                 }
@@ -1560,7 +1576,8 @@ impl Input {
                 None => return Vec::new(),
             },
             Some(Press::Target(pressed)) => {
-                let ignored = self.session.is_none().then(|| seen.tree.session_ids());
+                let ignored = (!hit::session_visible(self.session.as_ref(), seen.rendered))
+                    .then(|| seen.tree.session_ids());
                 if target(seen.rendered, seen.laid, seen.tree, seen.theme, &seen.tree.index(), ignored.as_ref(), at, seen.k()).as_ref() != Some(&pressed) {
                     return Vec::new();
                 }
@@ -1710,7 +1727,8 @@ fn wheel(
     surface: &str,
 ) -> Vec<Diagnostic> {
     let index = seen.tree.index();
-    let ignored = session.is_none().then(|| seen.tree.session_ids());
+    let session_vis = hit::session_visible(session, seen.rendered);
+    let ignored = (!session_vis).then(|| seen.tree.session_ids());
     if owners.commands.confirming().is_some() {
         let node = match reach(seen.rendered, seen.laid, seen.tree, seen.theme, &index, ignored.as_ref(), at, seen.k()) {
             Some(Reach::Node(i) | Reach::Scrim(i)) => Some(seen.laid.nodes[i].id.clone()),
@@ -1727,7 +1745,8 @@ fn wheel(
     let Some(Reach::Node(start)) = reach(seen.rendered, seen.laid, seen.tree, seen.theme, &index, ignored.as_ref(), at, seen.k()) else {
         return Vec::new();
     };
-    if let Some(session) = session
+    if session_vis
+        && let Some(session) = session
         && !session.contains(seen.laid, start)
     {
         return Vec::new();

@@ -447,6 +447,13 @@ fn is_enabled_control(tree: &BoundTree, id: &str, node: &Node) -> bool {
 }
 
 /// Single unified surface-presence and drop-target hit query at logical coordinates `at`.
+pub(super) fn session_visible(session: Option<&SessionOverlay>, rendered: &Rendered) -> bool {
+    session.is_some_and(|s| {
+        !rendered.hidden_by_host.contains(&s.owner)
+            && !rendered.hidden_by_host.contains(&s.overlay_id())
+    })
+}
+
 /// Returns `(over_surface, target)`.
 pub(crate) fn pointer_hit(
     rendered: &Rendered,
@@ -462,7 +469,7 @@ pub(crate) fn pointer_hit(
     }
     let index = tree.index();
     let session_ids = tree.session_ids();
-    if session.is_some()
+    if session_visible(session, rendered)
         && !session_ids.is_empty()
         && let Some(Reach::Node(i)) = reach(rendered, laid, tree, theme, &index, None, at, k)
         && session_ids.contains(&laid.nodes[i].id)
@@ -525,7 +532,7 @@ pub(crate) fn would_start_pointer_press(
     session: Option<&SessionOverlay>,
     confirming: bool,
 ) -> bool {
-    if confirming || session.is_some() {
+    if confirming || session_visible(session, rendered) {
         return false;
     }
     let index = tree.index();
@@ -558,11 +565,13 @@ pub(crate) fn wheel_hits_node(
 ) -> bool {
     let index = tree.index();
     let floor = modal_floor(laid, &index, &rendered.hidden_by_host);
-    let ignored = session.is_none().then(|| tree.session_ids());
+    let session_vis = session_visible(session, rendered);
+    let ignored = (!session_vis).then(|| tree.session_ids());
     let Some(Reach::Node(start)) = reach(rendered, laid, tree, theme, &index, ignored.as_ref(), at, k) else {
         return false;
     };
-    if let Some(session) = session
+    if session_vis
+        && let Some(session) = session
         && !session.contains(laid, start)
     {
         return false;
@@ -627,7 +636,7 @@ pub(super) fn hover_state_at(
 ) -> (Vec<String>, Vec<String>, Option<String>) {
     let index = tree.index();
     let floor = modal_floor(laid, &index, &rendered.hidden_by_host);
-    let ignored = session.is_none().then(|| tree.session_ids());
+    let ignored = (!session_visible(session, rendered)).then(|| tree.session_ids());
     let Some(Reach::Node(start)) = reach(rendered, laid, tree, theme, &index, ignored.as_ref(), at, k) else {
         return (Vec::new(), Vec::new(), None);
     };
@@ -815,12 +824,14 @@ pub(super) fn scrollbar_hit_at(
     }
     let index = tree.index();
     let floor = modal_floor(laid, &index, &rendered.hidden_by_host);
-    let ignored = session.is_none().then(|| tree.session_ids());
+    let session_vis = session_visible(session, rendered);
+    let ignored = (!session_vis).then(|| tree.session_ids());
     let start = match reach(rendered, laid, tree, theme, &index, ignored.as_ref(), point, k)? {
         Reach::Node(i) => i,
         Reach::Scrim(_) => return None,
     };
-    if let Some(session) = session
+    if session_vis
+        && let Some(session) = session
         && !session.contains(laid, start)
     {
         return None;
@@ -910,10 +921,7 @@ pub(super) fn hints(
     let index = tree.index();
     let style_map = build_style_map(tree.resolved().document().styles.as_deref());
     let floor = modal_floor(laid, &index, &rendered.hidden_by_host);
-    let session_visible = session.is_some_and(|s| {
-        !rendered.hidden_by_host.contains(&s.owner)
-            && !rendered.hidden_by_host.contains(&s.overlay_id())
-    });
+    let session_visible = session_visible(session, rendered);
     let wants_keyboard = session_visible
         || floor > 0
         || focus.is_some_and(|fv| {

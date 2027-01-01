@@ -226,6 +226,116 @@ fn push_cap(out: &mut Vec<PathOp>, endpoint: Pt, outward: Pt, cap: StrokeCap, hw
     }
 }
 
+/// Rotate unit vector `v` by `-angle` in Y-down (CCW in Y-up).
+#[inline]
+fn rotate_ccw_yup(v: Pt, angle: f32) -> Pt {
+    let (s, c) = angle.sin_cos();
+    (v.0 * c + v.1 * s, -v.0 * s + v.1 * c)
+}
+
+/// Append circular arc around `center` with `radius` from unit vector `u_start` through
+/// `sweep` radians in CCW Y-up, ending at `u_end`.
+fn push_ccw_arc_cubics(
+    out: &mut Vec<PathOp>,
+    center: Pt,
+    radius: f32,
+    u_start: Pt,
+    u_end: Pt,
+    sweep: f32,
+) {
+    if radius <= DIR_EPS || sweep <= DIR_EPS {
+        return;
+    }
+    let n_segs = (sweep / std::f32::consts::FRAC_PI_2).ceil().clamp(1.0, 4.0) as usize;
+    let seg_sweep = sweep / (n_segs as f32);
+    let k = radius * (4.0 / 3.0) * (seg_sweep * 0.25).tan();
+    let mut prev_u = u_start;
+    let mut prev_pt = add(center, scale(prev_u, radius));
+    for i in 1..=n_segs {
+        let next_u = if i == n_segs {
+            u_end
+        } else {
+            rotate_ccw_yup(u_start, (i as f32) * seg_sweep)
+        };
+        let next_pt = add(center, scale(next_u, radius));
+        let c1 = add(prev_pt, scale((prev_u.1, -prev_u.0), k));
+        let c2 = add(next_pt, scale((-next_u.1, next_u.0), k));
+        out.push(PathOp::CubicTo {
+            c1x: c1.0,
+            c1y: c1.1,
+            c2x: c2.0,
+            c2y: c2.1,
+            x: next_pt.0,
+            y: next_pt.1,
+        });
+        prev_u = next_u;
+        prev_pt = next_pt;
+    }
+}
+
+/// Expand a round-capped tapered line segment `(x0, y0, w0) -> (x1, y1, w1)` into **one**
+/// closed CCW-in-Y-up contour using exact outer bitangent angles.
+pub(crate) fn expand_tapered_line(
+    x0: f32,
+    y0: f32,
+    w0: f32,
+    x1: f32,
+    y1: f32,
+    w1: f32,
+) -> Vec<PathOp> {
+    if !x0.is_finite()
+        || !y0.is_finite()
+        || !w0.is_finite()
+        || w0 < 0.0
+        || !x1.is_finite()
+        || !y1.is_finite()
+        || !w1.is_finite()
+        || w1 < 0.0
+    {
+        return Vec::new();
+    }
+    let r0 = w0 * 0.5;
+    let r1 = w1 * 0.5;
+    let r_max = r0.max(r1);
+    if r_max <= DIR_EPS {
+        return Vec::new();
+    }
+    let p0 = (x0, y0);
+    let p1 = (x1, y1);
+    let dx = x1 - x0;
+    let dy = y1 - y0;
+    let len = dx.hypot(dy);
+    let mut out = Vec::new();
+    if !len.is_finite() || len <= DIR_EPS || (r0 - r1).abs() >= len {
+        let center = if r0 >= r1 { p0 } else { p1 };
+        push_round_dot(&mut out, center, r_max);
+        return out;
+    }
+
+    let sin_a = ((r0 - r1) / len).clamp(-1.0, 1.0);
+    let cos_a = (1.0 - sin_a * sin_a).max(0.0).sqrt();
+    let u = (dx / len, dy / len);
+    let n = (-u.1, u.0);
+    let n_a = add(scale(u, sin_a), scale(n, cos_a));
+    let n_b = sub(scale(u, sin_a), scale(n, cos_a));
+
+    let phi = sin_a.acos();
+    let sweep_p1 = 2.0 * phi;
+    let sweep_p0 = std::f32::consts::TAU - sweep_p1;
+
+    let start_p0 = add(p0, scale(n_a, r0));
+    let start_p1 = add(p1, scale(n_a, r1));
+    let end_p0 = add(p0, scale(n_b, r0));
+
+    out.push(PathOp::MoveTo { x: start_p0.0, y: start_p0.1 });
+    out.push(PathOp::LineTo { x: start_p1.0, y: start_p1.1 });
+    push_ccw_arc_cubics(&mut out, p1, r1, n_a, n_b, sweep_p1);
+    out.push(PathOp::LineTo { x: end_p0.0, y: end_p0.1 });
+    push_ccw_arc_cubics(&mut out, p0, r0, n_b, n_a, sweep_p0);
+    out.push(PathOp::Close);
+    out
+}
+
 /// Emit a join between incoming unit tangent `t0` and outgoing unit tangent `t1` at `p`.
 fn push_join(
     out: &mut Vec<PathOp>,
@@ -844,5 +954,107 @@ mod tests {
                 },
             ]
         );
+    }
+
+    fn all_coords_finite(ops: &[PathOp]) -> bool {
+        ops.iter().all(|op| match *op {
+            PathOp::MoveTo { x, y } | PathOp::LineTo { x, y } => x.is_finite() && y.is_finite(),
+            PathOp::CubicTo { c1x, c1y, c2x, c2y, x, y } => {
+                c1x.is_finite() && c1y.is_finite() && c2x.is_finite() && c2y.is_finite() && x.is_finite() && y.is_finite()
+            }
+            PathOp::Close => true,
+            _ => false,
+        })
+    }
+
+    fn sampled_bounds_of(ops: &[PathOp]) -> (f32, f32, f32, f32) {
+        let mut min_x = f32::INFINITY;
+        let mut min_y = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        let mut cur = (0.0f32, 0.0f32);
+        let mut add_pt = |x: f32, y: f32| {
+            min_x = min_x.min(x);
+            min_y = min_y.min(y);
+            max_x = max_x.max(x);
+            max_y = max_y.max(y);
+        };
+        for &op in ops {
+            match op {
+                PathOp::MoveTo { x, y } | PathOp::LineTo { x, y } => {
+                    cur = (x, y);
+                    add_pt(x, y);
+                }
+                PathOp::CubicTo { c1x, c1y, c2x, c2y, x, y } => {
+                    for i in 1..=16 {
+                        let t = i as f32 / 16.0;
+                        let u = 1.0 - t;
+                        let px = u * u * u * cur.0 + 3.0 * u * u * t * c1x + 3.0 * u * t * t * c2x + t * t * t * x;
+                        let py = u * u * u * cur.1 + 3.0 * u * u * t * c1y + 3.0 * u * t * t * c2y + t * t * t * y;
+                        add_pt(px, py);
+                    }
+                    cur = (x, y);
+                }
+                _ => {}
+            }
+        }
+        (min_x, min_y, max_x, max_y)
+    }
+
+    #[test]
+    fn tapered_round_line_emits_single_closed_ccw_capsule() {
+        // Uniform capsule
+        let uniform = expand_tapered_line(10.0, 20.0, 4.0, 30.0, 20.0, 4.0);
+        assert!(all_coords_finite(&uniform));
+        assert_eq!(uniform.iter().filter(|op| matches!(op, PathOp::MoveTo { .. })).count(), 1);
+        assert_eq!(uniform.iter().filter(|op| matches!(op, PathOp::Close)).count(), 1);
+        let b = sampled_bounds_of(&uniform);
+        assert!((b.0 - 8.0).abs() < 1e-3 && (b.1 - 18.0).abs() < 1e-3);
+        assert!((b.2 - 32.0).abs() < 1e-3 && (b.3 - 22.0).abs() < 1e-3);
+        let areas = contour_signed_areas_ydown(&uniform);
+        assert_eq!(areas.len(), 1);
+        assert!(areas[0] < -1.0, "expected CCW Y-up (negative Y-down area): {areas:?}");
+
+        // Tapered r0 > r1 (sweep > pi around p0 -> 3+ cubic segments)
+        let tapered_big_start = expand_tapered_line(0.0, 0.0, 12.0, 10.0, 0.0, 2.0);
+        assert!(all_coords_finite(&tapered_big_start));
+        assert_eq!(tapered_big_start.iter().filter(|op| matches!(op, PathOp::MoveTo { .. })).count(), 1);
+        let areas_bs = contour_signed_areas_ydown(&tapered_big_start);
+        assert_eq!(areas_bs.len(), 1);
+        assert!(areas_bs[0] < -1.0);
+        let b_bs = sampled_bounds_of(&tapered_big_start);
+        assert!((b_bs.0 - (-6.0)).abs() < 1e-2 && (b_bs.1 - (-6.0)).abs() < 1e-2, "got {b_bs:?}");
+        assert!((b_bs.2 - 11.0).abs() < 1e-2 && (b_bs.3 - 6.0).abs() < 1e-2, "got {b_bs:?}");
+
+        // Tapered r0 < r1 (sweep > pi around p1 -> 3+ cubic segments)
+        let tapered_big_end = expand_tapered_line(0.0, 0.0, 2.0, 10.0, 0.0, 12.0);
+        assert!(all_coords_finite(&tapered_big_end));
+        assert_eq!(tapered_big_end.iter().filter(|op| matches!(op, PathOp::MoveTo { .. })).count(), 1);
+        let areas_be = contour_signed_areas_ydown(&tapered_big_end);
+        assert_eq!(areas_be.len(), 1);
+        assert!(areas_be[0] < -1.0);
+        let b_be = sampled_bounds_of(&tapered_big_end);
+        assert!((b_be.0 - (-1.0)).abs() < 1e-2 && (b_be.1 - (-6.0)).abs() < 1e-2, "got {b_be:?}");
+        assert!((b_be.2 - 16.0).abs() < 1e-2 && (b_be.3 - 6.0).abs() < 1e-2, "got {b_be:?}");
+
+        // |r0 - r1| >= len collapses cleanly to larger circle
+        let contained = expand_tapered_line(0.0, 0.0, 4.0, 3.0, 0.0, 12.0);
+        assert!(all_coords_finite(&contained));
+        let areas_ct = contour_signed_areas_ydown(&contained);
+        assert_eq!(areas_ct.len(), 1);
+        assert!(areas_ct[0] < -1.0);
+        let b_ct = sampled_bounds_of(&contained);
+        assert!((b_ct.0 - (-3.0)).abs() < 1e-2 && (b_ct.2 - 9.0).abs() < 1e-2, "got {b_ct:?}");
+
+        // Zero-length collapses cleanly to dot
+        let zero_len = expand_tapered_line(5.0, 7.0, 6.0, 5.0, 7.0, 2.0);
+        assert!(all_coords_finite(&zero_len));
+        let areas_zl = contour_signed_areas_ydown(&zero_len);
+        assert_eq!(areas_zl.len(), 1);
+        assert!(areas_zl[0] < -1.0);
+        assert_eq!(sampled_bounds_of(&zero_len), (2.0, 4.0, 8.0, 10.0));
+
+        // Zero-width returns empty
+        assert!(expand_tapered_line(0.0, 0.0, 0.0, 10.0, 0.0, 0.0).is_empty());
     }
 }

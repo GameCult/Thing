@@ -2463,11 +2463,11 @@ fn path_node_all_ops_lowering_and_whole_op_drop_invariants() {
             join: thing_contract::StrokeJoin::Miter,
             miter_limit: fin(4.0),
         }),
-        Some(stroke_paint),
+        Some(stroke_paint.clone()),
         Some(sh.clone()),
     );
 
-    // Invalid Path 4: Round-cap PathOp::Line
+    // Valid Path 3: Round-cap PathOp::Line lowers to single closed capsule contour (safe with stroke = Some(...))
     let p_round_line = path_node(
         "p-round-line",
         20.0,
@@ -2483,12 +2483,17 @@ fn path_node_all_ops_lowering_and_whole_op_drop_invariants() {
         })],
         None,
         Some(ok_fill.clone()),
-        None,
-        None,
+        Some(thing_contract::StrokeStyle {
+            width: non_neg(1.0),
+            cap: thing_contract::StrokeCap::Butt,
+            join: thing_contract::StrokeJoin::Round,
+            miter_limit: fin(4.0),
+        }),
+        Some(stroke_paint),
         None,
     );
 
-    // Invalid Path 5: zero-radius PathArc (M6: radius > 0.0)
+    // Invalid Path 4: zero-radius PathArc (M6: radius > 0.0)
     let p_bad_op = path_node(
         "p-bad-op",
         20.0,
@@ -2513,17 +2518,16 @@ fn path_node_all_ops_lowering_and_whole_op_drop_invariants() {
     assert_eq!(validate(&rendered.ir), Ok(()));
     assert_eq!(rendered.ir.gradients.len(), 0, "dropped path must not push gradient");
     assert_eq!(rendered.ir.shadows.len(), 1, "only p-bezier shadow pushed");
-    assert_eq!(rendered.ir.paths.len(), 10, "5 ops from p-bezier + 5 ops from p-expanded");
     let path_ops: Vec<_> = rendered
         .ir
         .ops
         .iter()
         .filter_map(|op| match op {
-            RenderOp::Path { ops, cache_key, .. } => Some((*ops, *cache_key)),
+            RenderOp::Path { ops, cache_key, stroke, .. } => Some((*ops, *cache_key, *stroke)),
             _ => None,
         })
         .collect();
-    assert_eq!(path_ops.len(), 2);
+    assert_eq!(path_ops.len(), 3);
     let expected_key = thing_core::render::scope_path_cache_key(
         &surface_of(flat("dummy", plain(), vec![])).record_key(),
         0xfeed_beef_cafe_babe_u64 as i64,
@@ -2531,13 +2535,19 @@ fn path_node_all_ops_lowering_and_whole_op_drop_invariants() {
     assert_eq!(path_ops[0].1, Some(expected_key));
     assert!(matches!(rendered.ir.path_ops(path_ops[0].0).unwrap().last(), Some(PathOp::Close)));
     assert_eq!(path_ops[1].1, None);
+    let round_ops = rendered.ir.path_ops(path_ops[2].0).unwrap();
+    assert!(round_ops.iter().any(|op| matches!(op, PathOp::CubicTo { .. })));
+    assert_eq!(round_ops.first().map(|op| matches!(op, PathOp::MoveTo { .. })), Some(true));
+    assert_eq!(round_ops.last().map(|op| matches!(op, PathOp::Close)), Some(true));
+    assert!(path_ops[2].2.is_some());
+    assert_eq!(rendered.ir.paths.len(), 10 + round_ops.len(), "5 p-bezier + 5 p-expanded + capsule");
     let bad_nodes: Vec<_> = rendered
         .diagnostics
         .iter()
         .filter(|d| d.code == Code::StyleValueInvalid)
         .filter_map(|d| d.node.as_ref().map(|n| n.as_str()))
         .collect();
-    assert_eq!(bad_nodes, ["p-double-stroke", "p-round-line", "p-bad-op"]);
+    assert_eq!(bad_nodes, ["p-double-stroke", "p-bad-op"]);
 }
 
 #[test]
