@@ -193,6 +193,7 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
   let cssHeight = Math.max(1, container.clientHeight);
   let dpr = win.devicePixelRatio > 0 ? win.devicePixelRatio : 1;
   let hasHostFocus = doc.activeElement === canvas;
+  let lastWantsKeyboard = false;
   let lastConfirmKey: string | null = null;
   let capturedPointer: { pointerId: number; button: number } | null = null;
   const utf8Decoder = new TextDecoder("utf-8");
@@ -229,6 +230,7 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
     focusFallback: canvas,
     host,
     onDirty: scheduleFrame,
+    wantsKeyboard: () => lastWantsKeyboard,
   });
 
   const ws = options.wsUrl
@@ -247,6 +249,7 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
             }
           }
           ime.reset();
+          lastWantsKeyboard = false;
           host.reset_store();
           if (hasHostFocus) {
             host.push_focus(true);
@@ -322,6 +325,7 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
       });
 
       canvas.style.cursor = cursorCss(frame.cursor_shape());
+      lastWantsKeyboard = frame.wants_keyboard();
       ime.sync(frame, hasHostFocus);
       syncConfirmState(frame);
 
@@ -508,7 +512,11 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
   };
 
   const onContextMenu = (ev: MouseEvent): void => {
-    ev.preventDefault();
+    const [x, y] = localPoint(ev);
+    const hints = readHostHintsAt(host, x, y);
+    if (hints === null || hints.overSurface) {
+      ev.preventDefault();
+    }
   };
 
   const bindDppxListener = (): void => {

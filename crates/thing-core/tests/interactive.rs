@@ -2504,3 +2504,116 @@ fn host_hints_wants_keyboard_shortcuts_unfocused_vs_active_and_wants_wheel_scrol
     assert!(host.core.host_hints(None).wants_keyboard);
 }
 
+#[test]
+fn transparent_rgba_zero_alpha_box_background_does_not_claim_pointer_surface() {
+    let transparent_bg = Rgba {
+        r: Channel::try_new(0).unwrap(),
+        g: Channel::try_new(0).unwrap(),
+        b: Channel::try_new(0).unwrap(),
+        a: Channel::try_new(0).unwrap(),
+    };
+    let opaque_bg = Rgba {
+        r: Channel::try_new(30).unwrap(),
+        g: Channel::try_new(40).unwrap(),
+        b: Channel::try_new(50).unwrap(),
+        a: Channel::try_new(255).unwrap(),
+    };
+
+    let mut transparent_box = abs_box("clear_overlay", 0.0, 0.0, 160.0, 120.0, None, HitMode::Auto, None, vec![]);
+    if let Node::Box(ref mut b) = transparent_box {
+        b.paint.background = Some(solid(ColorVal::Rgba(transparent_bg)));
+    }
+
+    let mut opaque_box = abs_box("hud_panel", 200.0, 0.0, 120.0, 120.0, None, HitMode::Auto, None, vec![]);
+    if let Node::Box(ref mut b) = opaque_box {
+        b.paint.background = Some(solid(ColorVal::Rgba(opaque_bg)));
+    }
+
+    let d = doc(1, root_col(vec![transparent_box, opaque_box]), vec![], vec![]);
+    let mut host = Host::new(&d, MODES[0]);
+    host.frame(vec![]);
+
+    // Over bg(rgba(0,0,0,0)) without handlers/border -> passes clicks through to 3D!
+    let clear_hints = host.core.host_hints(Some((40.0, 40.0)));
+    assert!(!clear_hints.over_surface, "rgba(0,0,0,0) box must not claim over_surface");
+    assert!(!clear_hints.wants_pointer, "rgba(0,0,0,0) box must not claim wants_pointer");
+
+    // Contrast: over opaque bg box -> claims surface.
+    let opaque_hints = host.core.host_hints(Some((240.0, 40.0)));
+    assert!(opaque_hints.over_surface, "opaque box must claim over_surface");
+    assert!(opaque_hints.wants_pointer, "opaque box must claim wants_pointer");
+}
+
+#[test]
+fn inline_transparent_bg_overrides_opaque_style_class_and_alpha_zero_style_class_passes_through() {
+    let transparent_bg = Rgba {
+        r: Channel::try_new(0).unwrap(),
+        g: Channel::try_new(0).unwrap(),
+        b: Channel::try_new(0).unwrap(),
+        a: Channel::try_new(0).unwrap(),
+    };
+    let opaque_bg = Rgba {
+        r: Channel::try_new(30).unwrap(),
+        g: Channel::try_new(40).unwrap(),
+        b: Channel::try_new(50).unwrap(),
+        a: Channel::try_new(255).unwrap(),
+    };
+
+    let make_class = |name: &str, bg: Rgba| StyleClass {
+        name: name.into(),
+        base: Some(StyleOverride {
+            background: Some(StaticFillPaint::Solid(StaticSolidFill {
+                color: ColorRef::Rgba(bg),
+            })),
+            border: None,
+            radii: None,
+            shadow: None,
+            opacity: None,
+            text_color: None,
+            path_fill: None,
+            path_stroke_paint: None,
+            cursor: None,
+        }),
+        states: None,
+    };
+
+    // 1. Opaque StyleClass.base.background overridden by inline bg(rgba(0,0,0,0)) -> passes through!
+    let mut overridden_box = abs_box("overridden", 0.0, 0.0, 100.0, 100.0, None, HitMode::Auto, None, vec![]);
+    if let Node::Box(ref mut b) = overridden_box {
+        b.common.style_class = Some("opaque_panel".into());
+        b.paint.background = Some(solid(ColorVal::Rgba(transparent_bg)));
+    }
+
+    // 2. Standalone StyleClass with alpha-0 base.background and no inline bg -> passes through!
+    let mut clear_class_box = abs_box("clear_cls", 120.0, 0.0, 100.0, 100.0, None, HitMode::Auto, None, vec![]);
+    if let Node::Box(ref mut b) = clear_class_box {
+        b.common.style_class = Some("clear_panel".into());
+    }
+
+    // 3. Control: opaque StyleClass.base.background with no inline override -> claims surface!
+    let mut opaque_class_box = abs_box("opaque_cls", 240.0, 0.0, 100.0, 100.0, None, HitMode::Auto, None, vec![]);
+    if let Node::Box(ref mut b) = opaque_class_box {
+        b.common.style_class = Some("opaque_panel".into());
+    }
+
+    let mut d = doc(1, root_col(vec![overridden_box, clear_class_box, opaque_class_box]), vec![], vec![]);
+    d.styles = Some(vec![
+        make_class("opaque_panel", opaque_bg),
+        make_class("clear_panel", transparent_bg),
+    ]);
+    let mut host = Host::new(&d, MODES[0]);
+    host.frame(vec![]);
+
+    let overridden_hints = host.core.host_hints(Some((40.0, 40.0)));
+    assert!(!overridden_hints.over_surface, "inline rgba(0,0,0,0) must override opaque StyleClass.base.background");
+    assert!(!overridden_hints.wants_pointer);
+
+    let clear_class_hints = host.core.host_hints(Some((160.0, 40.0)));
+    assert!(!clear_class_hints.over_surface, "alpha-0 StyleClass.base.background must not claim over_surface");
+    assert!(!clear_class_hints.wants_pointer);
+
+    let opaque_class_hints = host.core.host_hints(Some((280.0, 40.0)));
+    assert!(opaque_class_hints.over_surface, "opaque StyleClass.base.background must claim over_surface");
+    assert!(opaque_class_hints.wants_pointer);
+}
+

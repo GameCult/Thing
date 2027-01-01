@@ -334,3 +334,52 @@ test("ImeBridge handleKeyDown forwards AltGr printable characters and keeps Ctrl
 
   ime.dispose();
 });
+
+test("ImeBridge handleKeyDown only calls preventDefault when wantsKeyboard returns true", () => {
+  const doc = new FakeDocument();
+  const container = doc.createElement("div");
+  const fallback = doc.createElement("canvas");
+  container.appendChild(fallback);
+  const { host, calls } = makeFakeHost();
+  let wantsKb = false;
+  const ime = new ImeBridge({
+    container: container as unknown as HTMLElement,
+    focusFallback: fallback as unknown as HTMLElement,
+    host,
+    onDirty: () => {},
+    wantsKeyboard: () => wantsKb,
+  });
+
+  const makeKeyEv = (key: string, onPrevent: () => void) =>
+    ({
+      key,
+      keyCode: 0,
+      isComposing: false,
+      repeat: false,
+      shiftKey: false,
+      ctrlKey: false,
+      altKey: false,
+      metaKey: false,
+      preventDefault: onPrevent,
+    }) as unknown as KeyboardEvent;
+
+  let preventedFalse = false;
+  ime.handleKeyDown(
+    makeKeyEv("w", () => {
+      preventedFalse = true;
+    }),
+  );
+  assert.equal(preventedFalse, false, "keydown must NOT call preventDefault when wantsKeyboard() is false");
+  assert.equal(calls.filter((c) => c.op === "push_key").length, 1);
+
+  wantsKb = true;
+  let preventedTrue = false;
+  ime.handleKeyDown(
+    makeKeyEv("w", () => {
+      preventedTrue = true;
+    }),
+  );
+  assert.equal(preventedTrue, true, "keydown MUST call preventDefault when wantsKeyboard() is true");
+
+  ime.dispose();
+});

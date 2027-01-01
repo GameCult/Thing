@@ -34,6 +34,7 @@ fn merge(into: &mut Applied, from: Applied) {
         }
     }
     into.needs_layout.extend(from.needs_layout);
+    into.tooltip_dirty |= from.tooltip_dirty;
     into.diagnostics.extend(from.diagnostics);
 }
 

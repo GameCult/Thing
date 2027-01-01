@@ -855,9 +855,6 @@ export function paintFrame<TImage extends ImageLike = HTMLImageElement>(
         if (a1 === 0) break;
         const originX = opFloats[fBase];
         const originY = opFloats[fBase + 1];
-        const strokeWidth = opFloats[fBase + 2];
-        const miterLimit = opFloats[fBase + 3];
-        const hasStroke = a2 !== 0;
 
         ctx.save();
         if (originX !== 0 || originY !== 0) {
@@ -879,23 +876,10 @@ export function paintFrame<TImage extends ImageLike = HTMLImageElement>(
               )
             : null;
 
-        let hasShadow = applyShadow(ctx, shadowIdx, shadowFloats, shadowColors, dpr);
-        if (paint !== null && !hasStroke) {
+        const hasShadow = applyShadow(ctx, shadowIdx, shadowFloats, shadowColors, dpr);
+        if (paint !== null) {
           ctx.fillStyle = paint;
           ctx.fill();
-        } else if (paint !== null && hasStroke) {
-          ctx.fillStyle = paint;
-          ctx.fill();
-          if (hasShadow) {
-            clearShadow(ctx);
-            hasShadow = false;
-          }
-          ctx.strokeStyle = paint;
-          ctx.lineWidth = strokeWidth;
-          ctx.lineCap = canvasCap(a3);
-          ctx.lineJoin = canvasJoin(a4);
-          ctx.miterLimit = miterLimit;
-          ctx.stroke();
         }
         if (hasShadow) clearShadow(ctx);
         ctx.restore();

@@ -125,6 +125,7 @@ pub struct Core {
     layout_count: u64,
     tooltip_layout_count: u64,
     bound_generation: u64,
+    tooltip_bound_generation: u64,
     tooltip_cache: Option<TooltipLayoutCache>,
     /// Whether the most recent `draw` actually rendered commands (false on `LayoutError::Frame`,
     /// where `last` is still kept as fallback for a subsequent `LayoutError::OutOfRange`).
@@ -160,6 +161,7 @@ impl Core {
             layout_count: 0,
             tooltip_layout_count: 0,
             bound_generation: 0,
+            tooltip_bound_generation: 0,
             tooltip_cache: None,
             last_drawn: false,
         }
@@ -192,6 +194,7 @@ impl Core {
         self.measure.set_theme(&self.theme);
         self.layout_dirty = true;
         self.bound_generation = self.bound_generation.wrapping_add(1);
+        self.tooltip_bound_generation = self.tooltip_bound_generation.wrapping_add(1);
         self.tooltip_cache = None;
     }
 
@@ -376,6 +379,7 @@ impl Core {
                         if self.shown.as_ref().is_some_and(|s| s.key.as_str() == key) {
                             self.layout_dirty = true;
                             self.bound_generation = self.bound_generation.wrapping_add(1);
+                            self.tooltip_bound_generation = self.tooltip_bound_generation.wrapping_add(1);
                         }
                         diagnostics.extend(bound.diagnostics);
                     }
@@ -390,6 +394,7 @@ impl Core {
                         self.scroll = ScrollOffsets::default();
                         self.layout_dirty = true;
                         self.bound_generation = self.bound_generation.wrapping_add(1);
+                        self.tooltip_bound_generation = self.tooltip_bound_generation.wrapping_add(1);
                         self.tooltip_cache = None;
                     }
                     self.drafts.retain(&key, &HashSet::new());
@@ -405,6 +410,9 @@ impl Core {
                 if applied.dirty.contains_key(shown.key.as_str()) {
                     self.reconcile_dirty = true;
                     self.bound_generation = self.bound_generation.wrapping_add(1);
+                }
+                if applied.tooltip_dirty {
+                    self.tooltip_bound_generation = self.tooltip_bound_generation.wrapping_add(1);
                 }
             }
             diagnostics.extend(applied.diagnostics);
@@ -574,6 +582,7 @@ impl Core {
             self.last_session = None;
             self.layout_dirty = true;
             self.bound_generation = self.bound_generation.wrapping_add(1);
+            self.tooltip_bound_generation = self.tooltip_bound_generation.wrapping_add(1);
             self.tooltip_cache = None;
             self.last_drawn = false;
         }
@@ -701,7 +710,7 @@ impl Core {
                     && c.viewport.0.to_bits() == viewport.0.to_bits()
                     && c.viewport.1.to_bits() == viewport.1.to_bits()
                     && c.scale.to_bits() == scale.to_bits()
-                    && c.bound_generation == self.bound_generation
+                    && c.bound_generation == self.tooltip_bound_generation
             });
             if !cache_hit {
                 self.tooltip_layout_count += 1;
@@ -713,7 +722,7 @@ impl Core {
                             node_id: anchor.to_string(),
                             viewport,
                             scale,
-                            bound_generation: self.bound_generation,
+                            bound_generation: self.tooltip_bound_generation,
                             laid: tip_laid,
                         });
                     }
