@@ -14,11 +14,11 @@ use std::f64::consts::FRAC_PI_2;
 
 use thing_contract::authoring::{
     BoxBuilder, FieldRef, IntoColorVal, IntoFillPaint, IntoValString, ProviderSurface, StateRef,
-    Ui, button, col, hex, item, path, pct, px, repeat, rgba, row, text,
+    Ui, button, col, hex, item, linear_grad, path, pct, px, repeat, rgba, row, text,
 };
 use thing_contract::{
-    ColorRef, ColorVal, ContentAlign, CursorIcon, EMPTY_PAYLOAD_SCHEMA, FillPaint, FiniteF64,
-    Gradient, GradientKind, GradientStop, ItemAlign, LinearGradient, Overflow, Position, Version,
+    ColorRef, ContentAlign, CursorIcon, EMPTY_PAYLOAD_SCHEMA, ItemAlign, Overflow,
+    Position, Version,
 };
 
 use crate::PROVIDER_ID;
@@ -34,10 +34,6 @@ pub const CMD_TOGGLE_HIDE_DONE: &str = "toggle_hide_done";
 // Deterministic static vector cache key for the constant gauge background track ONLY.
 // Reactive `PathArc` nodes MUST keep `cache_key: None` (Thing 3 Invariant 4).
 const CACHE_GAUGE_TRACK: i64 = 0x5354_4152_4600_0100_u64 as i64;
-
-fn fin(v: f64) -> FiniteF64 {
-    FiniteF64::try_new(v).expect("expected finite f64")
-}
 
 pub fn build_card_surface(widget_id: WidgetId, version: Version) -> ProviderSurface {
     let mut builder = Ui::surface(
@@ -70,30 +66,6 @@ pub fn build_card_surface(widget_id: WidgetId, version: Version) -> ProviderSurf
 // ---------------------------------------------------------------------------
 // Obsidian / Ice-Cyan / Indigo Glass Palette
 // ---------------------------------------------------------------------------
-
-fn linear_gradient(
-    x0: f64,
-    y0: f64,
-    x1: f64,
-    y1: f64,
-    stops: Vec<(f64, ColorVal)>,
-) -> FillPaint {
-    FillPaint::Gradient(Gradient {
-        gradient_kind: GradientKind::Linear(LinearGradient {
-            start_x: fin(x0),
-            start_y: fin(y0),
-            end_x: fin(x1),
-            end_y: fin(y1),
-        }),
-        stops: stops
-            .into_iter()
-            .map(|(offset, color)| GradientStop {
-                offset: fin(offset),
-                color,
-            })
-            .collect(),
-    })
-}
 
 fn style_kpi_well(b: BoxBuilder) -> BoxBuilder {
     b.bg(rgba(6, 9, 19, 185))
@@ -135,11 +107,11 @@ fn build_glass_card(
         .padding(0.0)
         .gap(0.0)
         .overflow(Overflow::Clip)
-        .bg(linear_gradient(
+        .bg(linear_grad(
             0.0,
             0.0,
             0.0,
-            600.0,
+            1.0,
             vec![
                 (0.0, rgba(14, 20, 38, 186).into_color_val()),
                 (1.0, rgba(8, 11, 22, 204).into_color_val()),
@@ -147,11 +119,11 @@ fn build_glass_card(
         ))
         .border(
             1.0,
-            linear_gradient(
+            linear_grad(
                 0.0,
                 0.0,
-                640.0,
-                480.0,
+                1.0,
+                1.0,
                 vec![
                     (0.0, rgba(125, 211, 252, 130).into_color_val()),
                     (0.5, rgba(59, 130, 246, 75).into_color_val()),
@@ -166,10 +138,10 @@ fn build_glass_card(
                 .size(pct(100.0), px(2.0))
                 .shrink(0.0)
                 .overflow(Overflow::Clip)
-                .bg(linear_gradient(
+                .bg(linear_grad(
                     0.0,
                     0.0,
-                    640.0,
+                    1.0,
                     0.0,
                     vec![
                         (0.0, accent.0.clone().into_color_val()),
@@ -557,11 +529,11 @@ fn radial_arc_gauge(
                         path(SIZE, SIZE)
                             .id(format!("{id_prefix}-arc"))
                             .visible(state.field(arc_visible_field))
-                            .fill(linear_gradient(
+                            .fill(linear_grad(
                                 0.0,
                                 0.0,
-                                SIZE,
-                                SIZE,
+                                1.0,
+                                1.0,
                                 vec![
                                     (0.0, state.field(color_start_field).into_color_val()),
                                     (1.0, state.field(color_end_field).into_color_val()),

@@ -1043,8 +1043,8 @@ fn e2e_hbgpu_canonical_5x3_vectors_gradients_shadows_and_zero_overlap() {
     let mut path_nodes = Vec::new();
     collect_paths(doc_root, &mut path_nodes);
     assert!(
-        path_nodes.len() >= 12,
-        "expected Ansuz rune (5 facets) + arc gauges + sparklines (>=12 PathNodes), got {}",
+        path_nodes.len() >= 11,
+        "expected Ansuz rune (squircle + rim + 5 facets) + arc gauges (>=11 PathNodes), got {}",
         path_nodes.len()
     );
     for p in &path_nodes {
@@ -2681,11 +2681,14 @@ fn e2e_hbgpu_reactive_telemetry_zero_contract_rebuild_updates_bars_gauges_colors
     assert_eq!(validate(&out0.ir), Ok(()));
     assert!(balanced(&out0.ir));
 
-    // Mutate percentages, RAM/Disk gauge values + 3-tier threshold colors, and pill counts
-    // WITHOUT touching sparkline geometry or layout.
+    // Mutate percentages, RAM/Disk gauge values + 3-tier threshold colors, pill counts,
+    // AND sparkline sample series WITHOUT triggering any 0x02 AdmitContract rebuilds!
     let mut src1 = src0;
     src1.traffic.m5.human_requests = 910;
     src1.traffic.m5.bot_requests = 90;
+    src1.traffic.m5.rpm_series.push(142.0);
+    src1.traffic.m5.forge_rpm_series.push(36.0);
+    src1.load_series.push(1.88);
     src1.ram_pct = 93.4;
     src1.ram_kpi = "14.9 / 16 GiB".to_string();
     src1.disk_pct = 91.2;
@@ -2699,7 +2702,7 @@ fn e2e_hbgpu_reactive_telemetry_zero_contract_rebuild_updates_bars_gauges_colors
         delta_frames
             .iter()
             .all(|f| !matches!(ws::decode(f).unwrap(), Frame::AdmitContract { .. })),
-        "pure telemetry tick must emit ZERO 0x02 AdmitContract surface rebuilds"
+        "telemetry + sparkline tick must emit ZERO 0x02 AdmitContract surface rebuilds"
     );
     assert_eq!(provider.version(), Version::try_new(1).unwrap());
     for bytes in delta_frames {

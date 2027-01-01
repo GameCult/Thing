@@ -91,12 +91,7 @@ impl DashboardProvider {
             ForgeFilterMode::Filtered,
             InspectorTab::Alerts,
         );
-        let key = StructuralKey::for_main(
-            &ctx,
-            &initial_snap.traffic.rpm_series,
-            &initial_snap.forge.rpm_series,
-            &initial_snap.host.load_series,
-        );
+        let key = StructuralKey::for_main(&ctx);
         let doc = build_surface(version, &key);
         let surface = StructuralSurface::new(doc, key);
         let mut provider = Self {
@@ -184,12 +179,7 @@ impl DashboardProvider {
     pub fn apply_source(&mut self, source: TelemetrySource) -> Result<Vec<Vec<u8>>> {
         self.source = source;
         let snap = self.snapshot();
-        let next_key = StructuralKey::for_main(
-            &self.ctx,
-            &snap.traffic.rpm_series,
-            &snap.forge.rpm_series,
-            &snap.host.load_series,
-        );
+        let next_key = StructuralKey::for_main(&self.ctx);
         let mut frames = Vec::new();
         if let Some(doc) = self
             .surface
@@ -264,12 +254,7 @@ impl DashboardProvider {
             || self.ctx.inspector_changed
         {
             let snap = self.snapshot();
-            let next_key = StructuralKey::for_main(
-                &self.ctx,
-                &snap.traffic.rpm_series,
-                &snap.forge.rpm_series,
-                &snap.host.load_series,
-            );
+            let next_key = StructuralKey::for_main(&self.ctx);
             if let Some(doc) = self.surface.replace_if_changed(
                 next_key.clone(),
                 self.ctx.needs_rebuild,
@@ -310,13 +295,7 @@ impl WidgetModeProvider {
         let mut cards = Vec::with_capacity(WidgetId::ALL.len());
         let mut manifest = WidgetManifest::new(PROVIDER_ID, "Yggdrasil");
         for widget_id in WidgetId::ALL {
-            let card_key = StructuralKey::for_card(
-                widget_id,
-                &ctx,
-                &initial_snap.traffic.rpm_series,
-                &initial_snap.forge.rpm_series,
-                &initial_snap.host.load_series,
-            );
+            let card_key = StructuralKey::for_card(widget_id, &ctx);
             let doc = build_widget_card_surface(widget_id, version, &card_key);
             let span = widget_id.canonical_span();
             let widget_span = WidgetSpan::new(i32::from(span.cols()), i32::from(span.rows()))
@@ -510,13 +489,7 @@ impl WidgetModeProvider {
         let snap = self.snapshot();
 
         for (id, surface) in &mut self.cards {
-            let next_key = StructuralKey::for_card(
-                *id,
-                &self.ctx,
-                &snap.traffic.rpm_series,
-                &snap.forge.rpm_series,
-                &snap.host.load_series,
-            );
+            let next_key = StructuralKey::for_card(*id, &self.ctx);
             if let Some(doc) = surface.replace_if_changed(next_key.clone(), false, |ver| {
                 build_widget_card_surface(*id, ver, &next_key)
             }) {
@@ -942,28 +915,38 @@ mod tests {
     }
 
     #[test]
-    fn sparkline_geometry_change_rebuilds_only_affected_surface() {
+    fn sparkline_samples_change_emits_zero_contract_rebuilds() {
         let mut demo = DemoGenerator::new();
         let base_src = demo.next_source(1_735_416_000);
+        let mut std_provider = DashboardProvider::new(base_src.clone()).unwrap();
         let mut wid_provider = WidgetModeProvider::new(base_src.clone()).unwrap();
 
         let mut spark_src = base_src;
+        spark_src.traffic.m5.rpm_series.push(123.0);
+        spark_src.traffic.m5.forge_rpm_series.push(45.0);
         spark_src.load_series.push(1.42);
-        let frames = wid_provider.apply_source(spark_src).unwrap();
-        let contracts: Vec<String> = frames
-            .iter()
-            .filter_map(|b| match ws::decode(b).unwrap() {
-                Frame::AdmitContract {
-                    schema_name,
-                    record_key,
-                    ..
-                } if schema_name == SurfaceDocument::SCHEMA_NAME => Some(record_key),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(contracts, vec!["thing:surface:yggdrasil.dash.host"]);
-        assert_eq!(wid_provider.card_surface(WidgetId::Host).version.get(), 2);
-        assert_eq!(wid_provider.card_surface(WidgetId::Traffic).version.get(), 1);
+
+        let std_frames = std_provider.apply_source(spark_src.clone()).unwrap();
+        assert!(!std_frames.is_empty());
+        assert!(
+            std_frames
+                .iter()
+                .all(|b| matches!(ws::decode(b).unwrap(), Frame::AdmitState { .. })),
+            "sparkline sample updates in DashboardProvider must emit ONLY 0x03 AdmitState and ZERO 0x02 AdmitContract"
+        );
+        assert_eq!(std_provider.version().get(), 1);
+
+        let wid_frames = wid_provider.apply_source(spark_src).unwrap();
+        assert!(!wid_frames.is_empty());
+        assert!(
+            wid_frames
+                .iter()
+                .all(|b| matches!(ws::decode(b).unwrap(), Frame::AdmitState { .. })),
+            "sparkline sample updates in WidgetModeProvider must emit ONLY 0x03 AdmitState and ZERO 0x02 AdmitContract"
+        );
+        for wid in WidgetId::ALL {
+            assert_eq!(wid_provider.card_surface(wid).version.get(), 1);
+        }
     }
 
     #[test]
@@ -974,43 +957,53 @@ mod tests {
         assert_eq!(v1.get(), 1);
         assert_eq!(provider.surface.layout_version.get(), 1);
 
-        // Mint clicks at v1 before background sparkline telemetry bumps SurfaceDocument.version.
+        // Mint clicks at v1.
         let ws_1h_v1 = make_ws_cmd(&provider.surface_key(), v1, CMD_WINDOW_1H, vec![]);
+        let ws_forge_raw_v1 = make_ws_cmd(&provider.surface_key(), v1, CMD_FORGE_RAW, vec![]);
         let ws_hide_v1 = make_ws_cmd(&provider.surface_key(), v1, CMD_HIDE_TRAFFIC, vec![]);
 
-        // Sparkline-changing apply_source bumps SurfaceDocument.version (v1 -> v2) without touching layout_version.
+        // Sparkline-changing apply_source emits ZERO 0x02 rebuilds (version stays 1).
         let mut s2 = demo.next_source(1_735_416_002);
         s2.load_series.push(0.95);
         let frames = provider.apply_source(s2).unwrap();
         assert!(!frames.is_empty());
-        assert_eq!(provider.version().get(), 2);
+        assert!(
+            frames
+                .iter()
+                .all(|b| matches!(ws::decode(b).unwrap(), Frame::AdmitState { .. }))
+        );
+        assert_eq!(provider.version().get(), 1);
         assert_eq!(provider.surface.layout_version.get(), 1);
 
-        // SwitchWindow minted at v1 still succeeds at v2 and bumps surface version (v2 -> v3), not layout_version.
+        // SwitchWindow minted at v1 bumps surface version (v1 -> v2) without bumping layout_version.
         let d_1h = provider.handle_invocation_frame(&ws_1h_v1).unwrap();
         assert!(matches!(
             decode_result_frame(&d_1h.reply).outcome(),
             Outcome::Completed(_)
         ));
         assert_eq!(provider.window(), TimeWindow::H1);
+        assert_eq!(provider.version().get(), 2);
+        assert_eq!(provider.surface.layout_version.get(), 1);
+
+        // Forge filter toggle minted at v1 still succeeds at v2 and bumps surface version (v2 -> v3), not layout_version.
+        let d_raw = provider.handle_invocation_frame(&ws_forge_raw_v1).unwrap();
+        assert!(matches!(
+            decode_result_frame(&d_raw.reply).outcome(),
+            Outcome::Completed(_)
+        ));
+        assert_eq!(provider.active_forge_filter(), ForgeFilterMode::Raw);
         assert_eq!(provider.version().get(), 3);
         assert_eq!(provider.surface.layout_version.get(), 1);
 
-        // Another sparkline apply_source bumps v3 -> v4; HideWidget minted at v1 still succeeds!
-        let mut s4 = demo.next_source(1_735_416_004);
-        s4.load_series.push(1.10);
-        let _ = provider.apply_source(s4).unwrap();
-        assert_eq!(provider.version().get(), 4);
-        assert_eq!(provider.surface.layout_version.get(), 1);
-
+        // HideWidget minted at v1 still succeeds at v3 and bumps layout_version!
         let d_hide = provider.handle_invocation_frame(&ws_hide_v1).unwrap();
         assert!(matches!(
             decode_result_frame(&d_hide.reply).outcome(),
             Outcome::Completed(_)
         ));
         assert!(!provider.layout().is_visible(WidgetId::Traffic));
-        assert_eq!(provider.version().get(), 5);
-        assert_eq!(provider.surface.layout_version.get(), 5);
+        assert_eq!(provider.version().get(), 4);
+        assert_eq!(provider.surface.layout_version.get(), 4);
     }
 
     #[test]
@@ -1239,7 +1232,12 @@ mod tests {
         tick1_src.load_series.push(0.95);
         let tick1 = provider.apply_source(tick1_src).unwrap();
         assert!(!tick1.is_empty());
-        assert_eq!(provider.version().get(), 3);
+        assert!(
+            tick1
+                .iter()
+                .all(|b| matches!(ws::decode(b).unwrap(), Frame::AdmitState { .. }))
+        );
+        assert_eq!(provider.version().get(), 2);
         assert_eq!(provider.surface.layout_version.get(), 2);
 
         let d_switch = provider.handle_invocation_frame(&ws_switch_v2).unwrap();
@@ -1248,28 +1246,33 @@ mod tests {
             Outcome::Completed(_)
         ));
         assert_eq!(provider.active_inspector(), Some(InspectorTab::Incidents));
-        assert_eq!(provider.version().get(), 4);
+        assert_eq!(provider.version().get(), 3);
         assert_eq!(provider.surface.layout_version.get(), 2);
 
-        let v4 = provider.version();
-        let ws_close_v4 =
-            make_ws_cmd(&provider.surface_key(), v4, CMD_INSPECTOR_CLOSE, vec![]);
+        let v3 = provider.version();
+        let ws_close_v3 =
+            make_ws_cmd(&provider.surface_key(), v3, CMD_INSPECTOR_CLOSE, vec![]);
 
         let mut tick2_src = demo.next_source(1_735_416_004);
         tick2_src.load_series.push(1.05);
         let tick2 = provider.apply_source(tick2_src).unwrap();
         assert!(!tick2.is_empty());
-        assert_eq!(provider.version().get(), 5);
+        assert!(
+            tick2
+                .iter()
+                .all(|b| matches!(ws::decode(b).unwrap(), Frame::AdmitState { .. }))
+        );
+        assert_eq!(provider.version().get(), 3);
         assert_eq!(provider.surface.layout_version.get(), 2);
 
-        let d_close = provider.handle_invocation_frame(&ws_close_v4).unwrap();
+        let d_close = provider.handle_invocation_frame(&ws_close_v3).unwrap();
         assert!(matches!(
             decode_result_frame(&d_close.reply).outcome(),
             Outcome::Completed(_)
         ));
         assert_eq!(provider.active_inspector(), None);
-        assert_eq!(provider.version().get(), 6);
-        assert_eq!(provider.surface.layout_version.get(), 6);
+        assert_eq!(provider.version().get(), 4);
+        assert_eq!(provider.surface.layout_version.get(), 4);
     }
 
     #[test]

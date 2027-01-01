@@ -11,15 +11,14 @@
 use std::f64::consts::FRAC_PI_2;
 
 use thing_contract::authoring::{
-    BoxBuilder, FieldBind, FieldRef, IntoColorVal, IntoValString, PathBuilder, StateRecord,
-    StateRef, SurfaceBuilder, Ui, button, col, fr, grid, hex, item, path, pct, plot, px, repeat,
-    rgba, row, text,
+    BoxBuilder, FieldBind, FieldRef, IntoColorVal, IntoFillPaint, IntoValString, StateRecord,
+    StateRef, SurfaceBuilder, Ui, button, col, fr, grid, hex, item, linear_grad, path, pct, plot,
+    px, repeat, rgba, row, text,
 };
 use thing_contract::{
-    Anchor, ColorVal, CommandInvocation, CommandResult, ContentAlign, CursorIcon,
-    EMPTY_PAYLOAD_SCHEMA, Effect, FillPaint, FiniteF64, FlexWrap, Gradient, GradientKind,
-    GradientStop, ItemAlign, LinearGradient, Node, OpenSurfaceEffect, Overflow, PlotMark, Position,
-    Seq, StrokeCap, SurfaceDocument, Version,
+    Anchor, CommandInvocation, CommandResult, ContentAlign, CursorIcon, EMPTY_PAYLOAD_SCHEMA,
+    Effect, FillPaint, FlexWrap, ItemAlign, Node, OpenSurfaceEffect, Overflow, PlotMark, Position,
+    Seq, SurfaceDocument, Version,
 };
 
 use crate::model::{
@@ -60,81 +59,47 @@ const CACHE_ANSUZ_BG: i64 = 0x414E_5355_5A00_0010_u64 as i64;
 const CACHE_ANSUZ_RIM: i64 = 0x414E_5355_5A00_0011_u64 as i64;
 const CACHE_GAUGE_TRACK: i64 = 0x414E_5355_5A00_0100_u64 as i64;
 
-/// Structural surface identity for sparkline polyline geometry and layout/tab/window swaps.
-/// Pure telemetry values (percentages, gauge angles, threshold colors, text, pill booleans) are
-/// deliberately excluded so they update via `0x03 AdmitState` with ZERO `0x02` rebuilds.
+/// Structural surface identity for layout/tab/window swaps.
+/// Pure telemetry values (including sparkline series arrays, percentages, gauge angles, threshold
+/// colors, text, pill booleans) are deliberately excluded so they update via `0x03 AdmitState`
+/// with ZERO `0x02` rebuilds.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StructuralKey {
     pub window: TimeWindow,
     pub forge_filter: ForgeFilterMode,
     pub layout: LayoutState,
     pub active_inspector: Option<InspectorTab>,
-    pub traffic_rpm: Vec<f64>,
-    pub forge_rpm: Vec<f64>,
-    pub host_load: Vec<f64>,
 }
 
 impl StructuralKey {
-    pub fn for_main(
-        ctx: &DashCtx,
-        traffic_rpm: &[f64],
-        forge_rpm: &[f64],
-        host_load: &[f64],
-    ) -> Self {
+    pub fn for_main(ctx: &DashCtx) -> Self {
         Self {
             window: ctx.window,
             forge_filter: ctx.forge_filter,
             layout: ctx.layout.clone(),
             active_inspector: ctx.active_inspector,
-            traffic_rpm: traffic_rpm.to_vec(),
-            forge_rpm: forge_rpm.to_vec(),
-            host_load: host_load.to_vec(),
         }
     }
 
-    pub fn for_card(
-        id: WidgetId,
-        ctx: &DashCtx,
-        traffic_rpm: &[f64],
-        forge_rpm: &[f64],
-        host_load: &[f64],
-    ) -> Self {
+    pub fn for_card(id: WidgetId, ctx: &DashCtx) -> Self {
         match id {
             WidgetId::Traffic => Self {
                 window: ctx.window,
                 forge_filter: ForgeFilterMode::Filtered,
                 layout: LayoutState::default(),
                 active_inspector: None,
-                traffic_rpm: traffic_rpm.to_vec(),
-                forge_rpm: Vec::new(),
-                host_load: Vec::new(),
             },
             WidgetId::Forge => Self {
                 window: TimeWindow::M5,
                 forge_filter: ctx.forge_filter,
                 layout: LayoutState::default(),
                 active_inspector: None,
-                traffic_rpm: Vec::new(),
-                forge_rpm: forge_rpm.to_vec(),
-                host_load: Vec::new(),
             },
-            WidgetId::Host => Self {
+            WidgetId::Host | WidgetId::Mind | WidgetId::Origins | WidgetId::Games => Self {
                 window: TimeWindow::M5,
                 forge_filter: ForgeFilterMode::Filtered,
                 layout: LayoutState::default(),
                 active_inspector: None,
-                traffic_rpm: Vec::new(),
-                forge_rpm: Vec::new(),
-                host_load: host_load.to_vec(),
-            },
-            WidgetId::Mind | WidgetId::Origins | WidgetId::Games => Self {
-                window: TimeWindow::M5,
-                forge_filter: ForgeFilterMode::Filtered,
-                layout: LayoutState::default(),
-                active_inspector: None,
-                traffic_rpm: Vec::new(),
-                forge_rpm: Vec::new(),
-                host_load: Vec::new(),
             },
         }
     }
@@ -145,9 +110,6 @@ impl StructuralKey {
             forge_filter: ForgeFilterMode::Filtered,
             layout: LayoutState::default(),
             active_inspector: Some(active_tab),
-            traffic_rpm: Vec::new(),
-            forge_rpm: Vec::new(),
-            host_load: Vec::new(),
         }
     }
 }
@@ -327,40 +289,12 @@ pub fn dispatch_command(ctx: &mut DashCtx, inv: &CommandInvocation) -> CommandRe
 // Obsidian / Ice-Cyan / Cobalt / Indigo Material Palette
 // ---------------------------------------------------------------------------
 
-fn fin(v: f64) -> FiniteF64 {
-    FiniteF64::try_new(v).expect("expected finite f64")
-}
-
-fn linear_gradient<C: IntoColorVal>(
-    x1: f64,
-    y1: f64,
-    x2: f64,
-    y2: f64,
-    stops: Vec<(f64, C)>,
-) -> FillPaint {
-    FillPaint::Gradient(Gradient {
-        gradient_kind: GradientKind::Linear(LinearGradient {
-            start_x: fin(x1),
-            start_y: fin(y1),
-            end_x: fin(x2),
-            end_y: fin(y2),
-        }),
-        stops: stops
-            .into_iter()
-            .map(|(offset, color)| GradientStop {
-                offset: fin(offset),
-                color: color.into_color_val(),
-            })
-            .collect(),
-    })
-}
-
-fn apply_obsidian_glass(b: BoxBuilder, grad_end_y: f64) -> BoxBuilder {
-    b.bg(linear_gradient(
+fn apply_obsidian_glass(b: BoxBuilder) -> BoxBuilder {
+    b.bg(linear_grad(
         0.0,
         0.0,
         0.0,
-        grad_end_y,
+        1.0,
         vec![
             (0.0, rgba(14, 20, 38, 184)),
             (1.0, rgba(8, 11, 22, 204)),
@@ -368,11 +302,11 @@ fn apply_obsidian_glass(b: BoxBuilder, grad_end_y: f64) -> BoxBuilder {
     ))
     .border(
         1.0,
-        linear_gradient(
+        linear_grad(
             0.0,
             0.0,
-            1920.0,
-            1080.0,
+            1.0,
+            1.0,
             vec![
                 (0.0, rgba(125, 211, 252, 130)),
                 (0.5, rgba(59, 130, 246, 75)),
@@ -566,7 +500,7 @@ fn build_card_by_id(
                 show_hide_button,
                 vec![conditional_badge(&traffic, TrafficWidget::SPIKE_BADGES, amber())],
                 actions,
-                build_traffic_body(&traffic, &key.traffic_rpm),
+                build_traffic_body(&traffic),
             )
         }
         WidgetId::Mind => {
@@ -629,7 +563,7 @@ fn build_card_by_id(
                         key.forge_filter == ForgeFilterMode::Raw,
                     ),
                 ],
-                build_forge_body(&forge, &key.forge_rpm),
+                build_forge_body(&forge),
             )
         }
         WidgetId::Games => {
@@ -665,7 +599,7 @@ fn build_card_by_id(
                 show_hide_button,
                 Vec::new(),
                 Vec::new(),
-                build_host_body(&host, &key.host_load),
+                build_host_body(&host),
             )
         }
     }
@@ -689,7 +623,6 @@ fn build_glass_card(
             .padding(px(0.0))
             .gap(px(0.0))
             .overflow(Overflow::Clip),
-        1080.0,
     );
     card = if apply_grid_span {
         card.grid_span(i32::from(span.cols()), i32::from(span.rows()))
@@ -701,10 +634,10 @@ fn build_glass_card(
         .size(pct(100.0), px(2.0))
         .shrink(0.0)
         .overflow(Overflow::Clip)
-        .bg(linear_gradient(
+        .bg(linear_grad(
             0.0,
             0.0,
-            1920.0,
+            1.0,
             0.0,
             vec![
                 (0.0, accent_hi.clone().into_color_val()),
@@ -771,26 +704,26 @@ fn ansuz_rune_badge() -> Node {
      -> FillPaint {
         let (sx, sy) = pt(x1, y1);
         let (ex, ey) = pt(x2, y2);
-        linear_gradient(sx, sy, ex, ey, stops)
+        linear_grad(sx, sy, ex, ey, stops).user_space().build()
     };
 
     const BADGE_PX: f64 = 28.0;
-    let bg_fill = linear_gradient(
+    let bg_fill = linear_grad(
         0.0,
         0.0,
-        BADGE_PX,
-        BADGE_PX,
+        1.0,
+        1.0,
         vec![
             (0.0, rgba(30, 39, 71, 245)),
             (0.5, rgba(16, 20, 37, 248)),
             (1.0, rgba(8, 11, 21, 250)),
         ],
     );
-    let rim_fill = linear_gradient(
+    let rim_fill = linear_grad(
         0.0,
         0.0,
-        BADGE_PX,
-        BADGE_PX,
+        1.0,
+        1.0,
         vec![
             (0.0, rgba(180, 212, 255, 158)),
             (0.45, rgba(94, 118, 184, 56)),
@@ -995,7 +928,6 @@ fn build_header(meta: &StateRef<DashboardMeta>, active_window: TimeWindow) -> No
             .align_items(ItemAlign::Center)
             .shrink(0.0)
             .overflow(Overflow::Clip),
-        60.0,
     )
     .child(ansuz_rune_badge())
     .child(single_line_rich("Ansuz", "title", Some(700.0), false))
@@ -1060,11 +992,11 @@ fn forge_filter_button(label: &'static str, cmd: &'static str, active: bool) -> 
         .overflow(Overflow::Clip);
     if active {
         wrap = wrap
-            .bg(linear_gradient(
+            .bg(linear_grad(
                 0.0,
                 0.0,
-                72.0,
-                28.0,
+                1.0,
+                1.0,
                 vec![
                     (0.0, rgba(96, 165, 250, 86)),
                     (1.0, rgba(37, 99, 235, 118)),
@@ -1406,129 +1338,30 @@ fn plot_box<Doc: StateRecord>(
     .build()
 }
 
-/// Glowing vector area sparkline (`cache_key: None` dynamic ring) with baseline guide,
-/// vertical `LinearGradient` area fill, crisp `2.0px` top crest ribbon (`StrokeCap::Square`),
-/// and peak dot (`PathOp::Circle`). Supports reactive `ColorVal::Bind` colors.
+/// Reactive gradient-area sparkline via upgraded `PlotNode` (`PlotMark::Area` + guides +
+/// glow + peak marker). Updates via `0x03 AdmitState` with zero `0x02` rebuilds.
 #[allow(clippy::too_many_arguments)]
-fn vector_sparkline(
-    series: &[f64],
+fn sparkline_well<Doc: StateRecord>(
+    state: &StateRef<Doc>,
+    field: FieldRef<Doc, Vec<f64>>,
     width: f64,
     height: f64,
-    accent_hi: impl IntoColorVal,
+    crest_paint: impl IntoFillPaint,
     area_top: impl IntoColorVal,
     area_bot: impl IntoColorVal,
     glow_color: impl IntoColorVal,
     glow_blur: f64,
 ) -> Node {
-    let pts: Vec<f64> = if series.is_empty() {
-        vec![0.0, 0.0]
-    } else if series.len() == 1 {
-        vec![series[0], series[0]]
-    } else {
-        series
-            .iter()
-            .copied()
-            .map(|v| if v.is_finite() { v } else { 0.0 })
-            .collect()
-    };
-
-    let min_v = pts.iter().copied().fold(f64::INFINITY, f64::min).min(0.0);
-    let max_v = pts.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    let span_v = if (max_v - min_v).abs() < 1e-6 {
-        1.0
-    } else {
-        max_v - min_v
-    };
-
-    let pad_x = 5.0;
-    let pad_top = 5.0;
-    let pad_bot = 5.0;
-    let plot_w = (width - pad_x * 2.0).max(4.0);
-    let plot_h = (height - pad_top - pad_bot).max(4.0);
-    let base_y = pad_top + plot_h;
-    let mid_y = pad_top + plot_h * 0.5;
-
-    let coords: Vec<(f64, f64)> = pts
-        .iter()
-        .enumerate()
-        .map(|(i, &v)| {
-            let t = (i as f64) / ((pts.len() - 1) as f64);
-            let x = pad_x + t * plot_w;
-            let norm = ((v - min_v) / span_v).clamp(0.0, 1.0);
-            let y = base_y - norm * plot_h;
-            (x, y)
-        })
-        .collect();
-
-    let (peak_x, peak_y) = coords
-        .iter()
-        .copied()
-        .min_by(|a, b| a.1.total_cmp(&b.1))
-        .unwrap_or((pad_x + plot_w, base_y));
-
-    let wrap_layer = |pb: PathBuilder| -> Node {
-        col()
-            .position(Position::Absolute)
-            .inset(Some(px(0.0)), Some(px(0.0)), Some(px(0.0)), Some(px(0.0)))
-            .size(px(width), px(height))
-            .child(pb)
-            .build()
-    };
-
-    let guides = path(width, height)
-        .line(pad_x, base_y, 0.75, pad_x + plot_w, base_y, 0.75, StrokeCap::Butt)
-        .line(pad_x, mid_y, 0.75, pad_x + plot_w, mid_y, 0.75, StrokeCap::Butt)
-        .fill(rgba(125, 211, 252, 28));
-
-    let area_stops: Vec<(f64, ColorVal)> = vec![
-        (0.0, area_top.into_color_val()),
-        (1.0, area_bot.into_color_val()),
-    ];
-    let mut area_pb = path(width, height)
-        .move_to(coords[0].0, base_y)
-        .fill(linear_gradient(0.0, pad_top, 0.0, base_y, area_stops));
-    for &(x, y) in &coords {
-        area_pb = area_pb.line_to(x, y);
-    }
-    area_pb = area_pb.line_to(coords[coords.len() - 1].0, base_y).close();
-
-    let mut crest_pb = path(width, height)
-        .fill(accent_hi)
-        .shadow(0.0, 0.0, glow_blur, glow_color);
-    let mut has_crest = false;
-    for seg in coords.windows(2) {
-        if (seg[1].0 - seg[0].0).abs() > 1e-4 || (seg[1].1 - seg[0].1).abs() > 1e-4 {
-            crest_pb = crest_pb.line(
-                seg[0].0,
-                seg[0].1,
-                2.0,
-                seg[1].0,
-                seg[1].1,
-                2.0,
-                StrokeCap::Square,
-            );
-            has_crest = true;
-        }
-    }
-
-    let halo = path(width, height)
-        .circle(peak_x, peak_y, 5.0)
-        .fill(rgba(125, 211, 252, 70));
-    let dot = path(width, height)
-        .circle(peak_x, peak_y, 2.5)
-        .fill(rgba(244, 248, 255, 255));
-
-    let mut inner = col()
-        .size(px(width), px(height))
-        .shrink(0.0)
-        .overflow(Overflow::Clip)
-        .child(wrap_layer(guides))
-        .child(wrap_layer(area_pb));
-    if has_crest {
-        inner = inner.child(wrap_layer(crest_pb));
-    }
-    inner = inner.child(wrap_layer(halo)).child(wrap_layer(dot));
-
+    let area_grad = linear_grad(
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        vec![
+            (0.0, area_top.into_color_val()),
+            (1.0, area_bot.into_color_val()),
+        ],
+    );
     apply_plot_well(
         col()
             .size(px(width + 8.0), px(height + 6.0))
@@ -1537,7 +1370,17 @@ fn vector_sparkline(
             .overflow(Overflow::Clip)
             .shrink(0.0),
     )
-    .child(inner)
+    .child(
+        plot(state.field(field), PlotMark::Area)
+            .width(px(width))
+            .height(px(height))
+            .stroke_paint(crest_paint)
+            .stroke_width(2.0)
+            .fill_paint(area_grad)
+            .glow(0.0, 0.0, glow_blur, glow_color)
+            .guides(rgba(125, 211, 252, 28))
+            .peak_marker(true),
+    )
     .build()
 }
 
@@ -1559,10 +1402,10 @@ fn human_bot_bar(traffic: &StateRef<TrafficWidget>, width: f64) -> Node {
                 .height(px(6.0))
                 .visible(traffic.field(TrafficWidget::HAS_HUMAN_TRAFFIC))
                 .radius(3.0)
-                .bg(linear_gradient(
+                .bg(linear_grad(
                     0.0,
                     0.0,
-                    width,
+                    1.0,
                     0.0,
                     vec![
                         (0.0, rgba(56, 189, 248, 245)),
@@ -1620,11 +1463,11 @@ fn radial_arc_gauge(
                     host.field(end_rad_field),
                     SW,
                 )
-                .fill(linear_gradient(
+                .fill(linear_grad(
                     0.0,
                     0.0,
-                    SIZE,
-                    SIZE,
+                    1.0,
+                    1.0,
                     vec![
                         (0.0, host.field(color_hi_field)),
                         (1.0, host.field(color_lo_field)),
@@ -1744,7 +1587,7 @@ fn tight_status_section<Doc: StateRecord>(
 // 1. Website Traffic (Canonical 2×2 — ~496×438 px)
 // ---------------------------------------------------------------------------
 
-fn build_traffic_body(state: &StateRef<TrafficWidget>, rpm_series: &[f64]) -> Vec<Node> {
+fn build_traffic_body(state: &StateRef<TrafficWidget>) -> Vec<Node> {
     vec![
         kpi_strip([
             kpi_tile_hero("RATE", state.field(TrafficWidget::CURRENT_RPM_KPI)),
@@ -1757,8 +1600,9 @@ fn build_traffic_body(state: &StateRef<TrafficWidget>, rpm_series: &[f64]) -> Ve
             .shrink(0.0)
             .overflow(Overflow::Clip)
             .child(human_bot_bar(state, 358.0))
-            .child(vector_sparkline(
-                rpm_series,
+            .child(sparkline_well(
+                state,
+                TrafficWidget::RPM_SERIES,
                 350.0,
                 62.0,
                 rgba(125, 211, 252, 255),
@@ -1908,7 +1752,7 @@ fn build_origins_body(state: &StateRef<OriginsWidget>) -> Vec<Node> {
 // 4. Forge Traffic (Canonical 2×1 — ~496×214 px)
 // ---------------------------------------------------------------------------
 
-fn build_forge_body(state: &StateRef<ForgeWidget>, rpm_series: &[f64]) -> Vec<Node> {
+fn build_forge_body(state: &StateRef<ForgeWidget>) -> Vec<Node> {
     vec![
         split_row([
             weighted_pane(
@@ -1927,8 +1771,9 @@ fn build_forge_body(state: &StateRef<ForgeWidget>, rpm_series: &[f64]) -> Vec<No
                             true,
                         ),
                     ]),
-                    vector_sparkline(
-                        rpm_series,
+                    sparkline_well(
+                        state,
+                        ForgeWidget::RPM_SERIES,
                         152.0,
                         40.0,
                         rgba(96, 165, 250, 255),
@@ -2033,11 +1878,11 @@ fn inspector_tab_button(
         .overflow(Overflow::Clip);
     if active {
         wrap = wrap
-            .bg(linear_gradient(
+            .bg(linear_grad(
                 0.0,
                 0.0,
-                110.0,
-                28.0,
+                1.0,
+                1.0,
                 vec![
                     (0.0, rgba(56, 189, 248, 86)),
                     (1.0, rgba(37, 99, 235, 118)),
@@ -2244,10 +2089,10 @@ fn build_inspector_panel_card(
         .size(pct(100.0), px(2.0))
         .shrink(0.0)
         .overflow(Overflow::Clip)
-        .bg(linear_gradient(
+        .bg(linear_grad(
             0.0,
             0.0,
-            1920.0,
+            1.0,
             0.0,
             vec![
                 (0.0, rgba(56, 189, 248, 255)),
@@ -2273,11 +2118,11 @@ fn build_inspector_panel_card(
         .child(empty_box);
 
     outer_box
-        .bg(linear_gradient(
+        .bg(linear_grad(
             0.0,
             0.0,
             0.0,
-            720.0,
+            1.0,
             vec![
                 (0.0, rgba(14, 20, 38, 240)),
                 (1.0, rgba(8, 11, 22, 248)),
@@ -2285,11 +2130,11 @@ fn build_inspector_panel_card(
         ))
         .border(
             1.0,
-            linear_gradient(
+            linear_grad(
                 0.0,
                 0.0,
-                820.0,
-                620.0,
+                1.0,
+                1.0,
                 vec![
                     (0.0, rgba(125, 211, 252, 185)),
                     (0.5, rgba(59, 130, 246, 125)),
@@ -2435,7 +2280,7 @@ fn build_games_body(state: &StateRef<GamesWidget>) -> Vec<Node> {
 // 6. Host & Services (Canonical 1×1 — ~243×214 px)
 // ---------------------------------------------------------------------------
 
-fn build_host_body(state: &StateRef<HostWidget>, load_series: &[f64]) -> Vec<Node> {
+fn build_host_body(state: &StateRef<HostWidget>) -> Vec<Node> {
     let header_strip = row()
         .gap_xy(4.0, 0.0)
         .align_items(ItemAlign::Center)
@@ -2519,8 +2364,9 @@ fn build_host_body(state: &StateRef<HostWidget>, load_series: &[f64]) -> Vec<Nod
                 true,
             ),
         ]))
-        .child(vector_sparkline(
-            load_series,
+        .child(sparkline_well(
+            state,
+            HostWidget::LOAD_SERIES,
             156.0,
             28.0,
             state.field(HostWidget::SPARK_CREST_COLOR),
