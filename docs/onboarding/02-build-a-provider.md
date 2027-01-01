@@ -4,7 +4,7 @@ A Thing **Provider** defines state types, builds a `SurfaceDocument` bound to th
 
 In each example below, we build a live host monitor card with:
 
-- Bound status text (`StatusLabel`) with ellipsis truncation and formatted numeric output (`CpuPct`)
+- Bound status text (`StatusLabel`) with ellipsis truncation (defaults to 1-line ellipsis when `max_lines` is omitted; add `.max_lines(n)` / `.MaxLines(n)` / `maxLines: n` for multi-line clamping) and formatted numeric output (`CpuPct`)
 - A reactive CPU meter bar whose width and threshold color (`ThresholdColor`) bind directly to `CpuPct` without extra provider fields
 - A `"Restart"` button sharing a surface `StyleClass` (`0` ms `:hover` / `:active` overrides, pointer cursor) with `.arg("primary")` and a 450 ms tooltip
 - A `"restart"` command handler returning `CommandResult` (and pushing updated state via `StateHandle` in Rust)
@@ -170,7 +170,7 @@ fn main() -> anyhow::Result<()> {
 }
 ```
 
-`serve_widget` and `serve_widget_with_state` refuse non-loopback addresses unless you call `.with_guard(|peer| ...)` on `ServeConfig`. Built-in protections cap concurrent connections at `DEFAULT_MAX_CLIENTS` (`64`) and enforce CSWSH `Origin` checks on upgrade: absent `Origin` headers (native clients) and loopback origins (`localhost`, `127.x.x.x`, `[::1]`) are allowed, `.allowed_origins(vec![...])` permits additional exact `http://` / `https://` origins, and all other or duplicate `Origin` headers are rejected with `403 Forbidden`. Calling `server.push_state("main", &value)` (or `state.push_state(...)` inside the command handler) emits `0x03 AdmitState` only when the serialized bytes differ from the previous send.
+`serve_widget` and `serve_widget_with_state` listen on `/ws` by default (configurable via `.ws_path(...)`), dispatch commands concurrently across an `Fn + Send + Sync` handler, and refuse non-loopback addresses unless you call `.with_guard(|peer| ...)` on `ServeConfig`. Built-in protections cap concurrent connections at `DEFAULT_MAX_CLIENTS` (`64`) and enforce strict CSWSH `Origin` checks on upgrade: absent `Origin` headers (native clients) and exact same-`Host` `Origin` headers (matching `http` scheme, host, and effective port) are allowed, `.allowed_origins(vec!["http://localhost:5173".into()])` permits additional exact `http://` / `https://` origins (such as a Vite dev server on another port), and all other, cross-port loopback, or duplicate `Origin` headers are rejected with `403 Forbidden`. Calling `server.push_state("main", &value)` (or `state.push_state(...)` inside the command handler) emits `0x03 AdmitState` before `CommandResult` and only when the serialized bytes differ from the previous send. On `text(...)`, `.ellipsis(true)` defaults to 1-line ellipsis when `.max_lines(...)` is omitted; pass `.max_lines(n)` for multi-line clamping.
 
 ## C# (`netstandard2.1`, `GameCult.Thing.Contract`)
 
@@ -267,7 +267,7 @@ public static class Program
 }
 ```
 
-`ThingProvider.ServeAsync(string httpPrefix, CancellationToken, IReadOnlyCollection<string>? allowedOrigins = null, int? maxClients = null)` accepts only explicit loopback `HttpListener` prefixes (such as `http://127.0.0.1:18890/ws/`). Configure `provider.MaxClients` (default `64`; excess upgrades receive `503 Service Unavailable`) and `provider.AllowedOrigins` (absent or loopback `http`/`https` origins are allowed, plus exact `AllowedOrigins` matches; others or duplicates receive `403 Forbidden`) either as properties or via the optional `ServeAsync` parameters. If you host WebSockets inside ASP.NET Core or another custom server, pass the accepted `WebSocket` directly to `provider.ServeAsync(ws, ct)`.
+`ThingProvider.ServeAsync(string httpPrefix, CancellationToken, IReadOnlyCollection<string>? allowedOrigins = null, int? maxClients = null)` accepts only explicit loopback `HttpListener` prefixes (such as `http://127.0.0.1:18890/ws/`) and enforces exact `wsPath` matching (rejecting subpaths like `/ws/extra` with `404`). Configure `provider.MaxClients` (default `64`; excess upgrades receive `503 Service Unavailable`) and `provider.AllowedOrigins` (absent `Origin` or exact same-`Host` `Origin` matching scheme, host, and effective port is allowed by default; cross-port loopback or cross-origin browsers such as a Vite dev server `http://localhost:5173` require explicit entries in `AllowedOrigins`, otherwise returning `403 Forbidden`) either as properties or via the optional `ServeAsync` parameters. `.Ellipsis(true)` defaults to 1-line ellipsis when `.MaxLines(...)` is omitted; add `.MaxLines(n)` for multi-line clamping. If you host WebSockets inside ASP.NET Core or another custom server, pass the accepted `WebSocket` directly to `provider.ServeAsync(ws, ct)`.
 
 ## TypeScript (`@gamecult/thing-contract`)
 
@@ -344,7 +344,7 @@ async function main() {
     bind: { host: "127.0.0.1", port: 18890 },
     path: "/ws",
     maxClients: 64,
-    // allowedOrigins: ["https://dash.internal.example"], // optional; loopback is allowed by default
+    // allowedOrigins: ["http://localhost:5173"], // required for cross-port browser origins (e.g. Vite dev server)
     surface,
     manifest,
     states: [
@@ -368,7 +368,7 @@ async function main() {
 main().catch(console.error);
 ```
 
-By default, `serveWidget` refuses non-loopback hosts unless `allowNonLoopback: true` is set explicitly, caps concurrent WebSockets at `maxClients` (default `64`, returning `503 Service Unavailable` when full), enforces RFC 6455 upgrade headers (`Sec-WebSocket-Version: 13` and `Connection: Upgrade`), and allows absent `Origin` headers, loopback `Origin` headers, plus any exact entries listed in `allowedOrigins` (returning `403 Forbidden` otherwise).
+By default, `serveWidget` refuses non-loopback hosts unless `allowNonLoopback: true` is set explicitly, caps concurrent WebSockets at `maxClients` (default `64`, returning `503 Service Unavailable` when full), enforces RFC 6455 upgrade headers (`Sec-WebSocket-Version: 13`, `Connection: Upgrade`, and a 16-byte base64 `Sec-WebSocket-Key`), and allows absent `Origin` headers or exact same-`Host` `Origin` headers (`http://` scheme, exact host, and effective port) plus any exact entries listed in `allowedOrigins` (such as `"http://localhost:5173"` for a Vite dev server), returning `403 Forbidden` otherwise (including cross-port loopback origins). On `ui.text(...)`, `{ ellipsis: true }` defaults to 1-line ellipsis when `maxLines` is omitted; pass `maxLines: n` for multi-line clamping.
 
 ## Game UI patterns: live input, floating markers, and 0 ms drag-to-3D
 

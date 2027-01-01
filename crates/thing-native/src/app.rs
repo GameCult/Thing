@@ -35,7 +35,8 @@ use crate::input::{
     widget_should_drag_window_in_region,
 };
 use crate::mosaic::{HOST_HEADER_BOTTOM, ProvidersConfig};
-use crate::ws_client::{NativeEvent, NativeEventKind};
+#[cfg(test)]
+use crate::ws_client::NativeEventKind;
 
 const ANSUZ_ICON_PNG: &[u8] = include_bytes!("../../../Resources/Icons/ansuz-256.png");
 const ANSUZ_ICON_ICO: &[u8] = include_bytes!("../../../Resources/Icons/ansuz.ico");
@@ -650,7 +651,7 @@ pub fn run(opts: CliOptions) -> Result<()> {
         AnsuzHost::new_demo("renderer.native", 15_000)
     };
 
-    let event_loop = EventLoop::<NativeEvent>::with_user_event().build()?;
+    let event_loop = EventLoop::<()>::with_user_event().build()?;
     let proxy = event_loop.create_proxy();
     let mut app = NativeApp::new(opts, host, proxy);
     event_loop.run_app(&mut app)?;
@@ -731,7 +732,7 @@ impl WidgetChromeInteraction {
 
 struct NativeApp {
     opts: CliOptions,
-    proxy: EventLoopProxy<NativeEvent>,
+    proxy: EventLoopProxy<()>,
     // Drop order is load-bearing: `gpu` (wgpu::Surface) must drop before `backdrop`
     // (surface_handle + DesktopWindowTarget) which must drop before `window` (HWND).
     gpu: Option<GpuWindowState>,
@@ -762,7 +763,7 @@ struct NativeApp {
 }
 
 impl NativeApp {
-    fn new(opts: CliOptions, host: AnsuzHost, proxy: EventLoopProxy<NativeEvent>) -> Self {
+    fn new(opts: CliOptions, host: AnsuzHost, proxy: EventLoopProxy<()>) -> Self {
         let decorated = !opts.widget;
         let always_on_top = opts.always_on_top;
         Self {
@@ -951,7 +952,7 @@ impl NativeApp {
     }
 }
 
-impl ApplicationHandler<NativeEvent> for NativeApp {
+impl ApplicationHandler<()> for NativeApp {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() || self.fatal_error.is_some() {
             return;
@@ -1095,11 +1096,8 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
         self.dirty = true;
     }
 
-    fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: NativeEvent) {
-        if let NativeEventKind::WsDisconnected(ref reason) = event.kind {
-            log::info!("WS conn {} disconnected: {reason}", event.conn_id);
-        }
-        let effect = self.host.on_ws_event(event.conn_id, event.kind);
+    fn user_event(&mut self, _event_loop: &ActiveEventLoop, _event: ()) {
+        let effect = self.host.drain_ws_events();
         if effect.dirty {
             self.dirty = true;
         }

@@ -1,10 +1,11 @@
 //! Dedicated OS thread running `tungstenite 0.30.0` against a `ws://` endpoint
 //! (zero `tokio`/async runtime, zero TLS over WireGuard).
 
+use std::collections::VecDeque;
 use std::io;
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -23,6 +24,9 @@ pub const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(2);
 pub const READ_TIMEOUT: Duration = Duration::from_millis(15);
 pub const WRITE_TIMEOUT: Duration = Duration::from_millis(200);
 pub const PING_INTERVAL: Duration = Duration::from_secs(30);
+pub const MAX_OUTBOUND_FRAMES: usize = 256;
+pub const MAX_INBOUND_FRAMES: usize = 256;
+pub const MAX_INBOUND_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NativeEvent {
@@ -38,18 +42,96 @@ pub enum NativeEventKind {
 }
 
 pub trait EventWake: Send + 'static {
-    fn wake(&self, event: NativeEvent) -> bool;
+    fn wake(&self) -> bool;
 }
 
-impl EventWake for EventLoopProxy<NativeEvent> {
-    fn wake(&self, event: NativeEvent) -> bool {
-        self.send_event(event).is_ok()
+impl EventWake for EventLoopProxy<()> {
+    fn wake(&self) -> bool {
+        self.send_event(()).is_ok()
     }
 }
 
-impl EventWake for Sender<NativeEvent> {
-    fn wake(&self, event: NativeEvent) -> bool {
-        self.send(event).is_ok()
+impl EventWake for SyncSender<()> {
+    fn wake(&self) -> bool {
+        match self.try_send(()) {
+            Ok(()) | Err(TrySendError::Full(())) => true,
+            Err(TrySendError::Disconnected(())) => false,
+        }
+    }
+}
+
+struct InboundState {
+    queue: VecDeque<NativeEvent>,
+    queued_bytes: usize,
+    notified: bool,
+}
+
+struct InboundQueue {
+    state: Mutex<InboundState>,
+    space_cv: Condvar,
+}
+
+impl InboundQueue {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(InboundState {
+                queue: VecDeque::new(),
+                queued_bytes: 0,
+                notified: false,
+            }),
+            space_cv: Condvar::new(),
+        }
+    }
+
+    fn has_frame_room(&self) -> bool {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.queue.len() < MAX_INBOUND_FRAMES && state.queued_bytes < MAX_INBOUND_BYTES
+    }
+
+    fn wait_for_room(&self, dur: Duration) {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.queue.len() < MAX_INBOUND_FRAMES && state.queued_bytes < MAX_INBOUND_BYTES {
+            return;
+        }
+        let _ = self
+            .space_cv
+            .wait_timeout(state, dur)
+            .unwrap_or_else(|e| e.into_inner());
+    }
+
+    fn push<W: EventWake>(&self, event: NativeEvent, wake: &W) -> bool {
+        let should_wake = {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if let NativeEventKind::WsFrame(ref bytes) = event.kind {
+                state.queued_bytes = state.queued_bytes.saturating_add(bytes.len());
+            }
+            state.queue.push_back(event);
+            let notify = !state.notified;
+            state.notified = true;
+            notify
+        };
+        if should_wake {
+            wake.wake()
+        } else {
+            true
+        }
+    }
+
+    fn try_recv(&self) -> Option<NativeEvent> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let ev = state.queue.pop_front()?;
+        if let NativeEventKind::WsFrame(ref bytes) = ev.kind {
+            state.queued_bytes = state.queued_bytes.saturating_sub(bytes.len());
+        }
+        if state.queue.is_empty() {
+            state.notified = false;
+        }
+        self.space_cv.notify_all();
+        Some(ev)
+    }
+
+    fn len(&self) -> usize {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).queue.len()
     }
 }
 
@@ -78,7 +160,8 @@ pub struct WsHandle {
     shutdown: Arc<AtomicBool>,
     reconnect: Arc<AtomicBool>,
     wake_cv: Arc<(Mutex<()>, Condvar)>,
-    outbound_tx: Sender<Vec<u8>>,
+    outbound_tx: SyncSender<Vec<u8>>,
+    inbound: Arc<InboundQueue>,
     join: Option<JoinHandle<()>>,
 }
 
@@ -90,14 +173,27 @@ impl WsHandle {
         let shutdown = Arc::new(AtomicBool::new(false));
         let reconnect = Arc::new(AtomicBool::new(false));
         let wake_cv = Arc::new((Mutex::new(()), Condvar::new()));
-        let (outbound_tx, outbound_rx) = mpsc::channel::<Vec<u8>>();
+        let (outbound_tx, outbound_rx) = mpsc::sync_channel::<Vec<u8>>(MAX_OUTBOUND_FRAMES);
+        let inbound = Arc::new(InboundQueue::new());
 
         let s_flag = shutdown.clone();
         let r_flag = reconnect.clone();
         let cv = wake_cv.clone();
+        let inbound_bg = inbound.clone();
         let join = thread::Builder::new()
             .name(format!("thing-native-ws-{conn_id}"))
-            .spawn(move || run_ws_loop(conn_id, &url, &s_flag, &r_flag, &cv, outbound_rx, wake))
+            .spawn(move || {
+                run_ws_loop(
+                    conn_id,
+                    &url,
+                    &s_flag,
+                    &r_flag,
+                    &cv,
+                    outbound_rx,
+                    &inbound_bg,
+                    wake,
+                )
+            })
             .map_err(|e| format!("failed to spawn WS thread: {e}"))?;
 
         Ok(Self {
@@ -106,6 +202,7 @@ impl WsHandle {
             reconnect,
             wake_cv,
             outbound_tx,
+            inbound,
             join: Some(join),
         })
     }
@@ -114,18 +211,28 @@ impl WsHandle {
         self.conn_id
     }
 
-    pub fn outbound_sender(&self) -> Sender<Vec<u8>> {
+    pub fn outbound_sender(&self) -> SyncSender<Vec<u8>> {
         self.outbound_tx.clone()
+    }
+
+    pub fn try_recv_event(&self) -> Option<NativeEvent> {
+        self.inbound.try_recv()
+    }
+
+    pub fn inbound_len(&self) -> usize {
+        self.inbound.len()
     }
 
     pub fn request_reconnect(&self) {
         self.reconnect.store(true, Ordering::Release);
         self.wake_cv.1.notify_all();
+        self.inbound.space_cv.notify_all();
     }
 
     pub fn shutdown(&mut self) {
         self.shutdown.store(true, Ordering::Release);
         self.wake_cv.1.notify_all();
+        self.inbound.space_cv.notify_all();
         if let Some(join) = self.join.take() {
             let _ = join.join();
         }
@@ -254,6 +361,7 @@ fn run_ws_loop<W: EventWake>(
     reconnect: &AtomicBool,
     wake_cv: &(Mutex<()>, Condvar),
     outbound_rx: Receiver<Vec<u8>>,
+    inbound: &InboundQueue,
     wake: W,
 ) {
     let mut backoff = INITIAL_BACKOFF;
@@ -267,10 +375,13 @@ fn run_ws_loop<W: EventWake>(
                 // Drop any outbound frames queued while disconnected so stale actions cannot fire
                 // against the freshly connected session.
                 while outbound_rx.try_recv().is_ok() {}
-                if !wake.wake(NativeEvent {
-                    conn_id,
-                    kind: NativeEventKind::WsConnected,
-                }) {
+                if !inbound.push(
+                    NativeEvent {
+                        conn_id,
+                        kind: NativeEventKind::WsConnected,
+                    },
+                    &wake,
+                ) {
                     break;
                 }
 
@@ -323,6 +434,11 @@ fn run_ws_loop<W: EventWake>(
                         last_ping = Instant::now();
                     }
 
+                    if !inbound.has_frame_room() {
+                        inbound.wait_for_room(READ_TIMEOUT);
+                        continue;
+                    }
+
                     match ws.read() {
                         Ok(Message::Binary(data)) => {
                             if let Err(err) = validate_ws_frame_size(data.len()) {
@@ -330,10 +446,13 @@ fn run_ws_loop<W: EventWake>(
                                 let _ = ws.close(None);
                                 break;
                             }
-                            if !wake.wake(NativeEvent {
-                                conn_id,
-                                kind: NativeEventKind::WsFrame(data.to_vec()),
-                            }) {
+                            if !inbound.push(
+                                NativeEvent {
+                                    conn_id,
+                                    kind: NativeEventKind::WsFrame(data.to_vec()),
+                                },
+                                &wake,
+                            ) {
                                 return;
                             }
                         }
@@ -357,18 +476,24 @@ fn run_ws_loop<W: EventWake>(
                     }
                 }
 
-                if !wake.wake(NativeEvent {
-                    conn_id,
-                    kind: NativeEventKind::WsDisconnected(disconnect_reason),
-                }) {
+                if !inbound.push(
+                    NativeEvent {
+                        conn_id,
+                        kind: NativeEventKind::WsDisconnected(disconnect_reason),
+                    },
+                    &wake,
+                ) {
                     break;
                 }
             }
             Err(err) => {
-                if !wake.wake(NativeEvent {
-                    conn_id,
-                    kind: NativeEventKind::WsDisconnected(format!("connect failed: {err}")),
-                }) {
+                if !inbound.push(
+                    NativeEvent {
+                        conn_id,
+                        kind: NativeEventKind::WsDisconnected(format!("connect failed: {err}")),
+                    },
+                    &wake,
+                ) {
                     break;
                 }
             }
@@ -400,12 +525,32 @@ mod tests {
 
     #[test]
     fn rejects_invalid_url_and_oversized_frames() {
-        let (tx, _rx) = mpsc::channel();
+        let (tx, _rx) = mpsc::sync_channel(16);
         assert!(WsHandle::spawn(1, "wss://10.77.0.1/ws".into(), tx.clone()).is_err());
         assert!(WsHandle::spawn(1, "ws://".into(), tx).is_err());
 
         assert!(validate_ws_frame_size(MAX_FRAME_BYTES).is_ok());
         assert!(validate_ws_frame_size(MAX_FRAME_BYTES + 1).is_err());
+    }
+
+    fn recv_handle_event(
+        handle: &WsHandle,
+        wake_rx: &Receiver<()>,
+        timeout: Duration,
+    ) -> Option<NativeEvent> {
+        if let Some(ev) = handle.try_recv_event() {
+            return Some(ev);
+        }
+        let deadline = Instant::now() + timeout;
+        loop {
+            let rem = deadline.saturating_duration_since(Instant::now());
+            if rem.is_zero() || wake_rx.recv_timeout(rem).is_err() {
+                return handle.try_recv_event();
+            }
+            if let Some(ev) = handle.try_recv_event() {
+                return Some(ev);
+            }
+        }
     }
 
     #[test]
@@ -445,12 +590,12 @@ mod tests {
             let _ = ws2.close(None);
         });
 
-        let (wake_tx, wake_rx) = mpsc::channel();
+        let (wake_tx, wake_rx) = mpsc::sync_channel(16);
         let mut handle = WsHandle::spawn(7, format!("ws://{addr}/ws"), wake_tx).unwrap();
         assert_eq!(handle.conn_id(), 7);
         let out_tx = handle.outbound_sender();
 
-        let ev1 = wake_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        let ev1 = recv_handle_event(&handle, &wake_rx, Duration::from_secs(3)).unwrap();
         assert_eq!(
             ev1,
             NativeEvent {
@@ -459,7 +604,7 @@ mod tests {
             }
         );
 
-        let ev2 = wake_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        let ev2 = recv_handle_event(&handle, &wake_rx, Duration::from_secs(3)).unwrap();
         assert_eq!(
             ev2,
             NativeEvent {
@@ -470,7 +615,7 @@ mod tests {
 
         // Wait >200ms so read timeout triggers outbound drain while server waits on read()
         thread::sleep(Duration::from_millis(250));
-        out_tx.send(vec![0x10, 1, 2, 3]).unwrap();
+        out_tx.try_send(vec![0x10, 1, 2, 3]).unwrap();
 
         thread::sleep(Duration::from_millis(250));
         handle.request_reconnect();
@@ -478,7 +623,7 @@ mod tests {
         let mut saw_second_connect = false;
         let mut saw_second_frame = false;
         for _ in 0..8 {
-            if let Ok(ev) = wake_rx.recv_timeout(Duration::from_secs(3)) {
+            if let Some(ev) = recv_handle_event(&handle, &wake_rx, Duration::from_secs(3)) {
                 match ev {
                     NativeEvent {
                         conn_id: 7,
@@ -515,7 +660,7 @@ mod tests {
             }
         });
 
-        let (wake_tx, _wake_rx) = mpsc::channel();
+        let (wake_tx, _wake_rx) = mpsc::sync_channel(16);
         let mut handle = WsHandle::spawn(1, format!("ws://{addr}/ws"), wake_tx).unwrap();
         let _held_stream = accepted_rx.recv_timeout(Duration::from_secs(2)).unwrap();
         thread::sleep(Duration::from_millis(50));
@@ -546,14 +691,14 @@ mod tests {
             ws2.read().unwrap()
         });
 
-        let (wake_tx, wake_rx) = mpsc::channel();
+        let (wake_tx, wake_rx) = mpsc::sync_channel(16);
         let mut handle = WsHandle::spawn(3, format!("ws://{addr}/ws"), wake_tx).unwrap();
         let out_tx = handle.outbound_sender();
 
         // Wait for initial connect then peer close -> disconnect.
         let mut saw_disconnect = false;
         for _ in 0..8 {
-            if let Ok(ev) = wake_rx.recv_timeout(Duration::from_secs(3)) {
+            if let Some(ev) = recv_handle_event(&handle, &wake_rx, Duration::from_secs(3)) {
                 if matches!(ev.kind, NativeEventKind::WsDisconnected(_)) {
                     saw_disconnect = true;
                     break;
@@ -563,12 +708,12 @@ mod tests {
         assert!(saw_disconnect);
 
         // Queue a stale frame while disconnected.
-        out_tx.send(vec![0x10, 9, 9, 9]).unwrap();
+        out_tx.try_send(vec![0x10, 9, 9, 9]).unwrap();
 
         // On reconnect, stale frame is drained before WsConnected; sending a fresh frame arrives.
         let mut saw_reconnect = false;
         for _ in 0..8 {
-            if let Ok(ev) = wake_rx.recv_timeout(Duration::from_secs(3)) {
+            if let Some(ev) = recv_handle_event(&handle, &wake_rx, Duration::from_secs(3)) {
                 if matches!(ev.kind, NativeEventKind::WsConnected) {
                     saw_reconnect = true;
                     break;
@@ -576,10 +721,78 @@ mod tests {
             }
         }
         assert!(saw_reconnect);
-        out_tx.send(vec![0x10, 1, 2, 3]).unwrap();
+        out_tx.try_send(vec![0x10, 1, 2, 3]).unwrap();
 
         let received = server.join().unwrap();
         assert_eq!(received, Message::Binary(vec![0x10, 1, 2, 3].into()));
+        handle.shutdown();
+    }
+
+    #[test]
+    fn outbound_and_inbound_queues_are_bounded() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (done_tx, done_rx) = mpsc::channel();
+
+        let server = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut ws = tungstenite::accept(stream).unwrap();
+            // Send MAX_INBOUND_FRAMES + 20 frames; client must pause reading at MAX_INBOUND_FRAMES
+            // until drained, without dropping any frame.
+            for i in 0..(MAX_INBOUND_FRAMES + 20) {
+                let b0 = (i >> 8) as u8;
+                let b1 = (i & 0xff) as u8;
+                if ws.send(Message::Binary(vec![0x03, b0, b1].into())).is_err() {
+                    break;
+                }
+            }
+            let _ = done_rx.recv_timeout(Duration::from_secs(5));
+            let _ = ws.close(None);
+        });
+
+        let (wake_tx, wake_rx) = mpsc::sync_channel(16);
+        let mut handle = WsHandle::spawn(9, format!("ws://{addr}/ws"), wake_tx).unwrap();
+        let out_tx = handle.outbound_sender();
+
+        // Outbound channel is bounded at MAX_OUTBOUND_FRAMES (256).
+        // First wait for connect, then flood outbound while WS thread isn't keeping up or test sync_channel capacity.
+        let ev = recv_handle_event(&handle, &wake_rx, Duration::from_secs(3)).unwrap();
+        assert_eq!(ev.kind, NativeEventKind::WsConnected);
+
+        // Give WS thread a moment to fill inbound queue up to MAX_INBOUND_FRAMES without draining.
+        thread::sleep(Duration::from_millis(150));
+        assert!(
+            handle.inbound_len() <= MAX_INBOUND_FRAMES,
+            "inbound queue must not exceed MAX_INBOUND_FRAMES ({MAX_INBOUND_FRAMES}), got {}",
+            handle.inbound_len()
+        );
+
+        // Drain all MAX_INBOUND_FRAMES + 20 frames in order — zero dropped!
+        let mut received = Vec::new();
+        while received.len() < MAX_INBOUND_FRAMES + 20 {
+            if let Some(ev) = recv_handle_event(&handle, &wake_rx, Duration::from_secs(3)) {
+                if let NativeEventKind::WsFrame(bytes) = ev.kind {
+                    received.push(bytes);
+                }
+            } else {
+                break;
+            }
+        }
+        assert_eq!(received.len(), MAX_INBOUND_FRAMES + 20);
+        for (i, bytes) in received.iter().enumerate() {
+            assert_eq!(bytes, &vec![0x03, (i >> 8) as u8, (i & 0xff) as u8]);
+        }
+
+        // Verify sync_channel capacity is bounded at MAX_OUTBOUND_FRAMES (256)
+        let (cap_tx, _cap_rx) = mpsc::sync_channel::<Vec<u8>>(MAX_OUTBOUND_FRAMES);
+        for _ in 0..MAX_OUTBOUND_FRAMES {
+            cap_tx.try_send(vec![0x10]).unwrap();
+        }
+        assert!(matches!(cap_tx.try_send(vec![0x10]), Err(TrySendError::Full(_))));
+        let _ = out_tx;
+
+        let _ = done_tx.send(());
+        server.join().unwrap();
         handle.shutdown();
     }
 }

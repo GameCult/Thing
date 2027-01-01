@@ -491,7 +491,7 @@ pub struct ProviderConn {
     pub default_span: WidgetSpan,
     pub conn_state: ConnState,
     pub ws: Option<WsHandle>,
-    pub outbound_tx: Option<mpsc::Sender<Vec<u8>>>,
+    pub outbound_tx: Option<mpsc::SyncSender<Vec<u8>>>,
     pub store: RecordStore,
     pub manifest: Option<WidgetManifest>,
     pub manifest_error: Option<String>,
@@ -543,7 +543,7 @@ impl ProviderConn {
         }
     }
 
-    pub fn set_outbound_sender(&mut self, tx: Option<mpsc::Sender<Vec<u8>>>) {
+    pub fn set_outbound_sender(&mut self, tx: Option<mpsc::SyncSender<Vec<u8>>>) {
         self.outbound_tx = tx;
     }
 
@@ -1470,6 +1470,28 @@ impl AnsuzHost {
             effect.cleared_ime = true;
         }
         effect
+    }
+
+    pub fn drain_ws_events(&mut self) -> WsEventEffect {
+        let mut events = Vec::new();
+        for p in &self.providers {
+            if let Some(ws) = &p.ws {
+                while let Some(ev) = ws.try_recv_event() {
+                    events.push(ev);
+                }
+            }
+        }
+        let mut combined = WsEventEffect::default();
+        for ev in events {
+            if let NativeEventKind::WsDisconnected(ref reason) = ev.kind {
+                log::info!("WS conn {} disconnected: {reason}", ev.conn_id);
+            }
+            let eff = self.on_ws_event(ev.conn_id, ev.kind);
+            combined.dirty |= eff.dirty;
+            combined.cleared_ime |= eff.cleared_ime;
+            combined.closed_modal |= eff.closed_modal;
+        }
+        combined
     }
 
     pub fn on_ws_event(&mut self, conn_id: u64, kind: NativeEventKind) -> WsEventEffect {
@@ -2647,9 +2669,9 @@ impl AnsuzHost {
                         .map_err(|e| format!("outbound ws encode failed: {e}"))?;
                         if connected {
                             if let Some(tx) = &conn.outbound_tx {
-                                if let Err(err) = tx.send(ws_bytes.clone()) {
+                                if let Err(err) = tx.try_send(ws_bytes.clone()) {
                                     log::warn!(
-                                        "dropping outbound 0x10 frame on conn {conn_id} while WS channel closed: {err}"
+                                        "dropping outbound 0x10 frame on conn {conn_id} (queue full/closed): {err}"
                                     );
                                 }
                             }
@@ -2741,9 +2763,9 @@ impl AnsuzHost {
                     .map_err(|e| format!("outbound ws encode failed: {e}"))?;
                     if conn.is_connected() {
                         if let Some(tx) = &conn.outbound_tx {
-                            if let Err(err) = tx.send(ws_bytes.clone()) {
+                            if let Err(err) = tx.try_send(ws_bytes.clone()) {
                                 log::warn!(
-                                    "dropping outbound 0x10 frame on modal conn {conn_id}: {err}"
+                                    "dropping outbound 0x10 frame on modal conn {conn_id} (queue full/closed): {err}"
                                 );
                             }
                         }
@@ -3352,8 +3374,8 @@ mod tests {
     #[test]
     fn check2_outbound_0x10_routes_strictly_to_owning_provider_with_unrewritten_surface_key() {
         let mut host = two_provider_host();
-        let (tx1, rx1) = mpsc::channel();
-        let (tx2, rx2) = mpsc::channel();
+        let (tx1, rx1) = mpsc::sync_channel(256);
+        let (tx2, rx2) = mpsc::sync_channel(256);
         host.provider_mut(1).unwrap().set_outbound_sender(Some(tx1));
         host.provider_mut(2).unwrap().set_outbound_sender(Some(tx2));
 
@@ -3852,7 +3874,7 @@ mod tests {
         );
         host.frame(100, 1280.0, 760.0, 1.0).unwrap();
 
-        let (tx, rx) = std::sync::mpsc::channel();
+        let (tx, rx) = std::sync::mpsc::sync_channel(256);
         host.provider_mut(1).unwrap().outbound_tx = Some(tx);
 
         // Buffer PointerDown + PointerUp without draining via frame(), and arm pointer_capture.

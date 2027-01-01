@@ -1287,7 +1287,7 @@ impl<B: FontBackend> TextEngine<B> {
             Some(s) => (s.font, s.size, s.axes.clone(), s.features.clone()),
             None => (FontId(0), 16.0, Vec::new(), Vec::new()),
         };
-        let effective_max_lines = if ellipsis && !wrap && max_lines.is_none() {
+        let effective_max_lines = if ellipsis && max_lines.is_none() {
             Some(1)
         } else {
             max_lines
@@ -3061,5 +3061,29 @@ mod tests {
             .collect();
         assert!(!gids.contains(&20) && !gids.contains(&21) && !gids.contains(&22));
         assert_eq!(gids.last().copied(), Some(77));
+
+        // 4. DWIM: wrap: true + max_lines: None + ellipsis: true clamps to 1 line with ellipsis.
+        let wrap_none = engine.text(
+            &TextRequest {
+                node: &node,
+                text: "abc abc abc abc",
+                style_token: "body",
+                wrap: true,
+                max_lines: None,
+                ellipsis: true,
+                geometry: true,
+                axes: &[],
+                features: &[],
+            },
+            body_size * 2.5,
+        );
+        assert_eq!(wrap_none.lines.len(), 1);
+        assert!(max_glyph_x(&wrap_none.lines[0]) <= body_size * 2.5 + 0.01);
+        let has_dwim_ellip = wrap_none.lines[0].runs.iter().any(|r| match r {
+            Run::Glyphs { font, glyphs, .. } => {
+                *font == fid_fallback && glyphs.iter().any(|g| g.id == 77)
+            }
+        });
+        assert!(has_dwim_ellip, "wrap: true + max_lines: None + ellipsis: true must ellipsize on line 1");
     }
 }
