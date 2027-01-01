@@ -149,8 +149,8 @@ export class ImeBridge {
     if (ev.key === "Unidentified") {
       return;
     }
-    // Let native paste event fire for Ctrl/Meta+V so clipboardData is available without permission prompts.
-    if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && !ev.shiftKey && ev.key.toLowerCase() === "v") {
+    // Let native paste event fire for Ctrl/Meta+V and Ctrl/Meta+Shift+V so clipboardData is available without permission prompts.
+    if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && ev.key.toLowerCase() === "v") {
       return;
     }
 

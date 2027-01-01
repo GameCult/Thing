@@ -151,6 +151,156 @@ export function encodeWsFrame(frame: WsFrame): Uint8Array {
   return w.finish();
 }
 
+export function checkMsgpackDepth(bytes: Uint8Array, maxDepth = 256): void {
+  if (bytes.byteLength === 0) {
+    throw new RangeError("empty MessagePack payload");
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let pos = 0;
+
+  const need = (n: number): number => {
+    if (n > bytes.byteLength - pos) {
+      throw new RangeError("unexpected EOF in MessagePack payload");
+    }
+    const at = pos;
+    pos += n;
+    return at;
+  };
+
+  const skip = (n: number): void => {
+    if (n > bytes.byteLength - pos) {
+      throw new RangeError("unexpected EOF in MessagePack payload");
+    }
+    pos += n;
+  };
+
+  const stack: number[] = [];
+
+  for (;;) {
+    const tag = bytes[need(1)];
+    let containerItems: number | null = null;
+
+    if (tag <= 0x7f || tag >= 0xe0) {
+      // positive / negative fixint
+    } else if (tag >= 0x80 && tag <= 0x8f) {
+      containerItems = (tag & 0x0f) * 2;
+    } else if (tag >= 0x90 && tag <= 0x9f) {
+      containerItems = tag & 0x0f;
+    } else if (tag >= 0xa0 && tag <= 0xbf) {
+      skip(tag & 0x1f);
+    } else {
+      switch (tag) {
+        case 0xc0:
+        case 0xc2:
+        case 0xc3:
+          break;
+        case 0xc1:
+          throw new RangeError("invalid MessagePack format byte 0xc1");
+        case 0xc4:
+        case 0xd9:
+          skip(bytes[need(1)]);
+          break;
+        case 0xc5:
+        case 0xda:
+          skip(view.getUint16(need(2), false));
+          break;
+        case 0xc6:
+        case 0xdb:
+          skip(view.getUint32(need(4), false));
+          break;
+        case 0xc7: {
+          const len = bytes[need(1)];
+          skip(1 + len);
+          break;
+        }
+        case 0xc8: {
+          const len = view.getUint16(need(2), false);
+          skip(1 + len);
+          break;
+        }
+        case 0xc9: {
+          const len = view.getUint32(need(4), false);
+          skip(1 + len);
+          break;
+        }
+        case 0xca:
+        case 0xce:
+        case 0xd2:
+          skip(4);
+          break;
+        case 0xcb:
+        case 0xcf:
+        case 0xd3:
+          skip(8);
+          break;
+        case 0xcc:
+        case 0xd0:
+          skip(1);
+          break;
+        case 0xcd:
+        case 0xd1:
+        case 0xd4:
+          skip(2);
+          break;
+        case 0xd5:
+          skip(3);
+          break;
+        case 0xd6:
+          skip(5);
+          break;
+        case 0xd7:
+          skip(9);
+          break;
+        case 0xd8:
+          skip(17);
+          break;
+        case 0xdc:
+          containerItems = view.getUint16(need(2), false);
+          break;
+        case 0xdd:
+          containerItems = view.getUint32(need(4), false);
+          break;
+        case 0xde:
+          containerItems = view.getUint16(need(2), false) * 2;
+          break;
+        case 0xdf:
+          containerItems = view.getUint32(need(4), false) * 2;
+          break;
+        default:
+          throw new RangeError(`invalid MessagePack format byte 0x${tag.toString(16)}`);
+      }
+    }
+
+    if (containerItems !== null) {
+      const depth = stack.length + 1;
+      if (depth > maxDepth) {
+        throw new RangeError(`MessagePack nesting depth ${depth} exceeds max ${maxDepth}`);
+      }
+      if (containerItems > 0) {
+        stack.push(containerItems);
+        continue;
+      }
+    }
+
+    while (stack.length > 0) {
+      const remaining = stack[stack.length - 1] - 1;
+      if (remaining === 0) {
+        stack.pop();
+      } else {
+        stack[stack.length - 1] = remaining;
+        break;
+      }
+    }
+    if (stack.length === 0) {
+      break;
+    }
+  }
+
+  if (pos !== bytes.byteLength) {
+    throw new RangeError(`trailing bytes in MessagePack payload: ${bytes.byteLength - pos}`);
+  }
+}
+
 export function decodeWsFrame(bytes: Uint8Array): WsFrame {
   if (bytes.byteLength === 0) {
     throw new Error("empty WS frame");
@@ -162,13 +312,17 @@ export function decodeWsFrame(bytes: Uint8Array): WsFrame {
   const tag = r.readU8();
   let frame: WsFrame;
   switch (tag) {
-    case TAG_SCHEMA_CATALOG:
+    case TAG_SCHEMA_CATALOG: {
+      const schemaName = r.readStr();
+      const membersMsgpack = r.readBytes().slice();
+      checkMsgpackDepth(membersMsgpack);
       frame = {
         tag: TAG_SCHEMA_CATALOG,
-        schemaName: r.readStr(),
-        membersMsgpack: r.readBytes().slice(),
+        schemaName,
+        membersMsgpack,
       };
       break;
+    }
     case TAG_ADMIT_CONTRACT:
       frame = {
         tag: TAG_ADMIT_CONTRACT,
