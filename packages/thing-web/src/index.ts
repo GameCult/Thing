@@ -66,6 +66,18 @@ export function readHostHintsAt(
   y: number,
 ): HostHints | null {
   if (!host.host_hints_at) return null;
+  if (!Number.isFinite(x) || !Number.isFinite(y)) {
+    return {
+      wantsPointer: false,
+      wantsWheel: false,
+      wantsPointerHandler: false,
+      overSurface: false,
+      wantsKeyboard: false,
+      cursorShape: CURSOR_DEFAULT,
+      dragging: false,
+      dragOverSurface: false,
+    };
+  }
   const hints = host.host_hints_at(x, y);
   try {
     return {
@@ -459,13 +471,14 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
   const onWheel = (ev: WheelEvent): void => {
     const [x, y] = localPoint(ev);
     const hints = readHostHintsAt(host, x, y);
+    if (hints !== null && !hints.wantsWheel) {
+      return;
+    }
     const unit = ev.deltaMode === 1 ? WHEEL_LINES : WHEEL_UNITS;
     const dx = ev.deltaMode === 2 ? ev.deltaX * cssWidth : ev.deltaX;
     const dy = ev.deltaMode === 2 ? ev.deltaY * cssHeight : ev.deltaY;
     host.push_wheel(x, y, dx, dy, unit, encodeModifiers(ev));
-    if (hints === null || hints.wantsWheel) {
-      ev.preventDefault();
-    }
+    ev.preventDefault();
     scheduleFrame();
   };
 

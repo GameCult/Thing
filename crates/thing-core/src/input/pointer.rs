@@ -647,17 +647,22 @@ impl Input {
                 commands.drop_pending_live(&surface, &node, StreamKind::SliderScrub);
             }
         }
-        if let Some(Press::Scrollbar { node, vertical, .. }) = &self.pointer.press {
-            let laid_pos = laid.nodes.iter().position(|n| &n.id == node);
-            let still_valid = laid_pos.is_some_and(|pos| {
+        if let Some(Press::Scrollbar { node, vertical, max_scroll, .. }) = &mut self.pointer.press {
+            let laid_pos = laid.nodes.iter().position(|n| n.id == *node);
+            let valid_pos = laid_pos.filter(|&pos| {
                 pos >= floor
                     && !hit::in_ignored_subtree(laid, &index, pos)
                     && laid.nodes[pos].clip.is_some()
-                    && laid.nodes[pos]
-                        .max_scroll
-                        .is_some_and(|m| if *vertical { m.1 > 0.0 } else { m.0 > 0.0 })
+                    && laid.nodes[pos].max_scroll.is_some_and(|m| {
+                        let axis = if *vertical { m.1 } else { m.0 };
+                        axis.is_finite() && axis > 0.0
+                    })
             });
-            if !still_valid {
+            if let Some(pos) = valid_pos {
+                if let Some(max) = laid.nodes[pos].max_scroll {
+                    *max_scroll = if *vertical { max.1 } else { max.0 };
+                }
+            } else {
                 self.pointer.press = None;
             }
         }
@@ -1359,21 +1364,36 @@ impl Input {
                 }
             }
             Some(Press::Scrollbar { node, vertical, grab_offset, track_origin, track_span, thumb_span, max_scroll }) => {
-                if let Some(laid_node) = seen.laid.nodes.iter().find(|n| &n.id == node)
-                    && let Some(max) = laid_node.max_scroll
-                {
-                    let pointer_axis = if *vertical { at.1 } else { at.0 };
-                    let new_off = crate::render::scrollbar_drag_offset(
-                        pointer_axis,
-                        *grab_offset,
-                        *track_origin,
-                        *track_span,
-                        *thumb_span,
-                        *max_scroll,
-                    );
-                    let cur = owners.scroll.of(laid_node);
-                    let next = if *vertical { (cur.0, new_off) } else { (new_off, cur.1) };
-                    owners.scroll.set(node.clone(), clamp(next, max));
+                if let Some(idx) = seen.laid.nodes.iter().position(|n| &n.id == node) {
+                    if let Some(bar) = hit::scrollbar_bar_for_node(
+                        seen.rendered,
+                        seen.laid,
+                        idx,
+                        owners.scroll,
+                        seen.scrollbar,
+                        seen.k(),
+                        *vertical,
+                    ) {
+                        *track_origin = bar.track_origin;
+                        *track_span = bar.track_span;
+                        *thumb_span = bar.thumb_span;
+                        *max_scroll = bar.max_scroll;
+                    }
+                    let laid_node = &seen.laid.nodes[idx];
+                    if let Some(max) = laid_node.max_scroll {
+                        let pointer_axis = if *vertical { at.1 } else { at.0 };
+                        let new_off = crate::render::scrollbar_drag_offset(
+                            pointer_axis,
+                            *grab_offset,
+                            *track_origin,
+                            *track_span,
+                            *thumb_span,
+                            *max_scroll,
+                        );
+                        let cur = owners.scroll.of(laid_node);
+                        let next = if *vertical { (cur.0, new_off) } else { (new_off, cur.1) };
+                        owners.scroll.set(node.clone(), clamp(next, max));
+                    }
                 }
                 return Vec::new();
             }

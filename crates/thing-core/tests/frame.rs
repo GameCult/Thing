@@ -2456,8 +2456,8 @@ fn draggable_scrollbars_vertical_horizontal_track_click_cancel_blur_reconcile_es
     );
     assert!(!core.has_active_press());
 
-    // 5. Reconcile cancels Press::Scrollbar when a modal opens over the scroller.
-    let f5 = run(
+    // 5. Mid-drag scale change refreshes live scrollbar geometry so dragging reaches full max_scroll.
+    run(
         &mut core,
         &mut state,
         FrameInput {
@@ -2466,13 +2466,49 @@ fn draggable_scrollbars_vertical_horizontal_track_click_cancel_blur_reconcile_es
             scale: 1.0,
             events: vec![
                 InputEvent::Focus(true),
-                InputEvent::PointerDown { at: (v_thumb.x + 2.0, thumbs_of(&f4)[0].y + 2.0), button: PointerButton::Primary, modifiers: Modifiers::default() },
+                InputEvent::PointerDown { at: (v_thumb.x + 2.0, v_start_y + 2.0), button: PointerButton::Primary, modifiers: Modifiers::default() },
+            ],
+        },
+    );
+    assert!(core.has_active_press());
+    // Frame at scale 2.0 (re-layouts + updates rendered/laid), then drag to bottom of track.
+    run(&mut core, &mut state, input((200.0, 200.0), 2.0));
+    let f_scaled = run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(9),
+            viewport: (200.0, 200.0),
+            scale: 2.0,
+            events: vec![
+                InputEvent::PointerMove { at: (v_thumb.x + 2.0, v_start_y + 100.0), buttons: 1, modifiers: Modifiers::default() },
+                InputEvent::PointerUp { at: (v_thumb.x + 2.0, v_start_y + 100.0), button: PointerButton::Primary, modifiers: Modifiers::default() },
+            ],
+        },
+    );
+    let scaled_v = thumbs_of(&f_scaled)[0];
+    assert!(
+        (scaled_v.y + scaled_v.h - (v_start_y + 100.0)).abs() < 1e-2,
+        "mid-drag scale change must refresh track/max_scroll so thumb reaches bottom: {:?}",
+        scaled_v
+    );
+
+    // 6. Reconcile cancels Press::Scrollbar when a modal opens over the scroller.
+    let f5 = run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(10),
+            viewport: (200.0, 200.0),
+            scale: 2.0,
+            events: vec![
+                InputEvent::PointerDown { at: (scaled_v.x + 2.0, scaled_v.y + 2.0), button: PointerButton::Primary, modifiers: Modifiers::default() },
             ],
         },
     );
     let _ = f5;
     assert!(core.has_active_press());
     state.put_value(flag_addr, StateValue::Record(vec![("Open".into(), StateValue::Bool(true))]));
-    run(&mut core, &mut state, input((200.0, 200.0), 1.0));
+    run(&mut core, &mut state, input((200.0, 200.0), 2.0));
     assert!(!core.has_active_press(), "modal opening must cancel Press::Scrollbar in reconcile");
 }

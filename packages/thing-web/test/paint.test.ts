@@ -1136,9 +1136,10 @@ test("two-OP_PATH blue fill + red stroke paints distinct fills and PAINT_NONE ha
   assert.equal(ctx.log.filter((e) => e.op === "stroke").length, 0);
 });
 
-test("paintFrame glyph bitmap cache hits on repeated glyphs and enforces LRU eviction at MAX_CACHED_GLYPH_BITMAPS", () => {
+test("paintFrame glyph bitmap cache hits, distinguishes 16.0 vs 16.1, bypasses under transform, latches null 2d, and evicts LRU", () => {
   const prevOffscreen = (globalThis as unknown as { OffscreenCanvas?: unknown }).OffscreenCanvas;
   let offscreenConstructs = 0;
+  let returnNullContext = false;
 
   class FakeOffscreenCanvas {
     readonly fills: number[] = [];
@@ -1146,7 +1147,7 @@ test("paintFrame glyph bitmap cache hits on repeated glyphs and enforces LRU evi
       offscreenConstructs += 1;
     }
     getContext(kind: string) {
-      if (kind !== "2d") return null;
+      if (kind !== "2d" || returnNullContext) return null;
       return {
         fillStyle: "",
         setTransform: () => {},
@@ -1157,7 +1158,6 @@ test("paintFrame glyph bitmap cache hits on repeated glyphs and enforces LRU evi
     }
   }
 
-  (globalThis as unknown as { OffscreenCanvas: unknown }).OffscreenCanvas = FakeOffscreenCanvas;
   try {
     const glyphs: GlyphSource = {
       font_upem: () => 1000,
@@ -1165,8 +1165,10 @@ test("paintFrame glyph bitmap cache hits on repeated glyphs and enforces LRU evi
     };
     const resources = new PainterResources<FakeImage>();
 
+    // 1. Exact drawImage coordinates/dimensions + hit on repeated glyph.
+    (globalThis as unknown as { OffscreenCanvas: unknown }).OffscreenCanvas = FakeOffscreenCanvas;
     const ctx1 = new RecordingContext();
-    const drawnImages: unknown[] = [];
+    const drawnImages: Array<[unknown, number, number, number, number]> = [];
     ctx1.drawImage = (img, dx, dy, dw, dh) => {
       drawnImages.push([img, dx, dy, dw, dh]);
     };
@@ -1190,7 +1192,83 @@ test("paintFrame glyph bitmap cache hits on repeated glyphs and enforces LRU evi
     assert.equal(drawnImages.length, 2, "both glyphs must blit via ctx.drawImage");
     assert.equal(ctx1.log.filter((e) => e.op === "fill").length, 0, "cached glyphs must not call main ctx.fill");
 
-    // Painting > MAX_CACHED_GLYPH_BITMAPS unique glyphs caps cache at MAX_CACHED_GLYPH_BITMAPS.
+    // Glyph 65 bbox: [0, 0]..[115, 700] at fontSize=16, upem=1000, dpr=2 -> scale*dpr = 0.032
+    // devLeft = floor(0)-1 = -1, devTop = floor(-22.4)-1 = -24, devRight = ceil(3.68)+1 = 5, devBottom = ceil(0)+1 = 1
+    // bmpW = 6, bmpH = 25; offsetX = -0.5, offsetY = -12, logicalW = 3, logicalH = 12.5
+    assert.deepEqual(drawnImages[0].slice(1), [10 - 0.5, 20 - 12, 3, 12.5]);
+    assert.deepEqual(drawnImages[1].slice(1), [22 - 0.5, 20 - 12, 3, 12.5]);
+
+    // 2. fontSize 16.0 vs 16.1 must NOT collide in glyphBitmapCache.
+    const font161 = buildFrame({
+      ops: [
+        { kind: OP_TEXT, paintKind: PAINT_SOLID, paintData: packRgba(255, 255, 255, 255), a0: 0, a1: 1, a2: 1, a3: 0, a4: 0, floats: [10, 20, 16.1] },
+      ],
+      glyphIds: [65],
+      glyphXy: [0, 0],
+    });
+    paintFrame(ctx1, font161, glyphs, resources, {
+      dpr: 2,
+      cssWidth: 200,
+      cssHeight: 100,
+      createPath2D: (d) => new FakePath2D(d),
+    });
+    assert.equal(offscreenConstructs, 2, "16.1 must not collide with 16.0");
+    assert.equal(resources.glyphBitmapCache.size, 2);
+
+    // 3. Active OP_TRANSFORM_PUSH bypasses bitmap cache (uses ctx.fill), OP_TRANSFORM_POP restores it.
+    const ctxTx = new RecordingContext();
+    let txDrawn = 0;
+    ctxTx.drawImage = () => {
+      txDrawn += 1;
+    };
+    paintFrame(
+      ctxTx,
+      buildFrame({
+        ops: [
+          { kind: OP_TRANSFORM_PUSH, floats: [2, 0, 0, 2, 5, 5] },
+          { kind: OP_TEXT, paintKind: PAINT_SOLID, paintData: packRgba(255, 255, 255, 255), a0: 0, a1: 1, a2: 1, a3: 0, a4: 0, floats: [10, 20, 16] },
+          { kind: OP_TRANSFORM_POP },
+          { kind: OP_TEXT, paintKind: PAINT_SOLID, paintData: packRgba(255, 255, 255, 255), a0: 0, a1: 1, a2: 1, a3: 0, a4: 0, floats: [10, 20, 16] },
+        ],
+        glyphIds: [65],
+        glyphXy: [0, 0],
+      }),
+      glyphs,
+      resources,
+      { dpr: 2, cssWidth: 200, cssHeight: 100, createPath2D: (d) => new FakePath2D(d) },
+    );
+    assert.equal(ctxTx.log.filter((e) => e.op === "fill").length, 1, "OP_TEXT under OP_TRANSFORM_PUSH must fall back to vector ctx.fill");
+    assert.equal(txDrawn, 1, "OP_TEXT after OP_TRANSFORM_POP must resume cached drawImage");
+
+    // 4. Null OffscreenCanvas 2d context latches offscreen2dSupported = false after first attempt.
+    const resNull = new PainterResources<FakeImage>();
+    offscreenConstructs = 0;
+    returnNullContext = true;
+    const ctxNull = new RecordingContext();
+    paintFrame(ctxNull, twoSameGlyphs, glyphs, resNull, {
+      dpr: 2,
+      cssWidth: 200,
+      cssHeight: 100,
+      createPath2D: (d) => new FakePath2D(d),
+    });
+    assert.equal(offscreenConstructs, 1, "null getContext('2d') must latch offscreen2dSupported = false");
+    assert.equal(resNull.offscreen2dSupported, false);
+    assert.equal(ctxNull.log.filter((e) => e.op === "fill").length, 2);
+
+    // 5. Absent OffscreenCanvas falls back seamlessly to ctx.fill(path).
+    (globalThis as unknown as { OffscreenCanvas?: unknown }).OffscreenCanvas = undefined;
+    const ctxAbsent = new RecordingContext();
+    paintFrame(ctxAbsent, twoSameGlyphs, glyphs, new PainterResources<FakeImage>(), {
+      dpr: 2,
+      cssWidth: 200,
+      cssHeight: 100,
+      createPath2D: (d) => new FakePath2D(d),
+    });
+    assert.equal(ctxAbsent.log.filter((e) => e.op === "fill").length, 2);
+
+    // 6. Painting > MAX_CACHED_GLYPH_BITMAPS unique glyphs caps cache at MAX_CACHED_GLYPH_BITMAPS.
+    returnNullContext = false;
+    (globalThis as unknown as { OffscreenCanvas: unknown }).OffscreenCanvas = FakeOffscreenCanvas;
     const total = MAX_CACHED_GLYPH_BITMAPS + 64;
     const manyIds = new Array<number>(total);
     const manyXy = new Array<number>(total * 2);

@@ -203,6 +203,7 @@ export class PainterResources<TImage extends ImageLike = HTMLImageElement> {
   readonly glyphCache = new Map<number, FontGlyphCache>();
   readonly glyphBitmapCache = new Map<string, GlyphBitmapEntry>();
   readonly imageCache = new Map<string, ImageCacheEntry<TImage>>();
+  offscreen2dSupported = true;
   private readonly decoder = new TextDecoder("utf-8");
 
   decodeString(bytes: Uint8Array, off: number, len: number): string {
@@ -213,6 +214,7 @@ export class PainterResources<TImage extends ImageLike = HTMLImageElement> {
   clear(): void {
     this.glyphCache.clear();
     this.glyphBitmapCache.clear();
+    this.offscreen2dSupported = true;
     for (const entry of this.imageCache.values()) {
       entry.img.onload = null;
       entry.img.onerror = null;
@@ -730,6 +732,8 @@ export function paintFrame<TImage extends ImageLike = HTMLImageElement>(
   const axisValues = frame.axis_values();
   const bytes = frame.bytes();
 
+  let transformDepth = 0;
+
   for (let i = 0; i < count; i++) {
     const kind = opKinds[i];
     const dBase = i * 8;
@@ -936,14 +940,14 @@ export function paintFrame<TImage extends ImageLike = HTMLImageElement>(
 
         const offscreenCtor = (globalThis as unknown as { OffscreenCanvas?: OffscreenCanvasConstructor }).OffscreenCanvas ?? null;
         const canUseBitmaps =
+          transformDepth === 0 &&
+          resources.offscreen2dSupported &&
           typeof offscreenCtor === "function" &&
           typeof ctx.drawImage === "function" &&
           Number.isFinite(fontSize) &&
           fontSize > 0 &&
           Number.isFinite(dpr) &&
           dpr > 0;
-        const fontSizeQ = canUseBitmaps ? Math.round(fontSize * 4) : 0;
-        const dprQ = canUseBitmaps ? Math.round(dpr * 100) : 0;
         const colorHex = (paintData >>> 0).toString(16).padStart(8, "0");
 
         for (let g = 0; g < gLen; g++) {
@@ -978,8 +982,8 @@ export function paintFrame<TImage extends ImageLike = HTMLImageElement>(
           if (path !== null && path !== undefined) {
             const gx = glyphXy[idx * 2];
             const gy = glyphXy[idx * 2 + 1];
-            if (canUseBitmaps && bbox !== null && bbox !== undefined) {
-              const bmpKey = `${fontId}:${varKey}:${glyphId}:${fontSizeQ}:${colorHex}:${dprQ}`;
+            if (canUseBitmaps && resources.offscreen2dSupported && bbox !== null && bbox !== undefined) {
+              const bmpKey = `${fontId}:${varKey}:${glyphId}:${fontSize}:${colorHex}:${dpr}`;
               let bmp = cacheGet(resources.glyphBitmapCache, bmpKey);
               if (bmp === undefined) {
                 const devLeft = Math.floor(bbox.minX * scale * dpr) - 1;
@@ -1003,6 +1007,8 @@ export function paintFrame<TImage extends ImageLike = HTMLImageElement>(
                       logicalH: bmpH / dpr,
                     };
                     cacheSet(resources.glyphBitmapCache, bmpKey, bmp, MAX_CACHED_GLYPH_BITMAPS);
+                  } else {
+                    resources.offscreen2dSupported = false;
                   }
                 }
               }
@@ -1088,6 +1094,7 @@ export function paintFrame<TImage extends ImageLike = HTMLImageElement>(
         break;
       }
       case OP_TRANSFORM_PUSH: {
+        transformDepth += 1;
         ctx.save();
         ctx.transform(
           opFloats[fBase],
@@ -1100,6 +1107,7 @@ export function paintFrame<TImage extends ImageLike = HTMLImageElement>(
         break;
       }
       case OP_TRANSFORM_POP: {
+        transformDepth = Math.max(0, transformDepth - 1);
         ctx.restore();
         break;
       }

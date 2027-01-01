@@ -1041,7 +1041,7 @@ test("mountThingWeb skips setPointerCapture and wheel preventDefault when host_h
     win.flushRaf();
 
     // 1. Over empty WebGL background: pointerdown must NOT capture pointer or steal focus,
-    //    and wheel must NOT call preventDefault().
+    //    and wheel must NOT call preventDefault(), push_wheel, or schedule a rAF.
     canvas.dispatch(
       "pointerdown",
       { pointerId: 11, button: 0, clientX: 5, clientY: 5, shiftKey: false, ctrlKey: false, altKey: false, metaKey: false },
@@ -1050,6 +1050,8 @@ test("mountThingWeb skips setPointerCapture and wheel preventDefault when host_h
     assert.deepEqual(canvas.setCaptureCalls, []);
     assert.notEqual(doc.activeElement, canvas);
     assert.deepEqual(downCalls, [[5, 5, 0]]);
+    win.flushRaf();
+    assert.equal(win.rafs.size, 0);
 
     let bgWheelPrevented = false;
     canvas.dispatch(
@@ -1071,10 +1073,24 @@ test("mountThingWeb skips setPointerCapture and wheel preventDefault when host_h
       false,
     );
     assert.equal(bgWheelPrevented, false);
-    assert.deepEqual(wheelCalls, [[5, 5, 0, 120]]);
+    assert.deepEqual(wheelCalls, [], "wantsWheel === false must NOT push_wheel to host");
+    assert.equal(win.rafs.size, 0, "wantsWheel === false must NOT schedule wasted rAF");
+
+    // Non-finite coords in readHostHintsAt return idle default hints without calling host_hints_at.
+    const nanHints = readHostHintsAt(host, Number.NaN, Number.POSITIVE_INFINITY);
+    assert.deepEqual(nanHints, {
+      wantsPointer: false,
+      wantsWheel: false,
+      wantsPointerHandler: false,
+      overSurface: false,
+      wantsKeyboard: false,
+      cursorShape: CURSOR_DEFAULT,
+      dragging: false,
+      dragOverSurface: false,
+    });
 
     // 2. Over interactive Thing UI / scrollable container: pointerdown captures + focuses,
-    //    and wheel calls preventDefault().
+    //    and wheel calls push_wheel + preventDefault().
     hintsState = {
       wants_pointer: true,
       wants_wheel: true,
@@ -1111,6 +1127,7 @@ test("mountThingWeb skips setPointerCapture and wheel preventDefault when host_h
       false,
     );
     assert.equal(uiWheelPrevented, true);
+    assert.deepEqual(wheelCalls, [[40, 30, 0, -60]]);
 
     mounted.dispose();
   } finally {

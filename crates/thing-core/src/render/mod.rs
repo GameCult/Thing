@@ -1472,7 +1472,7 @@ impl<'a, 'p> Painter<'a, 'p> {
         // A fault commands left on the node shows over its own paint, under what is inside it.
         if self.emit_placed && self.input.session.states.is_some_and(|states| states.get(&laid.id).mark.is_some()) {
             let color = self.named(&laid.id, "thing.error");
-            let radii = control_ring_radius(node);
+            let radii = control_ring_radius(node, rect);
             self.out.ir.push_op(RenderOp::StrokeRect {
                 rect,
                 radii,
@@ -1488,7 +1488,7 @@ impl<'a, 'p> Painter<'a, 'p> {
                 _ => rect,
             };
             let color = self.named(&laid.id, "thing.focus");
-            let radii = control_ring_radius(node);
+            let radii = control_ring_radius(node, ring);
             self.out.ir.push_op(RenderOp::StrokeRect {
                 rect: ring,
                 radii,
@@ -2029,11 +2029,11 @@ impl<'a, 'p> Painter<'a, 'p> {
     }
 }
 
-fn control_ring_radius(node: &Node) -> CornerRadii {
-    if matches!(node, Node::Button(_)) {
-        CornerRadii::uniform(4.0)
-    } else {
-        CornerRadii::ZERO
+fn control_ring_radius(node: &Node, rect: Rect) -> CornerRadii {
+    match node {
+        Node::Button(_) => CornerRadii::uniform(4.0),
+        Node::Toggle(_) => CornerRadii::uniform((rect.h * 0.5).min(rect.w * 0.5).max(0.0)),
+        _ => CornerRadii::ZERO,
     }
 }
 

@@ -1469,10 +1469,10 @@ fn focus_ring_draws_one_stroke_on_f04_and_f05_and_hides_when_not_visible() {
     assert!(
         drawn_f04.ir.ops.iter().any(|c| matches!(
             c,
-            RenderOp::StrokeRect { radii, fill: FillPaint::Solid(color), .. }
-                if *color == focus_color && *radii == CornerRadii::ZERO
+            RenderOp::StrokeRect { rect, radii, fill: FillPaint::Solid(color), .. }
+                if *color == focus_color && *radii == CornerRadii::uniform((rect.h * 0.5).min(rect.w * 0.5))
         )),
-        "non-Button focus ring keeps CornerRadii::ZERO"
+        "Toggle focus ring uses pill CornerRadii matching Toggle chrome"
     );
 
     let confirm = nid("confirm");

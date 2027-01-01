@@ -644,7 +644,7 @@ fn ancestor_interactive_handlers(
         let Some(laid_node) = laid.nodes.get(idx) else {
             break;
         };
-        if laid_node.max_scroll.is_some_and(|m| m.0 > 0.0 || m.1 > 0.0) {
+        if laid_node.max_scroll.is_some_and(|m| (m.0.is_finite() && m.0 > 0.0) || (m.1.is_finite() && m.1 > 0.0)) {
             has_wheel = true;
         }
         if let Some(node) = index.get(&laid_node.id).copied() {
@@ -667,6 +667,37 @@ pub(super) struct ScrollbarHit {
     pub(super) node: String,
     pub(super) bar: crate::render::ScrollbarBar,
     pub(super) on_thumb: bool,
+}
+
+pub(super) fn scrollbar_bar_for_node(
+    rendered: &Rendered,
+    laid: &LaidTree,
+    idx: usize,
+    scroll: &ScrollOffsets,
+    scrollbar_thickness: f32,
+    k: f32,
+    vertical: bool,
+) -> Option<crate::render::ScrollbarBar> {
+    let laid_node = laid.nodes.get(idx)?;
+    let (Some(padding), Some(max)) = (laid_node.clip, laid_node.max_scroll) else {
+        return None;
+    };
+    let placed = rendered.placed.iter().find(|p| p.laid_index == idx)?;
+    let padding_logical = Rect {
+        x: placed.rect.x + (padding.x - laid_node.rect.x) / k,
+        y: placed.rect.y + (padding.y - laid_node.rect.y) / k,
+        w: padding.w / k,
+        h: padding.h / k,
+    };
+    let geom = crate::render::scrollbar_geometry(
+        padding_logical,
+        (padding.w, padding.h),
+        max,
+        scroll.of(laid_node),
+        scrollbar_thickness,
+        k,
+    );
+    if vertical { geom.vertical } else { geom.horizontal }
 }
 
 pub(super) fn scrollbar_hit_at(
@@ -703,7 +734,7 @@ pub(super) fn scrollbar_hit_at(
             break;
         };
         if let (Some(padding), Some(max)) = (laid_node.clip, laid_node.max_scroll)
-            && (max.0 > 0.0 || max.1 > 0.0)
+            && ((max.0.is_finite() && max.0 > 0.0) || (max.1.is_finite() && max.1 > 0.0))
             && let Some(placed) = rendered.placed.iter().find(|p| p.laid_index == idx)
             && placed.visible.is_some_and(|vis| covers(vis, point, k))
         {
