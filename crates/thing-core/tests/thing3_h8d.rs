@@ -9,16 +9,17 @@
 use thing_contract::authoring::{Ui, box_, col, hex, param, rgba, rich_text, text_span, use_};
 use thing_contract::*;
 use thing_core::bind::{Binder, Bound, Field};
+use thing_core::diagnostic::Code;
 use thing_core::layout::{
-    Constraint, FontId, Glyph, Leaf, Measure, Rect, Run, TextDir, TextLayout, TextLine,
-    TextRequest, TextRunSpan, layout,
+    Constraint, FontAxis, FontId, FontTag, Glyph, Leaf, Measure, Rect, Run, TextDir, TextLayout,
+    TextLine, TextRequest, TextRunSpan, layout,
 };
 use thing_core::port::{Address, Change, Entry, Ledger, Record, StateValue};
 use thing_core::render::{
     FillPaint, RenderInput, RenderOp, ScrollOffsets, Session, TextRunRef, render, validate,
 };
 use thing_core::resolve::{Limits, resolve};
-use thing_core::theme::Theme;
+use thing_core::theme::{TextStyle, Theme};
 use thing_testkit::build::{path as mpath, seg, ver};
 use thing_testkit::mem_state::MemState;
 
@@ -416,6 +417,11 @@ fn rich_text_span_absent_omits_cleanly_error_renders_inline_and_span_text_trigge
         &mut ledger,
     );
     assert!(applied.needs_layout.contains(&key), "Field::SpanText change must trigger needs_layout");
+    assert!(
+        applied.diagnostics.iter().any(|d| d.code == Code::BindTypeMismatch),
+        "expected BindTypeMismatch diagnostic for Bound::Error span, got {:?}",
+        applied.diagnostics
+    );
 
     let laid_err = layout(binder.tree(&key).unwrap(), &frame, &mut measure).unwrap();
     let r_err = render(
@@ -442,6 +448,91 @@ fn rich_text_span_absent_omits_cleanly_error_renders_inline_and_span_text_trigge
             ("A".to_string(), rgba_u8(255, 255, 255, 255)),
             ("\u{FFFD}".to_string(), theme.color("thing.error").unwrap()),
             ("Z".to_string(), rgba_u8(0x38, 0xbd, 0xf8, 0xff)),
+        ]
+    );
+}
+
+#[test]
+fn rich_text_per_span_style_token_emits_axes_and_palette() {
+    let mut theme = Theme::std();
+    theme.text.insert(
+        "var_body".into(),
+        TextStyle {
+            color: rgba_u8(220, 220, 230, 255),
+            font: None,
+            size: 16.0,
+            axes: vec![FontAxis { tag: FontTag::WGHT, value: 400.0 }],
+            features: Vec::new(),
+            palette: None,
+            shadow: None,
+            underline: false,
+            bold: false,
+            italic: false,
+        },
+    );
+    theme.text.insert(
+        "var_heading".into(),
+        TextStyle {
+            color: rgba_u8(255, 200, 100, 255),
+            font: None,
+            size: 20.0,
+            axes: vec![FontAxis { tag: FontTag::WGHT, value: 800.0 }],
+            features: Vec::new(),
+            palette: Some(1),
+            shadow: None,
+            underline: false,
+            bold: false,
+            italic: false,
+        },
+    );
+
+    let doc = Ui::surface(PROVIDER, "span_styles", 1, "SpanStyles")
+        .root(
+            col().child(
+                rich_text([
+                    text_span("var ").style_token("var_body"),
+                    text_span("head").style_token("var_heading"),
+                ])
+                .style_token("var_body"),
+            ),
+        )
+        .build();
+
+    let res = resolve(&doc, &MemState::new(), &Limits::default());
+    let mut binder = Binder::new(Limits::default());
+    let mut port = MemState::new();
+    let mut ledger = Ledger::new();
+    binder.bind(res.tree.unwrap(), &mut port, &mut ledger);
+    let tree = binder.tree(&doc.record_key()).unwrap();
+    let frame = thing_core::layout::LayoutFrame { scale: 1.0, viewport: (300.0, 100.0) };
+    let mut measure = RichSpanMockMeasure;
+    let laid = layout(tree, &frame, &mut measure).unwrap();
+    let scroll = ScrollOffsets::default();
+    let rendered = render(
+        tree,
+        &laid,
+        &RenderInput { scale: 1.0, viewport: (300.0, 100.0), scroll: &scroll, theme: &theme, session: Session::EMPTY },
+        &mut measure,
+    );
+    assert_eq!(validate(&rendered.ir), Ok(()));
+
+    let emitted: Vec<(Vec<FontAxis>, Option<u32>)> = rendered
+        .ir
+        .ops
+        .iter()
+        .filter_map(|op| match op {
+            RenderOp::Text { run: TextRunRef::Glyphs { axes, palette, .. }, .. } => {
+                let ax = rendered.ir.axes(*axes).unwrap().to_vec();
+                Some((ax, *palette))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        emitted,
+        vec![
+            (vec![FontAxis { tag: FontTag::WGHT, value: 400.0 }], None),
+            (vec![FontAxis { tag: FontTag::WGHT, value: 800.0 }], Some(1)),
         ]
     );
 }

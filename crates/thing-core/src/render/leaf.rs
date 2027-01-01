@@ -126,7 +126,7 @@ impl<'a> Painter<'a, '_> {
         let emit_bar = |ir: &mut super::ir::RenderIr, x_min: f32, x_max: f32, seg_color: Rgba, seg_size: f32| {
             let style_size = if seg_size > 0.0 && seg_size.is_finite() { seg_size } else { size };
             let thickness = (style_size / 16.0).clamp(1.0, 3.0).min(line.height);
-            let raw_y = baseline + (size * 0.12).max(1.0);
+            let raw_y = baseline + (style_size * 0.12).max(1.0);
             let max_y = (line.height - thickness).max(0.0);
             let rel_y = raw_y.clamp(0.0, max_y);
             ir.push_op(RenderOp::FillRect {
@@ -322,6 +322,7 @@ impl<'a> Painter<'a, '_> {
             spans: &span_inputs,
         };
         let mut axes_span: Option<IrSpan<FontAxis>> = None;
+        let mut span_axes_cache: Vec<Option<IrSpan<FontAxis>>> = vec![None; spans.len()];
         let mut shadow_idx: Option<Option<IrIndex<DropShadow>>> = None;
         for line in text.text(&request, at.w).lines.into_iter().filter(|line| line.y + line.height <= room) {
             let shadow = *shadow_idx.get_or_insert_with(|| shadow_opt.map(|s| self.out.ir.push_shadow(s)));
@@ -338,15 +339,33 @@ impl<'a> Painter<'a, '_> {
                 let run_span_idx = match &run {
                     Run::Glyphs { span_index, .. } => *span_index,
                 };
-                let run_color = run_span_idx
-                    .and_then(|i| spans.get(i as usize))
-                    .map_or(color, |s| s.color);
+                let span_entry = run_span_idx.and_then(|i| spans.get(i as usize).map(|s| (i as usize, s)));
+                let run_color = span_entry.map_or(color, |(_, s)| s.color);
+                let sp_style = span_entry.and_then(|(_, s)| self.input.theme.text.get(s.style_token));
+                let run_palette = match (span_entry, sp_style) {
+                    (Some(_), Some(st)) => node_palette.or(st.palette),
+                    _ => palette,
+                };
                 let primary_axes = if matches!(&run, Run::Glyphs { axes: None, .. }) {
-                    *axes_span.get_or_insert_with(|| self.out.ir.push_axes(&axes_vec))
+                    match (span_entry, sp_style) {
+                        (Some((idx, s)), Some(st)) if s.style_token != token => {
+                            let cached = &mut span_axes_cache[idx];
+                            match *cached {
+                                Some(span_ir) => span_ir,
+                                None => {
+                                    let merged = merge_axes_slice(&st.axes, node_axes);
+                                    let pushed = self.out.ir.push_axes(&merged);
+                                    *cached = Some(pushed);
+                                    pushed
+                                }
+                            }
+                        }
+                        _ => *axes_span.get_or_insert_with(|| self.out.ir.push_axes(&axes_vec)),
+                    }
                 } else {
                     IrSpan::EMPTY
                 };
-                let run_ref = self.push_run(run, primary_axes, palette);
+                let run_ref = self.push_run(run, primary_axes, run_palette);
                 self.out.ir.push_op(RenderOp::Text { origin, run: run_ref, color: run_color, shadow });
             }
             if let Some(ref ul) = underline_line {

@@ -1112,7 +1112,6 @@ impl<B: FontBackend> TextEngine<B> {
     /// When `max_w < advance("…")` (too narrow to fit even the ellipsis glyph), emits a 0-width
     /// empty-runs line with preserved `line_height` so ellipsis text never overflows `wrap_width`.
     #[allow(clippy::too_many_arguments)]
-    #[allow(clippy::too_many_arguments)]
     fn build_ellipsized_line(
         &mut self,
         para_content: &str,
@@ -1145,30 +1144,39 @@ impl<B: FontBackend> TextEngine<B> {
         let ellipsis_script = resolve_paragraph_scripts(ellipsis_str, swe, prop_names)
             .first()
             .map_or(FontTag(*b"Latn"), |x| x.2);
+        let measure_ellipsis = |backend: &mut B,
+                                shape_scratch: &mut Vec<_>,
+                                variants: &mut Vec<ResolvedVariant>,
+                                span_idx: usize|
+         -> Result<(usize, f32), FontError> {
+            let v_idx = resolve_cluster_variant(
+                backend,
+                variants,
+                span_variants[span_idx],
+                &span_fb_variants[span_idx],
+                ellipsis_str,
+            )?;
+            let ev = &variants[v_idx];
+            backend.shape_utf8(
+                ev.face,
+                &ev.axes,
+                ellipsis_str,
+                base_dir,
+                ellipsis_script,
+                &[],
+                shape_scratch,
+            )?;
+            let ev_scale = spans[span_idx].size_px / f32::from(ev.upem);
+            let adv: f32 = shape_scratch.iter().map(|sg| (sg.x_adv as f32) * ev_scale).sum();
+            Ok((v_idx, adv))
+        };
         let mut cached_el_span = initial_span_idx;
-        let mut ellipsis_variant_idx = resolve_cluster_variant(
+        let (mut ellipsis_variant_idx, mut ellipsis_adv) = measure_ellipsis(
             &mut self.backend,
-            variants,
-            span_variants[initial_span_idx],
-            &span_fb_variants[initial_span_idx],
-            ellipsis_str,
-        )?;
-        let ev = &variants[ellipsis_variant_idx];
-        self.backend.shape_utf8(
-            ev.face,
-            &ev.axes,
-            ellipsis_str,
-            base_dir,
-            ellipsis_script,
-            &[],
             &mut self.shape_scratch,
+            variants,
+            initial_span_idx,
         )?;
-        let ev_scale = spans[initial_span_idx].size_px / f32::from(ev.upem);
-        let ellipsis_adv: f32 = self
-            .shape_scratch
-            .iter()
-            .map(|sg| (sg.x_adv as f32) * ev_scale)
-            .sum();
 
         let empty_line = |backend: &mut B,
                           variants: &[ResolvedVariant],
@@ -1221,6 +1229,22 @@ impl<B: FontBackend> TextEngine<B> {
                     .iter()
                     .map(|c| c.advance)
                     .sum();
+                let tail_span = if non_ws > cand_start_ci {
+                    clusters[non_ws - 1].span_index
+                } else if cand_end_ci > cand_start_ci {
+                    clusters[cand_start_ci].span_index
+                } else {
+                    fallback_span
+                };
+                if tail_span != cached_el_span {
+                    (ellipsis_variant_idx, ellipsis_adv) = measure_ellipsis(
+                        &mut self.backend,
+                        &mut self.shape_scratch,
+                        variants,
+                        tail_span,
+                    )?;
+                    cached_el_span = tail_span;
+                }
                 if prefix_w + ellipsis_adv <= w + 1e-5 {
                     trim_end = non_ws;
                     break;
@@ -3652,5 +3676,65 @@ mod tests {
             Run::Glyphs { glyphs, .. } => glyphs.last().map(|g| g.id),
         });
         assert_eq!(last_gid, Some(50));
+    }
+
+    #[test]
+    fn build_ellipsized_line_recomputes_ellipsis_advance_across_span_sizes() {
+        let mut backend = MockBackend::default();
+        // 'A' = 600 upem (6px at 10px), '\u{2026}' = 1000 upem (10px at 10px, 32px at 32px).
+        // With wrap: false and width 32px, candidate line holds "AAAABB".
+        // Trimming drops trailing 32px "BB" and enters 10px "AAAA": "AAA…" = 18 + 10 = 28px <= 32px.
+        // Without recomputing ellipsis_adv on span change, 32px ellipsis_adv would wipe all 'A's!
+        let face = backend.add_face(
+            800.0,
+            -200.0,
+            100.0,
+            &[('A', 10, 600), ('B', 20, 1000), ('\u{2026}', 99, 1000)],
+        );
+        let mut engine = TextEngine::new(backend);
+        let fid = engine.register_face_axes(face, &[]).unwrap();
+        let mut theme = Theme::std();
+        let mut small = theme.text["body"].clone();
+        small.font = Some(fid);
+        small.size = 10.0;
+        let mut big = small.clone();
+        big.size = 32.0;
+        theme.text.insert("small".into(), small);
+        theme.text.insert("big".into(), big);
+        engine.set_theme(&theme);
+
+        let spans = [
+            TextSpanInput { text: "AAAA", style_token: "small", bold: None, italic: None },
+            TextSpanInput { text: "BB", style_token: "big", bold: None, italic: None },
+        ];
+        let laid = engine.text(
+            &TextRequest {
+                node: "el_sz",
+                text: "",
+                style_token: "small",
+                wrap: false,
+                max_lines: Some(1),
+                ellipsis: true,
+                geometry: false,
+                axes: &[],
+                features: &[],
+                spans: &spans,
+            },
+            32.0,
+        );
+
+        assert_eq!(laid.lines.len(), 1);
+        let glyph_ids: Vec<u32> = laid.lines[0]
+            .runs
+            .iter()
+            .flat_map(|r| match r {
+                Run::Glyphs { glyphs, .. } => glyphs.iter().map(|g| g.id),
+            })
+            .collect();
+        assert_eq!(
+            glyph_ids,
+            vec![10, 10, 10, 99],
+            "expected 'AAA…' to survive alongside ellipsis, got {glyph_ids:?}"
+        );
     }
 }
