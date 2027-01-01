@@ -334,9 +334,9 @@ public sealed class AuthoringTests
         using var client = new ClientWebSocket();
         await client.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/ws/"), cts.Token);
 
-        // Initial burst: 0x01 WidgetManifest catalog + 0x01 HostTelemetry catalog + 0x02 SurfaceDocument + 0x03 WidgetManifest + 0x03 HostTelemetry = 5 frames
+        // Initial burst: 0x01 WidgetManifest catalog + 0x01 HostTelemetry catalog + 0x02 SurfaceDocument + 0x03 WidgetManifest + 0x03 HostTelemetry + 0x05 MountSurface = 6 frames
         var initialFrames = new List<ThingWsFrame>();
-        for (var i = 0; i < 5; i++)
+        for (var i = 0; i < 6; i++)
         {
             initialFrames.Add(ThingWsFrame.Decode(await ReceiveBinaryAsync(client, cts.Token)));
         }
@@ -344,6 +344,10 @@ public sealed class AuthoringTests
         Assert.That(initialFrames.OfType<SchemaCatalogWsFrame>().Count(), Is.EqualTo(2));
         Assert.That(initialFrames.OfType<AdmitContractWsFrame>().Count(), Is.EqualTo(1));
         Assert.That(initialFrames.OfType<AdmitStateWsFrame>().Count(), Is.EqualTo(2));
+        var mountFrames = initialFrames.OfType<MountSurfaceWsFrame>().ToList();
+        Assert.That(mountFrames.Count, Is.EqualTo(1));
+        Assert.That(mountFrames[0].ProviderId, Is.EqualTo("ygg.dash"));
+        Assert.That(mountFrames[0].SurfaceKey, Is.EqualTo(surface.RecordKey));
 
         // Telemetry update -> emits ONLY 0x03 AdmitState (0x02 count == 0)
         var emitted1 = await provider.EmitAsync(
@@ -440,7 +444,7 @@ public sealed class AuthoringTests
 
         using var goodClient = new ClientWebSocket();
         await goodClient.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/ws/"), cts.Token);
-        for (var i = 0; i < 5; i++)
+        for (var i = 0; i < 6; i++)
         {
             await ReceiveBinaryAsync(goodClient, cts.Token);
         }
@@ -448,7 +452,7 @@ public sealed class AuthoringTests
         // Bad client sends malformed [0xff] ThingWsFrame -> closed cleanly with ProtocolError without faulting server
         using var badClient = new ClientWebSocket();
         await badClient.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/ws/"), cts.Token);
-        for (var i = 0; i < 5; i++)
+        for (var i = 0; i < 6; i++)
         {
             await ReceiveBinaryAsync(badClient, cts.Token);
         }
@@ -462,7 +466,7 @@ public sealed class AuthoringTests
         // Second bad client sends 0x10 CommandInvocation with nil [0xc0] payload -> ProtocolError without faulting server
         using var nilClient = new ClientWebSocket();
         await nilClient.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/ws/"), cts.Token);
-        for (var i = 0; i < 5; i++)
+        for (var i = 0; i < 6; i++)
         {
             await ReceiveBinaryAsync(nilClient, cts.Token);
         }
@@ -507,7 +511,7 @@ public sealed class AuthoringTests
 
         using var wrongPidClient = new ClientWebSocket();
         await wrongPidClient.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/ws/"), cts.Token);
-        for (var i = 0; i < 7; i++)
+        for (var i = 0; i < 8; i++)
         {
             await ReceiveBinaryAsync(wrongPidClient, cts.Token);
         }
@@ -523,7 +527,7 @@ public sealed class AuthoringTests
 
         using var wrongTagClient = new ClientWebSocket();
         await wrongTagClient.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/ws/"), cts.Token);
-        for (var i = 0; i < 7; i++)
+        for (var i = 0; i < 8; i++)
         {
             await ReceiveBinaryAsync(wrongTagClient, cts.Token);
         }
@@ -574,7 +578,7 @@ public sealed class AuthoringTests
 
         using var client = new ClientWebSocket();
         await client.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/ws/"), cts.Token);
-        for (var i = 0; i < 5; i++)
+        for (var i = 0; i < 6; i++)
         {
             await ReceiveBinaryAsync(client, cts.Token);
         }
@@ -1254,8 +1258,8 @@ public sealed class AuthoringTests
 
         using var client = new ClientWebSocket();
         await client.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/ws/"), cts.Token);
-        // Initial burst: manifest catalog + host catalog + surface contract + manifest state + host state = 5 frames (zero BigBlob leaked!)
-        for (var i = 0; i < 5; i++)
+        // Initial burst: manifest catalog + host catalog + surface contract + manifest state + host state + mount surface = 6 frames (zero BigBlob leaked!)
+        for (var i = 0; i < 6; i++)
         {
             var f = ThingWsFrame.Decode(await ReceiveBinaryAsync(client, cts.Token));
             if (f is SchemaCatalogWsFrame cat)
@@ -1340,8 +1344,8 @@ public sealed class AuthoringTests
 
         using var liveClient = new ClientWebSocket();
         await liveClient.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/ws/"), cts.Token);
-        // manifest catalog + host catalog + surface contract + manifest state = 4 initial frames
-        for (var i = 0; i < 4; i++)
+        // manifest catalog + host catalog + surface contract + manifest state + mount surface = 5 initial frames
+        for (var i = 0; i < 5; i++)
         {
             await ReceiveBinaryAsync(liveClient, cts.Token);
         }
@@ -1403,8 +1407,8 @@ public sealed class AuthoringTests
         using var snapshotClient = new ClientWebSocket();
         await snapshotClient.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/ws/"), cts.Token);
         var snapshotFrames = new List<ThingWsFrame>();
-        // 5 fixed frames: 2 catalogs + 1 surface + 1 manifest + 1 sentinel; optional host:main state
-        for (var i = 0; i < 5; i++)
+        // 6 fixed frames: 2 catalogs + 1 surface + 1 manifest + 1 sentinel + 1 MountSurface; optional host:main state
+        for (var i = 0; i < 6; i++)
         {
             snapshotFrames.Add(ThingWsFrame.Decode(await ReceiveBinaryAsync(snapshotClient, cts.Token)));
         }
@@ -1485,9 +1489,9 @@ public sealed class AuthoringTests
 
         public override async Task SendAsync(ArraySegment<byte> buffer, WebSocketMessageType messageType, bool endOfMessage, CancellationToken cancellationToken)
         {
-            // Let the 3 initial snapshot frames pass, then stall indefinitely on the first broadcast frame.
+            // Let the 5 initial snapshot frames pass, then stall indefinitely on the first broadcast frame.
             var n = Interlocked.Increment(ref _sendCount);
-            if (n <= 3)
+            if (n <= 5)
             {
                 return;
             }
@@ -1518,8 +1522,8 @@ public sealed class AuthoringTests
 
         using var healthyClient = new ClientWebSocket();
         await healthyClient.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/ws/"), cts.Token);
-        // manifest catalog + host catalog + surface contract + manifest state = 4 initial frames
-        for (var i = 0; i < 4; i++)
+        // manifest catalog + host catalog + surface contract + manifest state + mount surface = 5 initial frames
+        for (var i = 0; i < 5; i++)
         {
             await ReceiveBinaryAsync(healthyClient, cts.Token);
         }
@@ -1577,6 +1581,223 @@ public sealed class AuthoringTests
         Assert.That(aliveDecoded.StatusLabel, Is.EqualTo("still-alive"));
 
         await healthyClient.CloseAsync(WebSocketCloseStatus.NormalClosure, "done", cts.Token);
+        cts.Cancel();
+        await serverTask;
+    }
+
+    private sealed class PolicyCloseTrackingWebSocket : WebSocket
+    {
+        private readonly Queue<byte[]> _inboundFrames = new();
+        private readonly SemaphoreSlim _inboundSignal = new(0);
+        private readonly TaskCompletionSource _sendGateEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _sendGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _abortTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly List<byte[]> _sentFrames = new();
+        private readonly int _slowSendDelayMs;
+        private int _sendCount;
+        private WebSocketState _state = WebSocketState.Open;
+
+        public PolicyCloseTrackingWebSocket(int slowSendDelayMs = 0)
+        {
+            _slowSendDelayMs = slowSendDelayMs;
+        }
+
+        public Task SendGateEntered => _sendGateEntered.Task;
+        public WebSocketCloseStatus? ClosedStatus { get; private set; }
+        public string? ClosedReason { get; private set; }
+        public bool WasAborted { get; private set; }
+        public IReadOnlyList<byte[]> SentFrames => _sentFrames;
+
+        public override WebSocketCloseStatus? CloseStatus => ClosedStatus;
+        public override string? CloseStatusDescription => ClosedReason;
+        public override WebSocketState State => _state;
+        public override string? SubProtocol => null;
+
+        public void PushInbound(byte[] frame)
+        {
+            lock (_inboundFrames)
+            {
+                _inboundFrames.Enqueue(frame);
+            }
+            _inboundSignal.Release();
+        }
+
+        public void ReleaseSendGate() => _sendGate.TrySetResult();
+
+        public override void Abort()
+        {
+            WasAborted = true;
+            _state = WebSocketState.Aborted;
+            _abortTcs.TrySetResult();
+            _sendGate.TrySetResult();
+        }
+
+        public override Task CloseAsync(WebSocketCloseStatus closeStatus, string? statusDescription, CancellationToken cancellationToken)
+        {
+            ClosedStatus = closeStatus;
+            ClosedReason = statusDescription;
+            _state = WebSocketState.Closed;
+            _abortTcs.TrySetResult();
+            return Task.CompletedTask;
+        }
+
+        public override Task CloseOutputAsync(WebSocketCloseStatus closeStatus, string? statusDescription, CancellationToken cancellationToken)
+        {
+            ClosedStatus = closeStatus;
+            ClosedReason = statusDescription;
+            _state = WebSocketState.CloseSent;
+            return Task.CompletedTask;
+        }
+
+        public override void Dispose() => Abort();
+
+        public override async Task<WebSocketReceiveResult> ReceiveAsync(ArraySegment<byte> buffer, CancellationToken cancellationToken)
+        {
+            using var reg = cancellationToken.Register(() => _abortTcs.TrySetResult());
+            var waitInbound = _inboundSignal.WaitAsync(cancellationToken);
+            var completed = await Task.WhenAny(waitInbound, _abortTcs.Task).ConfigureAwait(false);
+            if (completed == _abortTcs.Task)
+            {
+                throw new WebSocketException("aborted");
+            }
+
+            byte[] next;
+            lock (_inboundFrames)
+            {
+                next = _inboundFrames.Dequeue();
+            }
+
+            next.CopyTo(buffer.Array!, buffer.Offset);
+            return new WebSocketReceiveResult(next.Length, WebSocketMessageType.Binary, true);
+        }
+
+        public override async Task SendAsync(ArraySegment<byte> buffer, WebSocketMessageType messageType, bool endOfMessage, CancellationToken cancellationToken)
+        {
+            // Let the 6 initial snapshot frames pass, then stall or delay on broadcast frames.
+            var n = Interlocked.Increment(ref _sendCount);
+            if (n > 6)
+            {
+                _sendGateEntered.TrySetResult();
+                if (_slowSendDelayMs > 0)
+                {
+                    await Task.Delay(_slowSendDelayMs, cancellationToken).ConfigureAwait(false);
+                }
+                else
+                {
+                    await _sendGate.Task.ConfigureAwait(false);
+                }
+            }
+
+            lock (_sentFrames)
+            {
+                _sentFrames.Add(buffer.AsSpan().ToArray());
+            }
+        }
+    }
+
+    [Test]
+    public async Task ThingProviderWidgetModeOmitsMountSurfaceAndRejectsManifestStateAndIsolatesCommandReplies()
+    {
+        var hostRef = StateRef.Of<HostTelemetry>("ygg.h7a", "host:main");
+        var blobRef = StateRef.Of<BigBlobTelemetry>("ygg.h7a", "blob:main", "ygg.h7a.blob.v1");
+        var surface = Ui.Surface("ygg.h7a", "main", 1, "Main", ui =>
+        {
+            ui.Command("ping");
+            ui.Col(c => c.Text(hostRef.Bind(x => x.StatusLabel)));
+        });
+
+        var cmdProcessed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var provider = new ThingProvider("ygg.h7a", "H7a")
+            .AddSurface(surface)
+            .AddCard(surface, WidgetSpan.S1X1)
+            .AddState(hostRef, new HostTelemetry { StatusLabel = "ready" })
+            .OnCommand(inv =>
+            {
+                cmdProcessed.TrySetResult();
+                return CommandResult.Completed(inv, 1, surface.Version, false, null);
+            });
+
+        // 1. WidgetManifest.SchemaName is rejected in RegisterStateSchema, AddState, and EmitAsync.
+        Assert.Throws<ArgumentException>(() => provider.RegisterStateSchema<HostTelemetry>(WidgetManifest.SchemaName));
+        var manifestStateRef = StateRef.Of<HostTelemetry>("ygg.h7a", "thing:widgets", WidgetManifest.SchemaName);
+        Assert.Throws<ArgumentException>(() => provider.AddState(manifestStateRef, new HostTelemetry()));
+        Assert.ThrowsAsync<ArgumentException>(async () =>
+            await provider.EmitAsync(manifestStateRef, new HostTelemetry()));
+
+        var port = AllocateLoopbackPort();
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var serverTask = provider.ServeAsync($"http://127.0.0.1:{port}/ws/", cts.Token);
+
+        // 2. /ws?mode=widgets omits 0x05 MountSurface while /ws/ emits it.
+        using var widClient = new ClientWebSocket();
+        await widClient.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/ws/?mode=widgets"), cts.Token);
+        var widFrames = new List<ThingWsFrame>();
+        for (var i = 0; i < 5; i++)
+        {
+            widFrames.Add(ThingWsFrame.Decode(await ReceiveBinaryAsync(widClient, cts.Token)));
+        }
+        Assert.That(widFrames.OfType<MountSurfaceWsFrame>().Any(), Is.False);
+        Assert.That(widFrames.OfType<AdmitStateWsFrame>().Any(s => s.RecordKey == WidgetManifest.CanonicalRecordKey), Is.True);
+        await widClient.CloseAsync(WebSocketCloseStatus.NormalClosure, "done", cts.Token);
+
+        // 3. Command reply isolation + priority ahead of queued telemetry without tripping 256-frame overflow.
+        using var replyWs = new PolicyCloseTrackingWebSocket();
+        var replySessionTask = provider.ServeAsync(replyWs, cts.Token);
+        // Trigger SendAsync #7 so SendLoopAsync stalls on _sendGate while ReceiveLoopAsync is live.
+        Assert.That(
+            await provider.EmitAsync(hostRef, new HostTelemetry { CpuPct = 1, StatusLabel = "stall" }, cts.Token),
+            Is.True);
+        await replyWs.SendGateEntered.WaitAsync(cts.Token);
+
+        // Fill outbound queue with 255 telemetry frames (just under 256 cap).
+        for (var i = 0; i < 255; i++)
+        {
+            Assert.That(
+                await provider.EmitAsync(hostRef, new HostTelemetry { CpuPct = i + 2, StatusLabel = $"t-{i}" }, cts.Token),
+                Is.True);
+        }
+
+        var invReg = CultDocumentRegistry.ForTypes(new[] { typeof(CommandInvocation), typeof(CommandResult) });
+        var inv = new CommandInvocation(
+            "inv-priority-1", surface.RecordKey, surface.Version, "ping",
+            new RecordPayload(ThingKeys.EmptyPayloadSchema, new byte[] { 0x90 }),
+            ImmutableArray<CapturedInput>.Empty, "c", "2026-12-31T19:30:00Z", null, "btn", ImmutableArray<string>.Empty);
+        var wireInv = ThingWsFrame.Encode(new CommandInvocationWsFrame(
+            "ygg.h7a",
+            CultDocumentMessagePackSerialization.SerializeUntyped(inv, typeof(CommandInvocation), invReg)));
+        replyWs.PushInbound(wireInv);
+        await cmdProcessed.Task.WaitAsync(cts.Token);
+        // Allow ReceiveLoopAsync to enqueue the reply before releasing the send gate.
+        await Task.Delay(30, cts.Token);
+        replyWs.ReleaseSendGate();
+        await Task.Delay(150, cts.Token);
+
+        Assert.That(replyWs.WasAborted, Is.False, "command reply must not trip 256-frame telemetry overflow");
+        var decodedSent = replyWs.SentFrames.Select(ThingWsFrame.Decode).ToList();
+        var replyIdx = decodedSent.FindIndex(f => f is AdmitContractWsFrame ac && ac.SchemaName == CommandResult.SchemaName);
+        Assert.That(replyIdx, Is.EqualTo(7), "CommandResult reply must be dequeued ahead of all 255 queued telemetry frames");
+
+        // 4. Byte-bounded 16 MiB cap closes slow consumer with 1008 PolicyViolation ("Slow consumer").
+        using var byteCapWs = new PolicyCloseTrackingWebSocket(slowSendDelayMs: 60);
+        var byteCapTask = provider.ServeAsync(byteCapWs, cts.Token);
+        // Trigger SendAsync #7 (60ms slow send) before bursting 20 MiB (> 16 MiB cap).
+        Assert.That(
+            await provider.EmitAsync(blobRef, new BigBlobTelemetry { Data = new byte[] { 1 } }, cts.Token),
+            Is.True);
+        await byteCapWs.SendGateEntered.WaitAsync(cts.Token);
+        for (var i = 0; i < 4; i++)
+        {
+            var payload = new byte[5 * 1024 * 1024];
+            payload[0] = (byte)(i + 2);
+            await provider.EmitAsync(blobRef, new BigBlobTelemetry { Data = payload }, cts.Token);
+        }
+        await byteCapTask;
+        Assert.That(byteCapWs.ClosedStatus, Is.EqualTo(WebSocketCloseStatus.PolicyViolation));
+        Assert.That(byteCapWs.ClosedReason, Is.EqualTo("Slow consumer"));
+        Assert.That(byteCapWs.WasAborted, Is.True);
+
+        replyWs.Abort();
+        await replySessionTask;
         cts.Cancel();
         await serverTask;
     }
