@@ -998,9 +998,12 @@ fn e2e_wire_ws_responsive_5col_and_hide_show() {
         .iter()
         .filter_map(|op| match op {
             RenderOp::FillRect { rect, radii, .. }
-                if *radii == thing_core::render::CornerRadii::ZERO
-                    && (rect.w - 6.0).abs() < 0.5
-                    && rect.h > 6.0 =>
+                if (rect.w - 6.0).abs() < 0.5
+                    && rect.h > 6.0
+                    && (radii.tl - rect.w * 0.5).abs() < 0.25
+                    && (radii.tr - radii.tl).abs() < 0.01
+                    && (radii.br - radii.tl).abs() < 0.01
+                    && (radii.bl - radii.tl).abs() < 0.01 =>
             {
                 Some(*rect)
             }
