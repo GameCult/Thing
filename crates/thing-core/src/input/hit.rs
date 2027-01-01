@@ -87,11 +87,13 @@ pub(crate) struct Target {
 }
 
 /// What a `PointerDown` reaches: either a semantic control/scrim (Primary only), a client-owned
-/// `DragConfig` source (Primary only), or an interactive `on_pointer` node (Primary, Middle, or Secondary).
+/// `DragConfig` source (Primary only), a selectable `TextNode` (Primary only), or an interactive
+/// `on_pointer` node (Primary, Middle, or Secondary).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum DownHit {
     Control(Target),
     Drag { node: String, button_target: Option<Target> },
+    TextSelect { node: String },
     Pointer { node: String, command: String },
 }
 
@@ -490,6 +492,28 @@ pub(super) fn target(
     }
 }
 
+fn has_ancestor_control(
+    laid: &LaidTree,
+    index: &HashMap<&String, &Node>,
+    start: usize,
+    floor: usize,
+) -> bool {
+    let mut cur = laid.nodes.get(start).and_then(|n| n.parent).map(|p| p as usize);
+    while let Some(idx) = cur {
+        if idx < floor {
+            break;
+        }
+        let Some(laid_node) = laid.nodes.get(idx) else {
+            break;
+        };
+        if index.get(&laid_node.id).copied().and_then(control_of).is_some() {
+            return true;
+        }
+        cur = laid_node.parent.map(|p| p as usize);
+    }
+    false
+}
+
 /// Resolve a `PointerDown` at `point` for `button`, respecting `modal_floor` and `Control::Scrim`.
 /// - `Primary`: stops at the nearest `Control` OR `on_pointer` node (inner `Button` beats enclosing
 ///   `Box.on_pointer`); hits `Control::Scrim` outside a modal.
@@ -537,6 +561,12 @@ pub(crate) fn resolve_down_hit(
                             let button_target =
                                 is_button.then(|| Target { node: laid_node.id.clone(), control: Control::Button });
                             return Some(DownHit::Drag { node: laid_node.id.clone(), button_target });
+                        }
+                        if idx == i
+                            && matches!(node, Node::Text(t) if t.selectable)
+                            && !has_ancestor_control(laid, index, idx, floor)
+                        {
+                            return Some(DownHit::TextSelect { node: laid_node.id.clone() });
                         }
                         if let Some(control) = control_of(node) {
                             return Some(DownHit::Control(Target { node: laid_node.id.clone(), control }));
@@ -908,6 +938,11 @@ fn nearest_cursor(
             if let Some(control) = control_of(node) {
                 return control_cursor(control, id, tree, surface, commands);
             }
+            if matches!(node, Node::Text(t) if t.selectable && t.common.drag.is_none())
+                && !has_ancestor_control(laid, index, idx, floor)
+            {
+                return CursorShape::Text;
+            }
             if node_on_pointer(node).is_some() {
                 return CursorShape::Pointer;
             }
@@ -1142,6 +1177,7 @@ pub(super) fn hints(
         Press::PendingDrag { source_node, .. } => Some(source_node.as_str()),
         Press::Drag { node, .. }
         | Press::Select { node, .. }
+        | Press::StaticTextSelect { node, .. }
         | Press::Pointer { node, .. }
         | Press::Scrollbar { node, .. } => Some(node.as_str()),
         Press::SessionRow(row) => Some(row.as_str()),
@@ -1220,7 +1256,7 @@ pub(super) fn hints(
                     CursorShape::Grabbing
                 }
             }
-            Press::Select { node, .. } => {
+            Press::Select { node, .. } | Press::StaticTextSelect { node, .. } => {
                 if let Some(pos) = laid.nodes.iter().position(|n| &n.id == node).filter(|&pos| pos >= floor) {
                     nearest_cursor(laid, &index, &style_map, pos, floor, tree, surface, commands, hovered, drag_over, dragging_node, pressed_node, focus, false)
                 } else {

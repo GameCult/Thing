@@ -14,8 +14,8 @@ use super::event::{Key, Modifiers};
 use super::focus::Focus;
 use super::hit;
 use super::pointer::{
-    Owners, Press, ScrollMove, Seen, line_px, notify_text_change, scroll_along, snap_slider,
-    to_contract_modifiers, toggle_activation,
+    ClickStreak, Owners, Press, ScrollMove, Seen, StaticTextSelection, line_px, notify_text_change,
+    scroll_along, snap_slider, to_contract_modifiers, toggle_activation,
 };
 use super::session::SessionOverlay;
 use crate::bind::{Bound, Field};
@@ -162,6 +162,8 @@ pub(super) fn key(
     focus: &mut Focus,
     session: &mut Option<SessionOverlay>,
     press: &mut Option<Press>,
+    text_selection: &mut Option<StaticTextSelection>,
+    click_streak: &mut Option<ClickStreak>,
     key: Key,
     modifiers: Modifiers,
     repeat: bool,
@@ -267,6 +269,15 @@ pub(super) fn key(
         return chooser::key(session, key, repeat, seen, owners, now);
     }
 
+    // 2c. Escape while static TextNode selection is active -> clear selection before modal dismissal.
+    if !has_cmd_mod && key == Key::Escape && text_selection.is_some() {
+        if !repeat {
+            *text_selection = None;
+            *click_streak = None;
+        }
+        return Vec::new();
+    }
+
     // 4. Escape with modal open (floor > 0) -> dismiss modal.
     if !has_cmd_mod
         && key == Key::Escape
@@ -281,6 +292,8 @@ pub(super) fn key(
 
     // 5. Unmodified Tab / Shift+Tab -> focus traversal.
     if !has_cmd_mod && key == Key::Tab {
+        *text_selection = None;
+        *click_streak = None;
         let old = focus.node().cloned();
         focus.step(modifiers.shift, seen.laid);
         if let Some(old) = old
@@ -321,6 +334,37 @@ pub(super) fn key(
             return Vec::new();
         }
         return scroll_focused(key, floor, &focused, seen, owners);
+    }
+
+    // 6b. Active selection on a reachable selectable TextNode (when Focus is not on a TextInput).
+    if let Some(sel) = text_selection.as_mut() {
+        let cmd = (modifiers.ctrl || modifiers.meta) && !modifiers.alt;
+        let reachable = !seen.rendered.hidden_by_host.contains(&sel.node_id)
+            && seen.laid.nodes[floor..].iter().any(|n| n.id == sel.node_id);
+        if reachable
+            && let Some(Node::Text(text_node)) = index.get(&sel.node_id).copied()
+            && text_node.selectable
+        {
+            if cmd && !modifiers.shift && matches!(key, Key::Char('c' | 'C') | Key::Insert) {
+                let (prepared, _) = crate::render::build_text_request(seen.tree, text_node);
+                let a = edit::clamp_boundary_usize(&prepared.full_text, sel.anchor);
+                let b = edit::clamp_boundary_usize(&prepared.full_text, sel.caret);
+                let (lo, hi) = (a.min(b), a.max(b));
+                if lo < hi
+                    && let Some(slice) = prepared.full_text.get(lo..hi)
+                    && !slice.is_empty()
+                {
+                    *owners.clipboard = Some(slice.to_string());
+                }
+                return Vec::new();
+            }
+            if cmd && !modifiers.shift && matches!(key, Key::Char('a' | 'A')) {
+                let (prepared, _) = crate::render::build_text_request(seen.tree, text_node);
+                sel.anchor = 0;
+                sel.caret = prepared.full_text.len();
+                return Vec::new();
+            }
+        }
     }
 
     // 7. Modal open (floor > 0) -> block document.shortcuts; focused control / scroll inside modal still runs.

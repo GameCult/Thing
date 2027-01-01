@@ -13,7 +13,7 @@ use thing_testkit::build::*;
 
 use super::hit::{Reach, Target, reach, target};
 use super::pointer::{Owners, Seen};
-use super::{Drafts, Input, InputEvent, Modifiers, PointerButton, WheelUnit};
+use super::{Drafts, Input, InputEvent, Key, Modifiers, PointerButton, WheelUnit};
 use crate::bind::{Binder, BoundTree, Instance};
 use crate::command::Commands;
 use crate::diagnostic::{Code, Diagnostic};
@@ -2008,4 +2008,591 @@ fn path_node_invalid_cross_channel_aborts_draw_and_passes_through() {
     assert!(!hints_at("p-bad-fill-grad-stroke").over_surface, "invalid fill gradient + opaque stroke aborts lower_path and must pass through");
     assert!(hints_at("p-pre-expanded-stroke").over_surface, "pre-expanded op + stroke split-lowers and claims surface");
     assert!(!hints_at("p-pre-expanded-transparent-stroke").over_surface, "pre-expanded op + stroke with alpha-0 stroke_paint passes through");
+}
+
+// ----- H15b: double/triple-click selection & TextNode.selectable tests -----
+
+struct MonoMeasure;
+
+impl MonoMeasure {
+    fn full_text(req: &TextRequest) -> String {
+        if !req.spans.is_empty() {
+            req.spans.iter().map(|s| s.text).collect()
+        } else {
+            req.text.to_string()
+        }
+    }
+}
+
+impl Measure for MonoMeasure {
+    fn measure(&mut self, leaf: &Leaf, _: Constraint) -> (f32, f32) {
+        match leaf {
+            Leaf::TextInput { multiline, .. } => (240.0, if *multiline { 72.0 } else { 24.0 }),
+            Leaf::Text { content, spans, .. } => {
+                let s = if !spans.is_empty() {
+                    spans.iter().map(|sp| sp.text).collect::<String>()
+                } else if let crate::bind::Bound::Text(t) = content {
+                    t.clone()
+                } else {
+                    String::new()
+                };
+                let lines: Vec<&str> = s.split('\n').collect();
+                let max_chars = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0);
+                ((max_chars as f32 * 8.0).max(8.0), lines.len() as f32 * 16.0)
+            }
+            Leaf::Toggle { .. } => (40.0, 20.0),
+            Leaf::Slider { .. } => (160.0, 20.0),
+            Leaf::Select { .. } => (160.0, 24.0),
+            Leaf::Image { .. } => (0.0, 0.0),
+        }
+    }
+
+    fn text(&mut self, req: &TextRequest, _: f32) -> TextLayout {
+        use crate::layout::{Stop, TextDir, TextLine, TextRunSpan};
+        let full = Self::full_text(req);
+        let mut lines = Vec::new();
+        let mut offset = 0usize;
+        for (row, seg) in full.split('\n').enumerate() {
+            let line_start = offset;
+            let line_end = line_start + seg.len();
+            let mut stops = Vec::new();
+            let mut spans = Vec::new();
+            if req.geometry {
+                for (col, (rel, _)) in seg.char_indices().enumerate() {
+                    stops.push(Stop { byte: (line_start + rel) as u32, x: col as f32 * 8.0 });
+                }
+                let end_x = seg.chars().count() as f32 * 8.0;
+                stops.push(Stop { byte: line_end as u32, x: end_x });
+                if end_x > 0.0 {
+                    spans.push(TextRunSpan {
+                        dir: TextDir::Ltr,
+                        byte_range: (line_start as u32, line_end as u32),
+                        x_min: 0.0,
+                        x_max: end_x,
+                        span_index: None,
+                    });
+                }
+            }
+            lines.push(TextLine {
+                y: row as f32 * 16.0,
+                height: 16.0,
+                runs: Vec::new(),
+                source: (line_start as u32, line_end as u32),
+                stops,
+                spans,
+            });
+            offset = line_end + 1;
+        }
+        TextLayout { lines }
+    }
+}
+
+struct TextRig {
+    tree: BoundTree,
+    laid: LaidTree,
+    rendered: Rendered,
+    scale: f32,
+    surface: String,
+    state: Port,
+    ledger: Ledger,
+    input: Input,
+    commands: Commands,
+    drafts: Drafts,
+    scroll: ScrollOffsets,
+    ids: Counter,
+    now: Timestamp,
+}
+
+impl TextRig {
+    fn new(mut state: Port, document: &SurfaceDocument, scale: f32) -> Self {
+        state.put(&document.provider_id, document);
+        let limits = Limits::default();
+        let resolved = resolve(document, &state, &limits).tree.expect("resolves");
+        let mut ledger = Ledger::new();
+        let mut binder = Binder::new(limits);
+        binder.bind(resolved, &mut state, &mut ledger);
+        let tree = binder.tree(&document.record_key()).expect("bound").clone();
+        let mut rig = Self {
+            laid: LaidTree { nodes: vec![], diagnostics: vec![] },
+            rendered: Rendered {
+                ir: crate::render::RenderIr::default(),
+                placed: vec![],
+                diagnostics: vec![],
+                hidden_by_host: Default::default(),
+            },
+            tree,
+            scale,
+            surface: document.record_key(),
+            state,
+            ledger,
+            input: Input::new(),
+            commands: Commands::new("renderer.test", 15_000, 500),
+            drafts: Drafts::new(),
+            scroll: ScrollOffsets::default(),
+            ids: Counter::default(),
+            now: Timestamp(1_000),
+        };
+        rig.draw();
+        rig
+    }
+
+    fn draw(&mut self) {
+        let frame = LayoutFrame { viewport: VIEWPORT, scale: self.scale };
+        let mut m = MonoMeasure;
+        self.laid = layout(&self.tree, &frame, &mut m).expect("lays out");
+        self.input.reconcile(
+            &self.tree,
+            &self.laid,
+            &mut self.scroll,
+            &mut self.drafts,
+            &mut self.commands,
+            &HashSet::new(),
+        );
+        let states = self.commands.view(&self.surface);
+        let theme = Theme::std();
+        let input = RenderInput {
+            scale: self.scale,
+            viewport: VIEWPORT,
+            scroll: &self.scroll,
+            theme: &theme,
+            session: Session::new(&self.drafts, &states)
+                .with_focus(self.input.focus_view())
+                .with_text_selection(self.input.text_selection_view()),
+        };
+        self.rendered = render(&self.tree, &self.laid, &input, &mut m);
+    }
+
+    fn rebind(&mut self, doc: &SurfaceDocument) {
+        self.state.put(&doc.provider_id, doc);
+        let limits = Limits::default();
+        let resolved = resolve(doc, &self.state, &limits).tree.expect("resolves");
+        let mut binder = Binder::new(limits);
+        binder.bind(resolved, &mut self.state, &mut self.ledger);
+        self.tree = binder.tree(&doc.record_key()).expect("bound").clone();
+        self.draw();
+    }
+
+    fn placed(&self, id: &str) -> crate::render::Placed {
+        self.rendered
+            .placed
+            .iter()
+            .find(|p| p.id.as_str() == id)
+            .unwrap_or_else(|| panic!("no placed {id}"))
+            .clone()
+    }
+
+    fn send(&mut self, event: InputEvent) -> (Vec<Diagnostic>, Option<String>) {
+        let theme = Theme::std();
+        let seen = Seen {
+            rendered: &self.rendered,
+            laid: &self.laid,
+            tree: &self.tree,
+            scale: self.scale,
+            line: theme.text["body"].size,
+            scrollbar: theme.scrollbar,
+            theme: &theme,
+        };
+        let mut m = MonoMeasure;
+        let mut clipboard = None;
+        let mut owners = Owners {
+            commands: &mut self.commands,
+            drafts: &mut self.drafts,
+            scroll: &mut self.scroll,
+            ids: &mut self.ids,
+            port: &mut self.state,
+            ledger: &mut self.ledger,
+            measure: &mut m,
+            clipboard: &mut clipboard,
+        };
+        let said = self.input.event(&event, &seen, &mut owners, self.now);
+        (said, clipboard)
+    }
+
+    fn click_at(&mut self, at: (f32, f32)) {
+        self.send(down(at));
+        self.send(up(at));
+    }
+
+    fn edit(&self, id: &str) -> (u32, u32) {
+        let e = self.drafts.edit(&self.surface, &nid(id)).expect("edit");
+        (e.anchor, e.focus)
+    }
+
+    fn hints_at(&self, pt: Option<(f32, f32)>) -> super::HostHints {
+        self.input.hints(
+            &self.rendered,
+            &self.laid,
+            &self.tree,
+            &Theme::std(),
+            self.scale,
+            pt,
+            &self.surface,
+            &self.commands,
+            false,
+        )
+    }
+}
+
+fn ti_with(id: &str, initial: &str, multiline: bool) -> Node {
+    Node::TextInput(TextInputNode {
+        common: common(id),
+        multiline,
+        input_kind: InputKind::Text,
+        placeholder: lit_text(""),
+        initial: lit_text(initial),
+        submit: command("submit"),
+        on_change: None,
+    })
+}
+
+fn selectable_text(id: &str, s: &str) -> Node {
+    Node::Text(TextNode {
+        common: common(id),
+        content: lit_text(s),
+        style_token: "body".into(),
+        wrap: false,
+        max_lines: None,
+        selectable: true,
+        ellipsis: None,
+        axes: vec![],
+        features: vec![],
+        palette: None,
+        spans: None,
+    })
+}
+
+#[test]
+fn text_input_multi_click_word_line_cycle_slop_window_and_drag_extend() {
+    let doc = surface(
+        column(
+            "root",
+            None,
+            Overflow::Visible,
+            vec![
+                ti_with("single", "foo_bar   --- café", false),
+                ti_with("multi", "alpha beta\ngamma delta\nomega", true),
+            ],
+        ),
+        vec![decl("submit", &[])],
+    );
+    let mut rig = TextRig::new(Port::new(), &doc, 1.0);
+    let single_c = rig.placed("single").content.unwrap();
+    let multi_c = rig.placed("multi").content.unwrap();
+
+    // 1. Double-click on "foo_bar" (char 2 = 'o' at x = 16) selects whole identifier (0..7)
+    let p_word = (single_c.x + 16.0, single_c.y + 4.0);
+    rig.click_at(p_word);
+    assert_eq!(rig.edit("single"), (2, 2));
+    rig.now = Timestamp(1_200);
+    rig.click_at(p_word);
+    assert_eq!(rig.edit("single"), (0, 7));
+
+    // 2. Triple-click (within 500ms) selects whole single-line text (0..len)
+    rig.now = Timestamp(1_700); // exact 500ms boundary still counts!
+    rig.click_at(p_word);
+    let single_len = "foo_bar   --- café".len() as u32;
+    assert_eq!(rig.edit("single"), (0, single_len));
+
+    // 3. 4th click cycles back to single-click caret
+    rig.now = Timestamp(1_800);
+    rig.click_at(p_word);
+    assert_eq!(rig.edit("single"), (2, 2));
+
+    // 4. >500ms resets streak to 1
+    rig.now = Timestamp(2_301);
+    rig.click_at(p_word);
+    assert_eq!(rig.edit("single"), (2, 2));
+
+    // 5. Spatial slop: <= 4.0px keeps streak; > 4.0px resets streak
+    rig.now = Timestamp(2_400);
+    rig.click_at((p_word.0 + 3.0, p_word.1 + 2.0)); // 9 + 4 = 13 <= 16 -> dbl-click!
+    assert_eq!(rig.edit("single"), (0, 7));
+
+    rig.now = Timestamp(2_500);
+    rig.click_at((p_word.0 + 8.0, p_word.1 + 2.0)); // dx=5 -> 25 > 16 -> resets to 1
+    assert_eq!(rig.edit("single"), (3, 3));
+
+    // 6. Whitespace run & punctuation run & multi-byte UTF-8 double-click
+    rig.now = Timestamp(4_000);
+    let p_space = (single_c.x + 8.0 * 8.0, single_c.y + 4.0); // index 8 in "   "
+    rig.click_at(p_space);
+    rig.now = Timestamp(4_100);
+    rig.click_at(p_space);
+    assert_eq!(rig.edit("single"), (7, 10));
+
+    rig.now = Timestamp(5_000);
+    let p_punct = (single_c.x + 11.0 * 8.0, single_c.y + 4.0); // index 11 in "---"
+    rig.click_at(p_punct);
+    rig.now = Timestamp(5_100);
+    rig.click_at(p_punct);
+    assert_eq!(rig.edit("single"), (10, 13));
+
+    rig.now = Timestamp(6_000);
+    let p_utf8 = (single_c.x + 17.0 * 8.0, single_c.y + 4.0); // 'é' in "café"
+    rig.click_at(p_utf8);
+    rig.now = Timestamp(6_100);
+    rig.click_at(p_utf8);
+    assert_eq!(rig.edit("single"), (14, single_len));
+
+    // 7. Non-monotonic clock resets streak to 1
+    rig.now = Timestamp(5_900);
+    rig.click_at(p_utf8);
+    assert_eq!(rig.edit("single"), (17, 17));
+
+    // 8. Double-click + drag backward past anchor word keeps original anchor word selected!
+    // In "alpha beta\ngamma delta\nomega", "delta" is bytes 17..22 (cols 6..11 on line 1)
+    rig.now = Timestamp(7_000);
+    let p_delta = (multi_c.x + 8.0 * 8.0, multi_c.y + 20.0); // inside "delta"
+    rig.click_at(p_delta);
+    rig.now = Timestamp(7_100);
+    rig.send(down(p_delta)); // 2nd click -> word "delta" (17..22)
+    assert_eq!(rig.edit("multi"), (17, 22));
+    // Drag backward to "gamma" (col 1 on line 1 -> byte 12 in 11..16)
+    rig.send(InputEvent::PointerMove {
+        at: (multi_c.x + 8.0, multi_c.y + 20.0),
+        buttons: 1,
+        modifiers: mods(),
+    });
+    assert_eq!(rig.edit("multi"), (22, 11)); // anchor stays at end of "delta" (22), caret at start of "gamma" (11)
+    rig.send(up((multi_c.x + 8.0, multi_c.y + 20.0)));
+
+    // 9. Triple-click line select on multiline + drag backward to line 0 keeps line 1 selected
+    rig.now = Timestamp(8_000);
+    rig.click_at(p_delta);
+    rig.now = Timestamp(8_100);
+    rig.click_at(p_delta);
+    rig.now = Timestamp(8_200);
+    rig.send(down(p_delta)); // 3rd click -> line 1 "gamma delta" (11..22)
+    assert_eq!(rig.edit("multi"), (11, 22));
+    rig.send(InputEvent::PointerMove {
+        at: (multi_c.x + 8.0, multi_c.y + 4.0), // line 0 "alpha beta" (0..10)
+        buttons: 1,
+        modifiers: mods(),
+    });
+    assert_eq!(rig.edit("multi"), (22, 0));
+    rig.send(up((multi_c.x + 8.0, multi_c.y + 4.0)));
+
+    // 10. clear_focus resets click streak
+    rig.now = Timestamp(9_000);
+    rig.click_at(p_word);
+    rig.input.clear_focus(&rig.surface, &mut rig.drafts);
+    rig.now = Timestamp(9_100);
+    rig.click_at(p_word);
+    assert_eq!(rig.edit("single"), (2, 2));
+}
+
+#[test]
+fn selectable_text_node_select_copy_shortcuts_cursor_modal_escape_and_cleanup() {
+    let custom_cursor_text = match selectable_text("custom-cursor", "custom") {
+        Node::Text(mut t) => {
+            t.common.cursor = CursorIcon::Pointer;
+            Node::Text(t)
+        }
+        _ => unreachable!(),
+    };
+    let card_with_selectable = Node::Box(BoxNode {
+        common: common("card"),
+        style: BoxStyle {
+            size: size2(px(120.0), px(24.0)),
+            padding: edges(px(0.0)),
+            gap: size2(px(0.0), px(0.0)),
+            grow: non_neg(0.0),
+            ..style()
+        },
+        paint: plain_paint(),
+        role: Role::Group,
+        children: vec![selectable_text("card-text", "inside card")],
+        on_pointer: Some(command("ptr")),
+        on_wheel: None,
+        tooltip_node: None,
+    });
+    let mut btn_child = selectable_text("btn-label", "Click");
+    if let Node::Text(ref mut t) = btn_child {
+        t.selectable = true;
+    }
+    let btn = Node::Button(ButtonNode {
+        common: common("btn"),
+        content: vec![btn_child],
+        on_activate: command("submit"),
+        enabled: lit_bool(true),
+        active: None,
+        tooltip_node: None,
+        arg: None,
+    });
+    let doc = surface(
+        column(
+            "root",
+            None,
+            Overflow::Visible,
+            vec![
+                ti_with("ti", "editme", false),
+                selectable_text("sel", "hello world\nsecond line"),
+                custom_cursor_text,
+                card_with_selectable,
+                btn,
+            ],
+        ),
+        vec![
+            decl("submit", &[]),
+            decl("dismiss", &[]),
+            CommandDecl {
+                id: "ptr".into(),
+                payload_schema: PointerEventPayload::SCHEMA_NAME.into(),
+                captures: vec![],
+                confirm: None,
+            },
+        ],
+    );
+
+    let mut rig = TextRig::new(Port::new(), &doc, 1.0);
+    let sel_rect = rig.placed("sel").rect;
+    let ti_c = rig.placed("ti").content.unwrap();
+
+    // Hovering selectable text yields CursorShape::Text without setting wants_keyboard
+    let p_sel = (sel_rect.x + 2.0 * 8.0, sel_rect.y + 4.0);
+    let hover_hints = rig.hints_at(Some(p_sel));
+    assert_eq!(hover_hints.cursor_shape, super::CursorShape::Text);
+    assert!(!hover_hints.wants_keyboard);
+
+    // Explicit common.cursor on TextNode is NOT overridden by CursorShape::Text
+    let custom_rect = rig.placed("custom-cursor").rect;
+    assert_eq!(
+        rig.hints_at(Some((custom_rect.x + 4.0, custom_rect.y + 4.0))).cursor_shape,
+        super::CursorShape::Pointer
+    );
+
+    // Ancestor Control (Button) beats selectable TextNode child on both cursor and click!
+    let btn_rect = rig.placed("btn-label").rect;
+    assert_eq!(
+        rig.hints_at(Some((btn_rect.x + 4.0, btn_rect.y + 4.0))).cursor_shape,
+        super::CursorShape::Pointer
+    );
+    rig.click_at((btn_rect.x + 4.0, btn_rect.y + 4.0));
+    assert!(rig.input.text_selection().is_none());
+    assert_eq!(commands_of(&rig.commands.take_outbound()), ["submit"]);
+
+    // Selectable TextNode inside clickable Box(on_pointer) selects text instead of firing Box.on_pointer
+    let card_text_rect = rig.placed("card-text").rect;
+    rig.send(down((card_text_rect.x + 4.0, card_text_rect.y + 4.0)));
+    assert!(rig.input.text_selection().is_some());
+    assert!(rig.commands.take_outbound().is_empty());
+    rig.send(up((card_text_rect.x + 4.0, card_text_rect.y + 4.0)));
+
+    // Focus TextInput first, then click selectable TextNode -> blurs TextInput & never sets focus/wants_keyboard
+    rig.click_at((ti_c.x + 8.0, ti_c.y + 4.0));
+    assert_eq!(rig.input.focus().node(), Some(&nid("ti")));
+
+    // Click-drag across "hello world" (bytes 0..5)
+    rig.now = Timestamp(2_000);
+    rig.send(down((sel_rect.x, sel_rect.y + 4.0)));
+    assert_eq!(rig.input.focus().node(), None);
+    rig.send(InputEvent::PointerMove {
+        at: (sel_rect.x + 5.0 * 8.0, sel_rect.y + 4.0),
+        buttons: 1,
+        modifiers: mods(),
+    });
+    rig.send(up((sel_rect.x + 5.0 * 8.0, sel_rect.y + 4.0)));
+    assert!(!rig.hints_at(Some(p_sel)).wants_keyboard);
+
+    let (_, clip) = rig.send(InputEvent::Key {
+        key: Key::Char('c'),
+        modifiers: Modifiers { ctrl: true, ..mods() },
+        repeat: false,
+    });
+    assert_eq!(clip.as_deref(), Some("hello"));
+
+    // Double-click "world" (cols 6..11) + Cmd+C copy
+    rig.now = Timestamp(3_000);
+    let p_world = (sel_rect.x + 8.0 * 8.0, sel_rect.y + 4.0);
+    rig.click_at(p_world);
+    rig.now = Timestamp(3_100);
+    rig.click_at(p_world);
+    let (_, clip) = rig.send(InputEvent::Key {
+        key: Key::Char('c'),
+        modifiers: Modifiers { meta: true, ..mods() },
+        repeat: false,
+    });
+    assert_eq!(clip.as_deref(), Some("world"));
+
+    // Triple-click line 1 ("second line") + Ctrl+C copy
+    rig.now = Timestamp(4_000);
+    let p_line2 = (sel_rect.x + 2.0 * 8.0, sel_rect.y + 20.0);
+    rig.click_at(p_line2);
+    rig.now = Timestamp(4_100);
+    rig.click_at(p_line2);
+    rig.now = Timestamp(4_200);
+    rig.click_at(p_line2);
+    let (_, clip) = rig.send(InputEvent::Key {
+        key: Key::Char('c'),
+        modifiers: Modifiers { ctrl: true, ..mods() },
+        repeat: false,
+    });
+    assert_eq!(clip.as_deref(), Some("second line"));
+
+    // Ctrl+A selects entire TextNode content + Ctrl+C copies all
+    rig.send(InputEvent::Key {
+        key: Key::Char('a'),
+        modifiers: Modifiers { ctrl: true, ..mods() },
+        repeat: false,
+    });
+    let (_, clip) = rig.send(InputEvent::Key {
+        key: Key::Char('c'),
+        modifiers: Modifiers { ctrl: true, ..mods() },
+        repeat: false,
+    });
+    assert_eq!(clip.as_deref(), Some("hello world\nsecond line"));
+
+    // Click empty space clears selection
+    rig.click_at((390.0, 310.0));
+    assert!(rig.input.text_selection().is_none());
+
+    // Rebind with selectable flipped to false clears active text_selection in reconcile
+    rig.now = Timestamp(5_000);
+    rig.click_at(p_world);
+    rig.now = Timestamp(5_100);
+    rig.click_at(p_world);
+    assert!(rig.input.text_selection().is_some());
+    let mut doc_non_sel = doc.clone();
+    if let Node::Box(ref mut b) = doc_non_sel.root
+        && let Node::Text(ref mut t) = b.children[1]
+    {
+        t.selectable = false;
+    }
+    rig.rebind(&doc_non_sel);
+    assert!(rig.input.text_selection().is_none());
+
+    // Inside a modal: Escape clears text_selection BEFORE dismissing modal!
+    let modal_doc = surface(
+        column(
+            "root",
+            None,
+            Overflow::Visible,
+            vec![overlay("modal", true, vec![selectable_text("modal-txt", "copy inside modal")])],
+        ),
+        vec![decl("dismiss", &[])],
+    );
+    let mut m_rig = TextRig::new(Port::new(), &modal_doc, 1.0);
+    let m_rect = m_rig.placed("modal-txt").rect;
+    m_rig.now = Timestamp(1_000);
+    m_rig.click_at((m_rect.x + 8.0, m_rect.y + 4.0));
+    m_rig.now = Timestamp(1_100);
+    m_rig.click_at((m_rect.x + 8.0, m_rect.y + 4.0));
+    assert!(m_rig.input.text_selection().is_some());
+
+    // Ctrl+C works inside modal
+    let (_, m_clip) = m_rig.send(InputEvent::Key {
+        key: Key::Char('c'),
+        modifiers: Modifiers { ctrl: true, ..mods() },
+        repeat: false,
+    });
+    assert_eq!(m_clip.as_deref(), Some("copy"));
+
+    // 1st Escape clears selection ONLY (modal stays open, dismiss NOT fired)
+    m_rig.send(InputEvent::Key { key: Key::Escape, modifiers: mods(), repeat: false });
+    assert!(m_rig.input.text_selection().is_none());
+    assert!(m_rig.commands.take_outbound().is_empty());
+
+    // 2nd Escape dismisses modal
+    m_rig.send(InputEvent::Key { key: Key::Escape, modifiers: mods(), repeat: false });
+    assert_eq!(commands_of(&m_rig.commands.take_outbound()), ["dismiss"]);
 }

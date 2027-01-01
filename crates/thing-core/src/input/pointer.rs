@@ -8,9 +8,10 @@ use thing_contract::{
     TextInputNode,
 };
 
+use super::caret;
 use super::chooser;
 use super::drafts::{Drafts, current};
-use super::edit;
+use super::edit::{self, SelectGranularity};
 use super::event::{InputEvent, Modifiers, PointerButton, WheelUnit};
 use super::focus::Focus;
 use super::hit::{self, Control, DownHit, HostHints, Reach, Target, placed_rect, reach, resolve_down_hit, target};
@@ -149,7 +150,18 @@ pub(super) enum Press {
         thumb_span: f32,
         max_scroll: f32,
     },
-    Select { node: String, anchor: u32 },
+    Select {
+        node: String,
+        granularity: SelectGranularity,
+        anchor_start: u32,
+        anchor_end: u32,
+    },
+    StaticTextSelect {
+        node: String,
+        granularity: SelectGranularity,
+        anchor_start: usize,
+        anchor_end: usize,
+    },
     SessionRow(String),
     Pointer {
         node: String,
@@ -177,12 +189,30 @@ impl Pointer {
             | Press::Drag { .. }
             | Press::Scrollbar { .. }
             | Press::Select { .. }
+            | Press::StaticTextSelect { .. }
             | Press::SessionRow(_) => Some(PointerButton::Primary),
         }
     }
 }
 
 pub const TOOLTIP_DELAY_MS: u64 = 450;
+pub(crate) const MULTI_CLICK_MS: u32 = 500;
+pub(crate) const MULTI_CLICK_SLOP_SQ: f32 = 16.0;
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct ClickStreak {
+    pub(super) last_target_id: String,
+    pub(super) last_down_at: Timestamp,
+    pub(super) last_down_pos: (f32, f32),
+    pub(super) click_count: u8,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct StaticTextSelection {
+    pub(crate) node_id: String,
+    pub(crate) anchor: usize,
+    pub(crate) caret: usize,
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct TooltipState {
@@ -202,6 +232,38 @@ pub(crate) struct Input {
     hovered: Vec<String>,
     drag_over: Vec<String>,
     tooltip: Option<TooltipState>,
+    click_streak: Option<ClickStreak>,
+    text_selection: Option<StaticTextSelection>,
+}
+
+fn granularity_for_count(count: u8) -> SelectGranularity {
+    match count {
+        2 => SelectGranularity::Word,
+        3 => SelectGranularity::Line,
+        _ => SelectGranularity::Char,
+    }
+}
+
+fn static_text_hit_byte(
+    seen: &Seen<'_>,
+    node: &str,
+    at: (f32, f32),
+    measure: &mut dyn Measure,
+) -> Option<(String, usize)> {
+    let key = node.to_string();
+    let Some(Node::Text(text_node)) = seen.tree.index().get(&key).copied() else {
+        return None;
+    };
+    if !text_node.selectable {
+        return None;
+    }
+    let rect = placed_rect(seen.rendered, node)?;
+    let (prepared, _) = crate::render::build_text_request(seen.tree, text_node);
+    let req = prepared.request(true);
+    let layout = measure.text(&req, rect.w);
+    let local = (at.0 - rect.x, at.1 - rect.y);
+    let byte = edit::clamp_boundary_usize(&prepared.full_text, caret::offset_at(&layout.lines, local));
+    Some((prepared.full_text, byte))
 }
 
 /// Snap `raw` to `slider.step` from `slider.min`, held in `[min, max]`.
@@ -310,6 +372,7 @@ impl Input {
             Press::Drag { node, .. }
             | Press::Scrollbar { node, .. }
             | Press::Select { node, .. }
+            | Press::StaticTextSelect { node, .. }
             | Press::Pointer { node, .. } => Some(node.as_str()),
             Press::SessionRow(row) => Some(row.as_str()),
             Press::ItemDrag { .. } => None,
@@ -474,14 +537,64 @@ impl Input {
         )
     }
 
+    pub(crate) fn text_selection_view(&self) -> Option<(&str, usize, usize)> {
+        self.text_selection
+            .as_ref()
+            .map(|sel| (sel.node_id.as_str(), sel.anchor, sel.caret))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn text_selection(&self) -> Option<&StaticTextSelection> {
+        self.text_selection.as_ref()
+    }
+
+    fn next_click_count(&mut self, target_id: &str, at: (f32, f32), now: Timestamp) -> u8 {
+        if !at.0.is_finite() || !at.1.is_finite() {
+            self.click_streak = None;
+            return 1;
+        }
+        let count = match &self.click_streak {
+            Some(prev)
+                if prev.last_target_id == target_id
+                    && now.0 >= prev.last_down_at.0
+                    && (i128::from(now.0) - i128::from(prev.last_down_at.0))
+                        <= i128::from(MULTI_CLICK_MS)
+                    && prev.last_down_pos.0.is_finite()
+                    && prev.last_down_pos.1.is_finite() =>
+            {
+                let dx = at.0 - prev.last_down_pos.0;
+                let dy = at.1 - prev.last_down_pos.1;
+                if dx * dx + dy * dy <= MULTI_CLICK_SLOP_SQ {
+                    match prev.click_count {
+                        1 => 2,
+                        2 => 3,
+                        _ => 1,
+                    }
+                } else {
+                    1
+                }
+            }
+            _ => 1,
+        };
+        self.click_streak = Some(ClickStreak {
+            last_target_id: target_id.to_string(),
+            last_down_at: now,
+            last_down_pos: at,
+            click_count: count,
+        });
+        count
+    }
+
     pub(crate) fn clear_focus(&mut self, surface: &str, drafts: &mut Drafts) {
         if let Some(focused) = self.focus.node() {
             drafts.end_compose(surface, focused);
         }
         self.focus.clear();
-        if matches!(self.pointer.press, Some(Press::Select { .. })) {
+        if matches!(self.pointer.press, Some(Press::Select { .. } | Press::StaticTextSelect { .. })) {
             self.pointer.press = None;
         }
+        self.text_selection = None;
+        self.click_streak = None;
     }
 
     pub(crate) fn blur(
@@ -559,6 +672,8 @@ impl Input {
         }
         self.focus.set(None, false);
         self.session = None;
+        self.text_selection = None;
+        self.click_streak = None;
         self.clear_visual_state();
     }
 
@@ -583,12 +698,15 @@ impl Input {
                 | Press::ItemDrag { .. }
                 | Press::Scrollbar { .. }
                 | Press::Select { .. }
+                | Press::StaticTextSelect { .. }
                 | Press::SessionRow(_),
             ) => {
                 self.pointer.press = None;
             }
             _ => {}
         }
+        self.text_selection = None;
+        self.click_streak = None;
         commands.drop_live_kind(surface, StreamKind::TextChange);
         if close_session {
             self.session = None;
@@ -609,18 +727,32 @@ impl Input {
             self.focus.set(Some(session.owner.clone()), false);
         }
         self.session = Some(session);
-        if matches!(self.pointer.press, Some(Press::Select { .. })) {
+        self.text_selection = None;
+        self.click_streak = None;
+        if matches!(self.pointer.press, Some(Press::Select { .. } | Press::StaticTextSelect { .. })) {
             self.pointer.press = None;
         }
     }
 
     fn drop_stale_select(&mut self, tree: &BoundTree) {
-        if let Some(Press::Select { node, .. }) = &self.pointer.press
-            && (self.session.is_some()
-                || self.focus.node() != Some(node)
-                || !matches!(tree.index().get(node).copied(), Some(Node::TextInput(_))))
-        {
-            self.pointer.press = None;
+        match &self.pointer.press {
+            Some(Press::Select { node, .. }) => {
+                if self.session.is_some()
+                    || self.focus.node() != Some(node)
+                    || !matches!(tree.index().get(node).copied(), Some(Node::TextInput(_)))
+                {
+                    self.pointer.press = None;
+                }
+            }
+            Some(Press::StaticTextSelect { node, .. }) => {
+                if self.session.is_some()
+                    || self.text_selection.as_ref().is_none_or(|s| &s.node_id != node)
+                    || !matches!(tree.index().get(node).copied(), Some(Node::Text(t)) if t.selectable)
+                {
+                    self.pointer.press = None;
+                }
+            }
+            _ => {}
         }
     }
 
@@ -657,6 +789,30 @@ impl Input {
                     .is_some_and(|pos| pos >= floor && !hit::in_ignored_subtree(laid, &index, pos))
         };
         self.hovered.retain(|id| is_reachable(id));
+        if let Some(sel) = &mut self.text_selection {
+            let valid = self.session.is_none()
+                && is_reachable(&sel.node_id)
+                && matches!(index.get(&sel.node_id).copied(), Some(Node::Text(t)) if t.selectable);
+            if valid {
+                if let Some(Node::Text(t)) = index.get(&sel.node_id).copied() {
+                    let (prepared, _) = crate::render::build_text_request(tree, t);
+                    sel.anchor = edit::clamp_boundary_usize(&prepared.full_text, sel.anchor);
+                    sel.caret = edit::clamp_boundary_usize(&prepared.full_text, sel.caret);
+                }
+            } else {
+                self.text_selection = None;
+            }
+        }
+        if let Some(streak) = &self.click_streak {
+            let target_node = index.get(&streak.last_target_id).copied();
+            let valid = is_reachable(&streak.last_target_id)
+                && (matches!(target_node, Some(Node::TextInput(_)))
+                    || matches!(target_node, Some(Node::Text(t)) if t.selectable));
+            if !valid {
+                self.click_streak = None;
+            }
+        }
+        self.drop_stale_select(tree);
         if !matches!(self.pointer.press, None | Some(Press::Pointer { .. }) | Some(Press::ItemDrag { .. })) {
             self.drag_over.clear();
         } else {
@@ -973,6 +1129,7 @@ impl Input {
             InputEvent::PointerCancel => {
                 self.drag_over.clear();
                 self.tooltip = None;
+                self.click_streak = None;
                 return self.cancel_emitting(seen, owners, now);
             }
             InputEvent::Wheel { at, delta, unit, modifiers } => {
@@ -989,6 +1146,8 @@ impl Input {
                     &mut self.focus,
                     &mut self.session,
                     &mut self.pointer.press,
+                    &mut self.text_selection,
+                    &mut self.click_streak,
                     *key,
                     *modifiers,
                     *repeat,
@@ -1006,6 +1165,7 @@ impl Input {
                 self.focus.set_window(*window);
                 if !window {
                     self.clear_visual_state();
+                    self.click_streak = None;
                     let said = self.cancel_emitting(seen, owners, now);
                     if let Some(focused) = self.focus.node() {
                         owners.drafts.end_compose(&surface, focused);
@@ -1082,6 +1242,7 @@ impl Input {
             ) {
                 Some(DownHit::Pointer { node, .. }) => Some(node),
                 Some(DownHit::Drag { node, .. }) => Some(node),
+                Some(DownHit::TextSelect { node }) => Some(node),
                 Some(DownHit::Control(t)) => Some(t.node),
                 None => match reach(seen.rendered, seen.laid, seen.tree, seen.theme, &index, ignored.as_ref(), at, seen.k()) {
                     Some(Reach::Node(i) | Reach::Scrim(i)) => Some(seen.laid.nodes[i].id.clone()),
@@ -1111,6 +1272,8 @@ impl Input {
                 self.session.as_ref(),
             )
         {
+            self.text_selection = None;
+            self.click_streak = None;
             let pointer_axis = if sb_hit.bar.vertical { at.1 } else { at.0 };
             let grab_offset = if sb_hit.on_thumb {
                 pointer_axis - sb_hit.bar.thumb_origin
@@ -1147,6 +1310,8 @@ impl Input {
         if hit::session_visible(self.session.as_ref(), seen.rendered)
             && let Some(session) = &mut self.session
         {
+            self.text_selection = None;
+            self.click_streak = None;
             if let Some(Reach::Node(i)) = reach(seen.rendered, seen.laid, seen.tree, seen.theme, &index, None, at, seen.k())
                 && session.contains(seen.laid, i)
             {
@@ -1178,6 +1343,8 @@ impl Input {
             Some((owners.commands, surface)),
         ) {
             Some(DownHit::Pointer { node, command }) => {
+                self.text_selection = None;
+                self.click_streak = None;
                 let old_focus = self.focus.node().cloned();
                 self.focus.set(None, false);
                 if let Some(old) = old_focus {
@@ -1234,6 +1401,8 @@ impl Input {
                 said
             }
             Some(DownHit::Drag { node, button_target }) => {
+                self.text_selection = None;
+                self.click_streak = None;
                 let old_focus = self.focus.node().cloned();
                 if button_target.is_some() {
                     self.focus.set(Some(node.clone()), false);
@@ -1277,7 +1446,67 @@ impl Input {
                 });
                 said
             }
+            Some(DownHit::TextSelect { node }) => {
+                let old_focus = self.focus.node().cloned();
+                self.focus.set(None, false);
+                if let Some(old) = old_focus {
+                    owners.drafts.end_compose(surface, &old);
+                }
+                let extend_prev = if modifiers.shift {
+                    self.text_selection
+                        .as_ref()
+                        .filter(|s| s.node_id == node)
+                        .map(|s| s.anchor)
+                } else {
+                    None
+                };
+                let granularity = if extend_prev.is_some() {
+                    self.click_streak = None;
+                    SelectGranularity::Char
+                } else {
+                    granularity_for_count(self.next_click_count(&node, at, now))
+                };
+                self.pointer.press = static_text_hit_byte(seen, &node, at, owners.measure).map(
+                    |(full_text, byte)| {
+                        let (anchor, caret, anchor_start, anchor_end) = match granularity {
+                            SelectGranularity::Char => {
+                                let a = extend_prev.map_or(byte, |prev| {
+                                    edit::clamp_boundary_usize(&full_text, prev)
+                                });
+                                (a, byte, a, a)
+                            }
+                            SelectGranularity::Word => {
+                                let (s, e) = edit::word_bounds_at(&full_text, byte);
+                                (s, e, s, e)
+                            }
+                            SelectGranularity::Line => {
+                                let (s, e) = edit::line_bounds_at(&full_text, byte, true);
+                                (s, e, s, e)
+                            }
+                        };
+                        self.text_selection = Some(StaticTextSelection {
+                            node_id: node.clone(),
+                            anchor,
+                            caret,
+                        });
+                        Press::StaticTextSelect {
+                            node,
+                            granularity,
+                            anchor_start,
+                            anchor_end,
+                        }
+                    },
+                );
+                if self.pointer.press.is_none() {
+                    self.text_selection = None;
+                }
+                said
+            }
             Some(DownHit::Control(hit)) => {
+                self.text_selection = None;
+                if hit.control != Control::TextInput {
+                    self.click_streak = None;
+                }
                 let was_focused = self.focus.node() == Some(&hit.node);
                 let old_focus = self.focus.node().cloned();
                 if hit.control != Control::Scrim {
@@ -1306,23 +1535,40 @@ impl Input {
                             Some(Press::Drag { node: hit.node, prior })
                         })
                     }
-                    (Control::TextInput, Some(Node::TextInput(ti))) => edit::place_at(
-                        seen.tree,
-                        seen.rendered,
-                        owners.drafts,
-                        &hit.node,
-                        ti.multiline,
-                        at,
-                        was_focused && modifiers.shift,
-                        owners.measure,
-                    )
-                    .map(|anchor| Press::Select { node: hit.node, anchor }),
+                    (Control::TextInput, Some(Node::TextInput(ti))) => {
+                        let extend = was_focused && modifiers.shift;
+                        let granularity = if extend {
+                            self.click_streak = None;
+                            SelectGranularity::Char
+                        } else {
+                            granularity_for_count(self.next_click_count(&hit.node, at, now))
+                        };
+                        edit::place_at(
+                            seen.tree,
+                            seen.rendered,
+                            owners.drafts,
+                            &hit.node,
+                            ti.multiline,
+                            at,
+                            extend,
+                            granularity,
+                            owners.measure,
+                        )
+                        .map(|(anchor_start, anchor_end)| Press::Select {
+                            node: hit.node,
+                            granularity,
+                            anchor_start,
+                            anchor_end,
+                        })
+                    }
                     _ => Some(Press::Target(hit)),
                 };
                 said
             }
             None => {
                 if button == PointerButton::Primary {
+                    self.text_selection = None;
+                    self.click_streak = None;
                     let old_focus = self.focus.node().cloned();
                     self.focus.set(None, false);
                     if let Some(old) = old_focus {
@@ -1520,12 +1766,59 @@ impl Input {
                 }
                 return Vec::new();
             }
-            Some(Press::Select { node, anchor }) => {
+            Some(Press::Select { node, granularity, anchor_start, anchor_end }) => {
+                if let Some(streak) = &self.click_streak {
+                    let dx = at.0 - streak.last_down_pos.0;
+                    let dy = at.1 - streak.last_down_pos.1;
+                    if !at.0.is_finite() || !at.1.is_finite() || dx * dx + dy * dy > MULTI_CLICK_SLOP_SQ {
+                        self.click_streak = None;
+                    }
+                }
                 if self.session.is_none()
                     && self.focus.node() == Some(node)
                     && let Some(Node::TextInput(ti)) = index.get(node).copied()
                 {
-                    edit::drag_to(seen.tree, seen.rendered, owners.drafts, node, ti.multiline, *anchor, at, owners.measure);
+                    edit::drag_to(
+                        seen.tree,
+                        seen.rendered,
+                        owners.drafts,
+                        node,
+                        ti.multiline,
+                        *granularity,
+                        (*anchor_start, *anchor_end),
+                        at,
+                        owners.measure,
+                    );
+                } else {
+                    self.pointer.press = None;
+                }
+            }
+            Some(Press::StaticTextSelect { node, granularity, anchor_start, anchor_end }) => {
+                if let Some(streak) = &self.click_streak {
+                    let dx = at.0 - streak.last_down_pos.0;
+                    let dy = at.1 - streak.last_down_pos.1;
+                    if !at.0.is_finite() || !at.1.is_finite() || dx * dx + dy * dy > MULTI_CLICK_SLOP_SQ {
+                        self.click_streak = None;
+                    }
+                }
+                if self.session.is_none()
+                    && self.text_selection.as_ref().is_some_and(|s| &s.node_id == node)
+                    && let Some((full_text, byte)) = static_text_hit_byte(seen, node, at, owners.measure)
+                {
+                    let a0 = edit::clamp_boundary_usize(&full_text, *anchor_start);
+                    let a1 = edit::clamp_boundary_usize(&full_text, *anchor_end);
+                    let (a_start, a_end) = (a0.min(a1), a0.max(a1));
+                    let cur_bounds = match *granularity {
+                        SelectGranularity::Char => (byte, byte),
+                        SelectGranularity::Word => edit::word_bounds_at(&full_text, byte),
+                        SelectGranularity::Line => edit::line_bounds_at(&full_text, byte, true),
+                    };
+                    let (anchor, caret) =
+                        edit::extend_bounds_for_drag(*granularity, a_start, a_end, byte, cur_bounds);
+                    if let Some(sel) = &mut self.text_selection {
+                        sel.anchor = anchor;
+                        sel.caret = caret;
+                    }
                 } else {
                     self.pointer.press = None;
                 }
@@ -1643,11 +1936,18 @@ impl Input {
             return Vec::new();
         }
         let activation = match self.pointer.press.take() {
-            None
-            | Some(Press::Select { .. })
-            | Some(Press::Pointer { .. })
-            | Some(Press::ItemDrag { .. })
-            | Some(Press::Scrollbar { .. }) => {
+            None => return Vec::new(),
+            Some(Press::Select { .. } | Press::StaticTextSelect { .. }) => {
+                if let Some(streak) = &self.click_streak {
+                    let dx = at.0 - streak.last_down_pos.0;
+                    let dy = at.1 - streak.last_down_pos.1;
+                    if !at.0.is_finite() || !at.1.is_finite() || dx * dx + dy * dy > MULTI_CLICK_SLOP_SQ {
+                        self.click_streak = None;
+                    }
+                }
+                return Vec::new();
+            }
+            Some(Press::Pointer { .. } | Press::ItemDrag { .. } | Press::Scrollbar { .. }) => {
                 return Vec::new();
             }
             Some(Press::PendingDrag { button_target: Some(pressed), .. }) => {
