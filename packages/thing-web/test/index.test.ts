@@ -131,6 +131,15 @@ class FakeDomElement {
     return child;
   }
 
+  contains(node: unknown): boolean {
+    let cur = node as FakeDomElement | null | undefined;
+    while (cur) {
+      if (cur === this) return true;
+      cur = cur.parent;
+    }
+    return false;
+  }
+
   remove(): void {
     this.removed = true;
     if (this.parent) {
@@ -2535,7 +2544,7 @@ test("H11b passthrough compatibility mouse/click suppression isolates Thing butt
     webglCanvas.dispatch("click", { clientX: 20, clientY: 20, button: 0 });
     assert.deepEqual(webglEvents, ["pointerdown", "mousedown", "pointerup", "mouseup", "click"]);
 
-    // 5. Off-surface ItemDrag drop lets mouseup reach WebGL alongside pointerup.
+    // 5. Off-surface ItemDrag drop lets mouseup AND click reach WebGL alongside pointerup.
     overSurface = true;
     webglEvents.length = 0;
     webglCanvas.dispatch("pointerdown", { clientX: 120, clientY: 20, button: 0, pointerId: 5 });
@@ -2545,23 +2554,32 @@ test("H11b passthrough compatibility mouse/click suppression isolates Thing butt
     dragOverSurface = false;
     webglCanvas.dispatch("pointerup", { clientX: 30, clientY: 30, button: 0, pointerId: 5 });
     webglCanvas.dispatch("mouseup", { clientX: 30, clientY: 30, button: 0 });
-    assert.deepEqual(webglEvents, ["pointerup", "mouseup"]);
+    webglCanvas.dispatch("click", { clientX: 30, clientY: 30, button: 0 });
+    assert.deepEqual(webglEvents, ["pointerup", "mouseup", "click"]);
     dragging = false;
 
-    // 6. Outside-target release (mouseup dispatched on win) clears suppressNextCompatMouse cleanly.
+    // 6. Outside-target release (mouseup and click dispatched on win) clears suppressNextCompatMouse and suppressNextClick cleanly.
     overSurface = true;
     webglEvents.length = 0;
     let winMouseUpReachedBubble = false;
+    let winClickReachedBubble = false;
     const onWinMouseUp = () => {
       winMouseUpReachedBubble = true;
     };
+    const onWinClick = () => {
+      winClickReachedBubble = true;
+    };
     win.addEventListener("mouseup", onWinMouseUp);
+    win.addEventListener("click", onWinClick);
     webglCanvas.dispatch("pointerdown", { clientX: 120, clientY: 20, button: 0, pointerId: 6 });
     win.dispatch("pointerup", { clientX: 5, clientY: 5, button: 0, pointerId: 6 });
     win.dispatch("mouseup", { clientX: 5, clientY: 5, button: 0 });
+    win.dispatch("click", { clientX: 5, clientY: 5, button: 0 });
     assert.equal(winMouseUpReachedBubble, false, "outside-target mouseup must be suppressed by win capture");
+    assert.equal(winClickReachedBubble, false, "outside-target click must be suppressed by win capture");
     win.removeEventListener("mouseup", onWinMouseUp);
-    // Subsequent empty 3D click must not see stale suppressNextCompatMouse.
+    win.removeEventListener("click", onWinClick);
+    // Subsequent empty 3D click must not see stale suppressNextCompatMouse or suppressNextClick.
     overSurface = false;
     webglCanvas.dispatch("pointerdown", { clientX: 20, clientY: 20, button: 0, pointerId: 7 });
     webglCanvas.dispatch("mousedown", { clientX: 20, clientY: 20, button: 0 });
@@ -2605,11 +2623,53 @@ test("H11b passthrough compatibility mouse/click suppression isolates Thing butt
     webglCanvas.dispatch("click", { clientX: 120, clientY: 20, button: 0 });
     assert.deepEqual(webglEvents, ["pointerdown"], "held button mouseup/click must remain suppressed after chorded !claim");
 
-    // 9. dispose() removes mousedown, mouseup (on win), and click capture listeners symmetrically.
+    // 9. Right-click on Thing does NOT arm suppressNextClick for an unrelated sibling toolbar button.
+    const siblingToolbarBtn = doc.createElement("button");
+    let toolbarClicks = 0;
+    siblingToolbarBtn.addEventListener("click", () => {
+      toolbarClicks++;
+    });
+    overSurface = true;
+    webglCanvas.dispatch("pointerdown", { clientX: 120, clientY: 20, button: 2, pointerId: 11 });
+    win.dispatch("pointerup", { clientX: 120, clientY: 20, button: 2, pointerId: 11 });
+    win.dispatch("mouseup", { clientX: 120, clientY: 20, button: 2 });
+    siblingToolbarBtn.dispatch("click", { clientX: 300, clientY: 10, button: 0 });
+    assert.equal(toolbarClicks, 1, "right-click on Thing must not swallow sibling toolbar click");
+
+    // 10. Off-stage drag release without emitting click does NOT swallow the next sibling toolbar button click.
+    overSurface = true;
+    webglCanvas.dispatch("pointerdown", { clientX: 120, clientY: 20, button: 0, pointerId: 12 });
+    win.dispatch("pointerup", { clientX: 5, clientY: 5, button: 0, pointerId: 12 });
+    win.dispatch("mouseup", { clientX: 5, clientY: 5, button: 0 });
+    // No click emitted for the off-stage release; next click hits siblingToolbarBtn outside stage:
+    siblingToolbarBtn.dispatch("click", { clientX: 300, clientY: 10, button: 0 });
+    assert.equal(toolbarClicks, 2, "off-stage drag release without click must not swallow sibling toolbar click");
+
+    // 11. Off-surface ItemDrag drop with a rAF frame stepping between pointerup and mouseup still delivers pointerup + mouseup + click to WebGL.
+    overSurface = true;
+    webglEvents.length = 0;
+    webglCanvas.dispatch("pointerdown", { clientX: 120, clientY: 20, button: 0, pointerId: 13 });
+    webglCanvas.dispatch("mousedown", { clientX: 120, clientY: 20, button: 0 });
+    dragging = true;
+    overSurface = false;
+    dragOverSurface = false;
+    webglCanvas.dispatch("pointerup", { clientX: 30, clientY: 30, button: 0, pointerId: 13 });
+    // Simulate rAF running before browser fires compatibility mouseup/click (clearing dragging hint):
+    dragging = false;
+    win.flushRaf();
+    webglCanvas.dispatch("mouseup", { clientX: 30, clientY: 30, button: 0 });
+    webglCanvas.dispatch("click", { clientX: 30, clientY: 30, button: 0 });
+    assert.deepEqual(
+      webglEvents,
+      ["pointerup", "mouseup", "click"],
+      "off-surface ItemDrag drop with frame step before mouseup must still deliver pointerup, mouseup, and click",
+    );
+
+    // 12. dispose() removes mousedown (on stage), mouseup (on win), and click (on win) capture listeners symmetrically.
     mounted.dispose();
     assert.equal(stage.captureListeners.get("mousedown")?.size ?? 0, 0);
     assert.equal(win.captureListeners.get("mouseup")?.size ?? 0, 0);
-    assert.equal(stage.captureListeners.get("click")?.size ?? 0, 0);
+    assert.equal(win.captureListeners.get("click")?.size ?? 0, 0);
   } finally {
     (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = prevRO;
   }

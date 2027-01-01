@@ -439,21 +439,17 @@ impl Core {
     }
 
     /// Release keyboard focus (cancelling any open press/compose/chooser, and queueing
-    /// `DragPhase::Cancel` for an active `Press::ItemDrag`) without wiping `Focus.traps`,
-    /// `order`, or `prev_scope`.
+    /// `DragPhase::Cancel` / `PointerPhase::Cancel` for an active `Press::ItemDrag` /
+    /// `Press::Pointer`) without wiping `Focus.traps`, `order`, or `prev_scope`.
     pub fn clear_focus(&mut self) {
         let surface = self.shown.as_ref().map(|address| address.key.as_str());
-        let surface_version = surface.and_then(|key| {
+        let tree = surface.and_then(|key| {
             self.last
                 .as_ref()
                 .and_then(|(drawn_tree, _, _)| drawn_tree.as_ref())
                 .or_else(|| self.binder.tree(key))
-                .map(|tree| tree.resolved().document().version)
         });
-        if let Some(surface) = surface {
-            self.commands.drop_queued_pointer_cancels(Some(surface));
-        }
-        self.input.blur(surface, surface_version, &mut self.drafts, &mut self.commands);
+        self.input.blur(surface, tree, &mut self.drafts, &mut self.commands);
     }
 
     /// Purge unsent drafts immediately for `surface` (`SurfaceDocument::record_key()`), or across
@@ -1669,7 +1665,7 @@ mod tests {
     }
 
     #[test]
-    fn clear_focus_and_reset_drafts_drop_queued_cancels_for_scoped_surface() {
+    fn clear_focus_preserves_and_reset_drafts_drops_queued_cancels_for_scoped_surface() {
         let mut canvas = match boxed("canvas", vec![]) {
             Node::Box(b) => b,
             _ => unreachable!(),
@@ -1713,11 +1709,11 @@ mod tests {
             },
         };
 
-        // clear_focus drops queued cancels for the shown surface only.
+        // clear_focus preserves queued cancels (e.g. from an earlier clear_focus during Press::Pointer).
         core.commands.queue_cancel(make_cancel(&doc_a.record_key()));
         core.clear_focus();
         let after_blur = core.frame(frame_in(vec![]), Ports { state: &mut port, ids: &mut ids });
-        assert!(after_blur.outbound.is_empty(), "clear_focus must drop shown queued cancels");
+        assert_eq!(after_blur.outbound.len(), 1, "clear_focus must preserve queued pointer cancels");
 
         // reset_drafts(Some("other-surface")) must NOT drop shown surface's queued cancel.
         core.commands.queue_cancel(make_cancel(&doc_a.record_key()));
@@ -2582,6 +2578,86 @@ mod tests {
         assert_eq!(cancel_out.outbound[0].command.as_str(), "drag_cancel");
         let payload = decode_drag_event(&cancel_out.outbound[0].payload).unwrap();
         assert_eq!(payload.phase, DragPhase::Cancel);
+    }
+
+    #[test]
+    fn clear_focus_cancels_active_pointer_press() {
+        let mut gizmo = match boxed("gizmo", vec![]) {
+            Node::Box(b) => b,
+            _ => unreachable!(),
+        };
+        gizmo.style.size = size2(px(120.0), px(80.0));
+        gizmo.paint.background = Some(solid(ColorVal::Rgba(rgba_u8(30, 80, 140, 255))));
+        gizmo.on_pointer = Some(command("ptr"));
+
+        let mut root_s = style();
+        root_s.size = size2(px(300.0), px(200.0));
+        root_s.padding = edges(px(0.0));
+        root_s.gap = size2(px(0.0), px(0.0));
+        let ptr_decl = CommandDecl {
+            id: "ptr".into(),
+            payload_schema: PointerEventPayload::SCHEMA_NAME.into(),
+            captures: vec![],
+            confirm: None,
+        };
+        let doc_a = doc(
+            "ptr-blur",
+            1,
+            Node::Box(BoxNode {
+                common: common("root"),
+                style: root_s,
+                paint: plain_paint(),
+                role: Role::Group,
+                children: vec![Node::Box(gizmo)],
+                on_pointer: None,
+                on_wheel: None,
+                tooltip_node: None,
+            }),
+            vec![ptr_decl],
+        );
+
+        let mut port = Port::default();
+        port.put_surface(&doc_a);
+        let mut core = Core::new(Config::new("renderer.test"), Box::new(StubMeasure));
+        let mut ids = Counter::default();
+        core.show(doc_a.provider_id.clone(), doc_a.record_key());
+
+        let frame_in = |ms: i64, events: Vec<InputEvent>| FrameInput {
+            now: Timestamp(ms),
+            viewport: (300.0, 200.0),
+            scale: 1.0,
+            events,
+        };
+        let _ = core.frame(frame_in(1, vec![]), Ports { state: &mut port, ids: &mut ids });
+        let gizmo_rect = core.last.as_ref().unwrap().2.placed.iter().find(|p| p.id == "gizmo").unwrap().rect;
+
+        let down_out = core.frame(
+            frame_in(
+                2,
+                vec![InputEvent::PointerDown {
+                    at: (gizmo_rect.x + 20.0, gizmo_rect.y + 20.0),
+                    button: PointerButton::Primary,
+                    modifiers: Default::default(),
+                }],
+            ),
+            Ports { state: &mut port, ids: &mut ids },
+        );
+        assert_eq!(down_out.outbound.len(), 1);
+        let down_payload = wire::decode_pointer_event(&down_out.outbound[0].payload).unwrap();
+        assert_eq!(down_payload.phase, PointerPhase::Down);
+        assert!(core.input.has_active_pointer_press());
+
+        // Calling clear_focus() twice before frame() must clear active pointer press and emit exactly 1 PointerPhase::Cancel.
+        core.clear_focus();
+        assert!(!core.input.has_active_pointer_press());
+        core.clear_focus();
+        let cancel_out = core.frame(frame_in(3, vec![]), Ports { state: &mut port, ids: &mut ids });
+        assert_eq!(cancel_out.outbound.len(), 1, "double clear_focus during Press::Pointer must emit exactly 1 PointerPhase::Cancel");
+        assert_eq!(cancel_out.outbound[0].command.as_str(), "ptr");
+        let cancel_payload = wire::decode_pointer_event(&cancel_out.outbound[0].payload).unwrap();
+        assert_eq!(cancel_payload.phase, PointerPhase::Cancel);
+        assert!(!cancel_payload.over_surface);
+        assert!(cancel_payload.target.is_none());
     }
 
     #[test]

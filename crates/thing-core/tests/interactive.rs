@@ -546,7 +546,7 @@ fn republish_mid_drag_survives_recomputes_flush_and_handles_vanish_change_delete
     assert!(!host.core.has_active_pointer_press());
     assert!(vanished.outbound.is_empty());
 
-    // 6. clear_focus() and reset_drafts() drop press silently + clear pending move.
+    // 6. clear_focus() drops pending move and emits PointerPhase::Cancel; reset_drafts() drops press silently + clears pending move.
     host.publish(&make_doc(10, 0.0, 200.0, 100.0, Some("ptr"), false));
     host.frame(vec![]);
     host.frame(vec![InputEvent::PointerDown { at: mid(r4), button: PointerButton::Primary, modifiers: mods() }]);
@@ -555,7 +555,12 @@ fn republish_mid_drag_survives_recomputes_flush_and_handles_vanish_change_delete
     host.core.clear_focus();
     assert!(!host.core.has_active_pointer_press());
     complete(&mut host.state, &m10.outbound[0]);
-    assert!(host.frame(vec![]).outbound.is_empty(), "clear_focus must drop pending Move");
+    let after_clear = host.frame(vec![]);
+    assert_eq!(after_clear.outbound.len(), 1, "clear_focus must drop pending Move and emit PointerPhase::Cancel");
+    assert_eq!(
+        wire::decode_pointer_event(&after_clear.outbound[0].payload).unwrap().phase,
+        PointerPhase::Cancel
+    );
 
     host.frame(vec![InputEvent::PointerDown { at: mid(r4), button: PointerButton::Primary, modifiers: mods() }]);
     let m11 = host.frame(vec![InputEvent::PointerMove { at: mid(r4), buttons: 0, modifiers: mods()  }]);
