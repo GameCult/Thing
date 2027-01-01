@@ -503,7 +503,7 @@ namespace GameCult.Thing.Contract.Authoring
             var resolvedId = _ctx.ResolveId(id);
             var childScope = new UiScope(_ctx);
             children(childScope);
-            var builder = new NodeBuilder(resolvedId, NodeKind.Overlay)
+            var builder = new NodeBuilder(resolvedId, NodeKind.Overlay, _ctx)
             {
                 AnchorVal = anchor ?? throw new ArgumentNullException(nameof(anchor)),
                 CommandPrimary = dismiss ?? throw new ArgumentNullException(nameof(dismiss)),
@@ -525,7 +525,7 @@ namespace GameCult.Thing.Contract.Authoring
             DimensionVal? height = null,
             string? id = null)
         {
-            var builder = new NodeBuilder(_ctx.ResolveId(id), NodeKind.Plot)
+            var builder = new NodeBuilder(_ctx.ResolveId(id), NodeKind.Plot, _ctx)
             {
                 BindVal = series ?? throw new ArgumentNullException(nameof(series)),
                 PlotMarkVal = mark ?? PlotMark.Line,
@@ -550,7 +550,7 @@ namespace GameCult.Thing.Contract.Authoring
 
         public NodeBuilder Embed(string slotKind, string slotId, double width, double height, string? id = null)
         {
-            var builder = new NodeBuilder(_ctx.ResolveId(id), NodeKind.Embed)
+            var builder = new NodeBuilder(_ctx.ResolveId(id), NodeKind.Embed, _ctx)
             {
                 TextStyleToken = slotKind ?? throw new ArgumentNullException(nameof(slotKind)),
                 TextSecondaryStr = slotId ?? throw new ArgumentNullException(nameof(slotId)),
@@ -563,7 +563,7 @@ namespace GameCult.Thing.Contract.Authoring
 
         public NodeBuilder Use(CompositionRef composition, IEnumerable<Arg>? args = null, string? id = null)
         {
-            var builder = new NodeBuilder(_ctx.ResolveId(id), NodeKind.Use)
+            var builder = new NodeBuilder(_ctx.ResolveId(id), NodeKind.Use, _ctx)
             {
                 Composition = composition ?? throw new ArgumentNullException(nameof(composition)),
                 Args = args is null ? ImmutableArray<Arg>.Empty : args.ToImmutableArray(),
@@ -574,7 +574,7 @@ namespace GameCult.Thing.Contract.Authoring
 
         public NodeBuilder Slot(ParamName param)
         {
-            var builder = new NodeBuilder(param?.Name ?? throw new ArgumentNullException(nameof(param)), NodeKind.Slot)
+            var builder = new NodeBuilder(param?.Name ?? throw new ArgumentNullException(nameof(param)), NodeKind.Slot, _ctx)
             {
                 SlotParam = param,
             };

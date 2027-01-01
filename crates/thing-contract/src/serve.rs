@@ -757,13 +757,11 @@ where
 }
 
 fn write_http_503(mut stream: TcpStream) {
-    let _ = stream.set_nonblocking(false);
-    let _ = stream.set_write_timeout(Some(Duration::from_millis(250)));
-    let _ = std::io::Write::write_all(
+    let _ = stream.set_nonblocking(true);
+    let _ = std::io::Write::write(
         &mut stream,
         b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
     );
-    let _ = std::io::Write::flush(&mut stream);
 }
 
 enum ParsedHost<'a> {
@@ -1053,33 +1051,21 @@ fn drain_pending_frames<S: std::io::Read + std::io::Write>(
     }
 }
 
-pub struct DeadlineStream {
+struct DeadlineStream {
     stream: TcpStream,
     deadline: Option<Instant>,
 }
 
 impl DeadlineStream {
-    pub fn new(stream: TcpStream, deadline: Instant) -> Self {
+    fn new(stream: TcpStream, deadline: Instant) -> Self {
         Self {
             stream,
             deadline: Some(deadline),
         }
     }
 
-    pub fn clear_deadline(&mut self) {
+    fn clear_deadline(&mut self) {
         self.deadline = None;
-    }
-
-    pub fn get_ref(&self) -> &TcpStream {
-        &self.stream
-    }
-
-    pub fn get_mut(&mut self) -> &mut TcpStream {
-        &mut self.stream
-    }
-
-    pub fn into_inner(self) -> TcpStream {
-        self.stream
     }
 
     fn remaining_timeout(&self) -> std::io::Result<Option<Duration>> {
@@ -3144,6 +3130,89 @@ mod tests {
             Some(Frame::MountSurface { provider_id, surface_key })
                 if provider_id == "demo.primary" && surface_key == &surface.record_key()
         ));
+
+        drop(client);
+        server.join();
+    }
+
+    #[test]
+    fn serve_widget_panicking_handler_preserves_causal_admit_state_before_failed_result() {
+        let host_state = StateRef::<HostMetrics>::new("main");
+        let surface = Ui::surface("demo.causalpanic", "card", 1, "Causal Panic")
+            .command("bump_and_panic", EMPTY_PAYLOAD_SCHEMA, Vec::<String>::new())
+            .root(col().child(text(host_state.field(HostMetrics::LABEL))))
+            .into_provider_surface();
+        let manifest = WidgetManifest::new("demo.causalpanic", "Causal Panic")
+            .add_card(&surface, WidgetSpan::s1x1())
+            .unwrap();
+        let initial = HostMetrics { cpu_pct: 5.0, label: "initial".into() };
+        let cfg = ServeConfig::new(
+            "127.0.0.1:0".parse().unwrap(),
+            manifest,
+            vec![surface.clone().into_document()],
+        )
+        .with_state("main", &initial)
+        .unwrap();
+
+        let server = serve_widget_with_state(cfg, |_inv, state| {
+            let updated = HostMetrics { cpu_pct: 88.0, label: "pushed-before-panic".into() };
+            state.push_state("main", &updated).expect("push_state before panic");
+            panic!("handler panicked after push_state");
+        })
+        .expect("start causal panic server");
+
+        let url = format!("ws://{}/ws", server.local_addr());
+        let (mut client, _) = tungstenite::connect(&url).expect("connect");
+        set_read_timeout(&mut client, Some(Duration::from_secs(2)));
+        for _ in 0..6 {
+            let _ = read_ws_frame(&mut client);
+        }
+
+        let inv = CommandInvocation {
+            invocation_id: "inv-causal-panic".into(),
+            surface_key: surface.surface_key(),
+            surface_version: Version::try_new(1).unwrap(),
+            command: "bump_and_panic".into(),
+            payload: RecordPayload { schema: EMPTY_PAYLOAD_SCHEMA.into(), bytes: vec![] },
+            captured: vec![],
+            client: "test.client".into(),
+            issued_at: now_utc_rfc3339(),
+            delegation: None,
+            source: "btn".into(),
+            items: vec![],
+            arg: None,
+        };
+        let (_, inv_payload) = wire::encode_invocation(&inv).unwrap();
+        let inv_bytes = ws::encode(&Frame::CommandInvocation {
+            provider_id: "demo.causalpanic".into(),
+            payload: inv_payload,
+        })
+        .unwrap();
+        client.send(Message::Binary(inv_bytes.into())).unwrap();
+
+        // 0x03 AdmitState MUST arrive BEFORE 0x02 CommandResult::Failed.
+        match read_ws_frame(&mut client) {
+            Frame::AdmitState { record_key, payload, .. } if record_key == "main" => {
+                let decoded: HostMetrics = decode_payload(&payload).unwrap();
+                assert_eq!(decoded.label, "pushed-before-panic");
+                assert_eq!(decoded.cpu_pct, 88.0);
+            }
+            other => panic!("expected 0x03 AdmitState BEFORE CommandResult::Failed, got {other:?}"),
+        }
+        match read_ws_frame(&mut client) {
+            Frame::AdmitContract { schema_name, payload, .. }
+                if schema_name == CommandResult::SCHEMA_NAME =>
+            {
+                let res = wire::decode_result(&payload).unwrap();
+                assert_eq!(res.invocation_id(), "inv-causal-panic");
+                assert!(matches!(
+                    res.outcome(),
+                    Outcome::Failed(f) if f.reason == "command handler panicked"
+                ));
+            }
+            other => panic!("expected CommandResult::Failed AFTER AdmitState, got {other:?}"),
+        }
+        assert_eq!(server.client_count(), 1, "connection must remain alive after panic");
 
         drop(client);
         server.join();

@@ -110,3 +110,66 @@ test("serveWidget times out slowloris pre-upgrade TCP socket without blocking up
     await server.close();
   }
 });
+
+test("serveWidget non-upgrade HTTP 426 closes with Connection: close and does not linger or hang close()", async () => {
+  const surface = ui.surface({
+    providerId: "demo.http426",
+    label: "card",
+    version: 1,
+    title: "Card",
+    root: ui.col([ui.text("ok")]),
+  });
+
+  const server = await serveWidget({
+    providerId: "demo.http426",
+    bind: { host: "127.0.0.1", port: 0 },
+    surface,
+    maxClients: 1,
+    handshakeTimeoutMs: 500,
+    onCommand: (inv) => CommandResult.completed(inv, 1, 1, false, null),
+  });
+
+  try {
+    // Open 16+ non-upgrade HTTP requests (the maxPendingHandshakes cap for maxClients=1 is 16)
+    // and assert each returns 426 with Connection: close and closes cleanly.
+    for (let i = 0; i < 20; i++) {
+      const { response, closed } = await new Promise<{ response: string; closed: boolean }>(
+        (resolve, reject) => {
+          const sock = net.connect(server.port, "127.0.0.1");
+          let acc = "";
+          const timer = setTimeout(() => {
+            sock.destroy();
+            reject(new Error(`HTTP 426 socket #${i} stayed open instead of closing`));
+          }, 1000);
+          sock.once("connect", () => {
+            sock.write(`GET / HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\n\r\n`);
+          });
+          sock.on("data", (chunk) => {
+            acc += chunk.toString("utf8");
+          });
+          sock.once("close", () => {
+            clearTimeout(timer);
+            resolve({ response: acc, closed: true });
+          });
+          sock.once("error", (err) => {
+            clearTimeout(timer);
+            reject(err);
+          });
+        },
+      );
+      assert.equal(closed, true);
+      assert.ok(response.startsWith("HTTP/1.1 426 "), `expected 426, got ${response}`);
+      assert.match(response, /\r\nConnection: close\r\n/i);
+    }
+
+    // Even after 20 non-upgrade 426s, pendingSockets is clear so a new WS client connects cleanly.
+    const ws = new WebSocket(server.url);
+    await new Promise<void>((resolve, reject) => {
+      ws.addEventListener("open", () => resolve(), { once: true });
+      ws.addEventListener("error", (err) => reject(err), { once: true });
+    });
+    ws.close();
+  } finally {
+    await server.close();
+  }
+});

@@ -1298,19 +1298,24 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
     if (pendingLen > 0) handleChunk(Buffer.alloc(0));
   };
 
-  const server = http.createServer((req, res) => {
-    res.once("finish", () => clearPendingSocket(req.socket));
-    if (req.headers.upgrade?.toLowerCase() === "websocket") {
-      res.writeHead(400, { "Content-Type": "text/plain", Connection: "close" });
-      res.end("Missing Connection: Upgrade header");
-      return;
-    }
-    res.writeHead(426, { "Content-Type": "text/plain" });
-    res.end("WebSocket upgrade required");
-  });
+  const checkingIntervalMs = Math.min(handshakeTimeoutMs, 5_000);
+  const server = http.createServer(
+    { connectionsCheckingInterval: checkingIntervalMs },
+    (req, res) => {
+      res.once("finish", () => clearPendingSocket(req.socket));
+      if (req.headers.upgrade?.toLowerCase() === "websocket") {
+        res.writeHead(400, { "Content-Type": "text/plain; charset=utf-8", Connection: "close" });
+        res.end("Missing Connection: Upgrade header");
+        return;
+      }
+      res.writeHead(426, { "Content-Type": "text/plain; charset=utf-8", Connection: "close" });
+      res.end("WebSocket upgrade required");
+    },
+  );
 
   server.headersTimeout = handshakeTimeoutMs;
   server.requestTimeout = handshakeTimeoutMs * 2;
+  server.keepAliveTimeout = checkingIntervalMs;
   const maxPendingHandshakes = Math.max(16, maxClients * 2);
   const pendingSockets = new Map<Duplex, ReturnType<typeof setTimeout>>();
 
@@ -1324,6 +1329,7 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
 
   server.on("connection", (socket) => {
     if (pendingSockets.size >= maxPendingHandshakes) {
+      socket.on("error", () => {});
       rejectHttpUpgrade(
         socket,
         "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
@@ -1605,6 +1611,7 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
     for (const cleanup of Array.from(clientCleanups)) {
       cleanup();
     }
+    server.closeAllConnections?.();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   };
 

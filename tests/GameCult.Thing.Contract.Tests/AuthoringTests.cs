@@ -2538,7 +2538,7 @@ public sealed class AuthoringTests
     }
 
     [Test]
-    public void ThingProviderRejectsManifestReferencingUnpublishedSurfaceKey()
+    public async Task ThingProviderRejectsManifestReferencingUnpublishedSurfaceKey()
     {
         var published = Ui.Surface("ygg.pub", "published", 1, "Published", ui => ui.Col(c => c.Text("ok")));
         var missing = Ui.Surface("ygg.pub", "missing", 1, "Missing", ui => ui.Col(c => c.Text("nope")));
@@ -2557,6 +2557,32 @@ public sealed class AuthoringTests
         var ex2 = Assert.ThrowsAsync<InvalidOperationException>(async () =>
             await provider.ServeAsync("http://127.0.0.1:0/ws/"));
         Assert.That(ex2!.Message, Does.Contain(missing.RecordKey));
+
+        // Direct ThingProviderSession.ServeAsync must also enforce manifest validation.
+        var directSession = new ThingProviderSession(provider);
+        var ex3 = Assert.ThrowsAsync<InvalidOperationException>(async () =>
+            await directSession.ServeAsync(dummyWs));
+        Assert.That(ex3!.Message, Does.Contain(missing.RecordKey));
+
+        // SetManifest rejects mismatched ProviderId immediately.
+        var foreignSurface = Ui.Surface("other.provider", "card", 1, "Other", ui => ui.Col(c => c.Text("other")));
+        var foreignManifest = WidgetManifest.Create("other.provider", "Other")
+            .AddCard(foreignSurface, WidgetSpan.S1X1);
+        Assert.Throws<InvalidOperationException>(() => provider.SetManifest(foreignManifest));
+
+        // SetManifest rejects mutation while any session is active.
+        var validManifest = WidgetManifest.Create("ygg.pub", "Valid")
+            .AddCard(published, WidgetSpan.S1X1);
+        var liveProvider = new ThingProvider("ygg.pub", "Valid")
+            .AddSurface(published)
+            .SetManifest(validManifest);
+        using var liveWs = new PolicyCloseTrackingWebSocket(slowSendDelayMs: 1);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var serveTask = liveProvider.ServeAsync(liveWs, cts.Token);
+        await Task.Delay(50, cts.Token);
+        Assert.Throws<InvalidOperationException>(() => liveProvider.SetManifest(validManifest));
+        liveWs.Abort();
+        await serveTask;
     }
 
     private static async Task<ClientWebSocket> ConnectWithSlotRetryAsync(Uri uri, CancellationToken ct)
