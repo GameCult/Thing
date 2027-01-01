@@ -170,7 +170,7 @@ fn main() -> anyhow::Result<()> {
 }
 ```
 
-`serve_widget` and `serve_widget_with_state` refuse non-loopback addresses unless you call `.with_guard(|peer| ...)` on `ServeConfig`. Built-in protections cap concurrent connections at `MAX_CLIENTS` (`64`) and enforce CSWSH `Origin` checks on upgrade: absent `Origin` headers (native clients) and loopback origins (`localhost`, `127.x.x.x`, `[::1]`) are allowed, `.allowed_origins(vec![...])` permits additional exact `http://` / `https://` origins, and all other or duplicate `Origin` headers are rejected with `403 Forbidden`. Calling `server.push_state("main", &value)` (or `state.push_state(...)` inside the command handler) emits `0x03 AdmitState` only when the serialized bytes differ from the previous send.
+`serve_widget` and `serve_widget_with_state` refuse non-loopback addresses unless you call `.with_guard(|peer| ...)` on `ServeConfig`. Built-in protections cap concurrent connections at `DEFAULT_MAX_CLIENTS` (`64`) and enforce CSWSH `Origin` checks on upgrade: absent `Origin` headers (native clients) and loopback origins (`localhost`, `127.x.x.x`, `[::1]`) are allowed, `.allowed_origins(vec![...])` permits additional exact `http://` / `https://` origins, and all other or duplicate `Origin` headers are rejected with `403 Forbidden`. Calling `server.push_state("main", &value)` (or `state.push_state(...)` inside the command handler) emits `0x03 AdmitState` only when the serialized bytes differ from the previous send.
 
 ## C# (`netstandard2.1`, `GameCult.Thing.Contract`)
 
@@ -468,7 +468,7 @@ Each `WidgetDescriptor` declares:
 - `order`: sort priority inside the provider's section
 - `allowedModalKeys`: surface keys owned by the provider that may promote to modal dialogs via `HostEffect::OpenSurface`
 
-`serve_widget`, `ThingProvider`, `serveWidget`, and `thing-starfire-dash` emit `WidgetManifest` unconditionally regardless of the WebSocket URL query string. Multi-mode providers (such as `thing-yggdrasil-dash`) inspect the `/ws?mode=widgets` query parameter to switch between full-surface mode and widget-card mode. Point `ansuz` at one or more providers with a `providers.toml` file:
+`serve_widget`, `ThingProvider`, and `serveWidget` emit `WidgetManifest` when configured and inspect the `?mode=widgets` query parameter: standard connections (such as `/ws` for `mountThingWeb` or `thing-native --url ws://.../ws`) automatically emit a trailing `0x05 MountSurface` for the primary surface (`surfaces[0]`), whereas `/ws?mode=widgets` (used by multi-provider bento hosts such as `ansuz`) omits `0x05 MountSurface`. Multi-mode providers (such as `thing-yggdrasil-dash`) also inspect `/ws?mode=widgets` to switch between full-surface mode and widget-card mode, while `thing-starfire-dash` is widget-only (`WidgetManifest` on all connections). Point `ansuz` at one or more providers with a `providers.toml` file:
 
 ```toml
 [grid]

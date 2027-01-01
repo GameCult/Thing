@@ -147,6 +147,9 @@ async function start(container: HTMLElement, fontUrl: string, wsUrl: string) {
     container,
     host,
     wsUrl,
+    // Optional: pass surfaceKey (e.g. "thing:surface:provider.main") when connecting to a
+    // provider that does not auto-mount via 0x05 MountSurface (such as /ws?mode=widgets).
+    // surfaceKey,
     onEffect: (effect) => {
       if (effect.kind === "open_surface") {
         host.show_surface_key(effect.key);
