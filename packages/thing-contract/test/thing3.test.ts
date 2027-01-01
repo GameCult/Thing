@@ -179,6 +179,8 @@ function commonFull(id: string, cursor: CursorIcon, hitMode: HitMode): NodeCommo
         cursor: { kind: "Move" },
       },
     },
+    translate: null,
+    zOrder: null,
   };
 }
 
@@ -192,6 +194,8 @@ function commonMin(id: string): NodeCommon {
     hitMode: { kind: "Auto" },
     cursor: { kind: "Default" },
     states: null,
+    translate: null,
+    zOrder: null,
   };
 }
 
@@ -331,6 +335,7 @@ function buildCanonicalSurface(): SurfaceDocument {
           step: 0.5,
           value: { kind: "Bind", ...sampleBind("slider") },
           commit: cmdId,
+          onScrub: null,
         },
         {
           kind: "TextInput",
@@ -340,6 +345,7 @@ function buildCanonicalSurface(): SurfaceDocument {
           placeholder: { kind: "Const", value: "Search" },
           initial: { kind: "Const", value: "" },
           submit: cmdId,
+          onChange: null,
         },
         {
           kind: "Select",
@@ -505,6 +511,8 @@ function buildCanonicalComposition(): CompositionDocument {
         hitMode: { kind: "Auto" },
         cursor: { kind: "NeswResize" },
         states: null,
+        translate: null,
+        zOrder: null,
       },
       style: boxStyleDefault(),
       paint: {

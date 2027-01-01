@@ -656,6 +656,14 @@
         // Nodes & Compositions
         // ------------------------------------------------------------------
         (
+            name: "TranslateVal",
+            doc: Some("Layout-free post-Taffy pixel offset in logical px."),
+            slots: [
+                (key: 0, name: "x", ty: Named("ValFiniteF64")),
+                (key: 1, name: "y", ty: Named("ValFiniteF64")),
+            ],
+        ),
+        (
             name: "NodeCommon",
             slots: [
                 (key: 0, name: "id", ty: String),
@@ -666,6 +674,8 @@
                 (key: 5, name: "hit_mode", ty: Named("HitMode")),
                 (key: 6, name: "cursor", ty: Named("CursorIcon")),
                 (key: 7, name: "states", ty: Option(Named("InteractionStyles")), default: Some(Null)),
+                (key: 8, name: "translate", ty: Option(Named("TranslateVal")), default: Some(Null)),
+                (key: 9, name: "z_order", ty: Option(Named("ValFiniteF64")), default: Some(Null)),
             ],
         ),
         (
@@ -835,6 +845,7 @@
                 (key: 3, name: "step", ty: Named("NonNegF64")),
                 (key: 4, name: "value", ty: Named("ValFiniteF64")),
                 (key: 5, name: "commit", ty: Named("CommandRef")),
+                (key: 6, name: "on_scrub", ty: Option(Named("CommandRef")), default: Some(Null)),
             ],
         ),
         (
@@ -846,6 +857,7 @@
                 (key: 3, name: "placeholder", ty: Named("ValString")),
                 (key: 4, name: "initial", ty: Named("ValString")),
                 (key: 5, name: "submit", ty: Named("CommandRef")),
+                (key: 6, name: "on_change", ty: Option(Named("CommandRef")), default: Some(Null)),
             ],
         ),
         (

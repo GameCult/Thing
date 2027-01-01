@@ -154,6 +154,8 @@ fn common_full(id: &str, cursor: CursorIcon, hit_mode: HitMode) -> NodeCommon {
                 cursor: Some(CursorIcon::Move),
             }),
         }),
+        translate: None,
+        z_order: None,
     }
 }
 
@@ -167,6 +169,8 @@ fn common_min(id: &str) -> NodeCommon {
         hit_mode: HitMode::Auto,
         cursor: CursorIcon::Default,
         states: None,
+        translate: None,
+        z_order: None,
     }
 }
 
@@ -459,6 +463,7 @@ fn canonical_surface() -> SurfaceDocument {
                 step: NonNegF64::try_new(0.5).unwrap(),
                 value: ValFiniteF64::Bind(sample_bind("slider")),
                 commit: cmd_id.clone(),
+                on_scrub: None,
             }),
             Node::TextInput(TextInputNode {
                 common: common_min("inp"),
@@ -467,6 +472,7 @@ fn canonical_surface() -> SurfaceDocument {
                 placeholder: ValString::Const(ValStringConst { value: "Search".into() }),
                 initial: ValString::Const(ValStringConst { value: "".into() }),
                 submit: cmd_id.clone(),
+                on_change: None,
             }),
             Node::Select(SelectNode {
                 common: common_min("sel"),
@@ -633,6 +639,8 @@ fn canonical_composition() -> CompositionDocument {
                 hit_mode: HitMode::Auto,
                 cursor: CursorIcon::NeswResize,
                 states: None,
+                translate: None,
+                z_order: None,
             },
             style: box_style_default(),
             paint: Paint {

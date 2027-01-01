@@ -404,6 +404,14 @@ export interface WidgetDescriptor {
   readonly order: number;
 }
 
+/**
+ * Layout-free post-Taffy pixel offset in logical px.
+ */
+export interface TranslateVal {
+  readonly x: ValFiniteF64;
+  readonly y: ValFiniteF64;
+}
+
 export interface NodeCommon {
   readonly id: string;
   readonly visible: ValBool;
@@ -413,6 +421,8 @@ export interface NodeCommon {
   readonly hitMode: HitMode;
   readonly cursor: CursorIcon;
   readonly states: InteractionStyles | null;
+  readonly translate: TranslateVal | null;
+  readonly zOrder: ValFiniteF64 | null;
 }
 
 export interface BoxNode {
@@ -552,6 +562,7 @@ export interface SliderNode {
   readonly step: NonNegF64;
   readonly value: ValFiniteF64;
   readonly commit: CommandRef;
+  readonly onScrub: CommandRef | null;
 }
 
 export interface TextInputNode {
@@ -561,6 +572,7 @@ export interface TextInputNode {
   readonly placeholder: ValString;
   readonly initial: ValString;
   readonly submit: CommandRef;
+  readonly onChange: CommandRef | null;
 }
 
 export interface SelectOption {
@@ -989,8 +1001,8 @@ export type Node =
   | { readonly kind: "Image"; readonly common: NodeCommon; readonly catalog: string; readonly asset: string; readonly fit: ImageFit; readonly alt: ValString }
   | { readonly kind: "Button"; readonly common: NodeCommon; readonly content: readonly Node[]; readonly onActivate: CommandRef; readonly enabled: ValBool; readonly active: ValBool | null }
   | { readonly kind: "Toggle"; readonly common: NodeCommon; readonly checked: ValBool; readonly onChange: CommandRef }
-  | { readonly kind: "Slider"; readonly common: NodeCommon; readonly min: FiniteF64; readonly max: FiniteF64; readonly step: NonNegF64; readonly value: ValFiniteF64; readonly commit: CommandRef }
-  | { readonly kind: "TextInput"; readonly common: NodeCommon; readonly multiline: boolean; readonly inputKind: InputKind; readonly placeholder: ValString; readonly initial: ValString; readonly submit: CommandRef }
+  | { readonly kind: "Slider"; readonly common: NodeCommon; readonly min: FiniteF64; readonly max: FiniteF64; readonly step: NonNegF64; readonly value: ValFiniteF64; readonly commit: CommandRef; readonly onScrub: CommandRef | null }
+  | { readonly kind: "TextInput"; readonly common: NodeCommon; readonly multiline: boolean; readonly inputKind: InputKind; readonly placeholder: ValString; readonly initial: ValString; readonly submit: CommandRef; readonly onChange: CommandRef | null }
   | { readonly kind: "Select"; readonly common: NodeCommon; readonly options: OptionList; readonly value: Bind; readonly onChange: CommandRef }
   | { readonly kind: "Repeat"; readonly common: NodeCommon; readonly collection: CollectionSource; readonly keyMember: MemberPath; readonly template: Node }
   | { readonly kind: "Overlay"; readonly common: NodeCommon; readonly anchor: Anchor; readonly modal: boolean; readonly dismiss: CommandRef; readonly children: readonly Node[] }

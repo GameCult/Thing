@@ -259,6 +259,7 @@ TextNode
 TextValue
 ThingDomainException
 ToggleNode
+TranslateVal
 UseNode
 ValBool
 ValBoolBind

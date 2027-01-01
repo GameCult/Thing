@@ -673,6 +673,16 @@ pub struct WidgetDescriptor {
     pub order: i32,
 }
 
+/// Layout-free post-Taffy pixel offset in logical px.
+#[derive(Clone, Debug, PartialEq, ::cultcache_rs::CultSlots)]
+#[cultcache(type_name = "GameCult.Thing.Contract.TranslateVal")]
+pub struct TranslateVal {
+    #[cultcache(key = 0)]
+    pub x: super::types::ValFiniteF64,
+    #[cultcache(key = 1)]
+    pub y: super::types::ValFiniteF64,
+}
+
 #[derive(Clone, Debug, PartialEq, ::cultcache_rs::CultSlots)]
 #[cultcache(type_name = "GameCult.Thing.Contract.NodeCommon")]
 pub struct NodeCommon {
@@ -692,6 +702,10 @@ pub struct NodeCommon {
     pub cursor: super::types::CursorIcon,
     #[cultcache(key = 7, default)]
     pub states: ::std::option::Option<super::types::InteractionStyles>,
+    #[cultcache(key = 8, default)]
+    pub translate: ::std::option::Option<super::types::TranslateVal>,
+    #[cultcache(key = 9, default)]
+    pub z_order: ::std::option::Option<super::types::ValFiniteF64>,
 }
 
 #[derive(Clone, Debug, PartialEq, ::cultcache_rs::CultSlots)]
@@ -933,6 +947,8 @@ pub struct SliderNode {
     pub value: super::types::ValFiniteF64,
     #[cultcache(key = 5)]
     pub commit: super::types::CommandRef,
+    #[cultcache(key = 6, default)]
+    pub on_scrub: ::std::option::Option<super::types::CommandRef>,
 }
 
 #[derive(Clone, Debug, PartialEq, ::cultcache_rs::CultSlots)]
@@ -949,6 +965,8 @@ pub struct TextInputNode {
     pub initial: super::types::ValString,
     #[cultcache(key = 5)]
     pub submit: super::types::CommandRef,
+    #[cultcache(key = 6, default)]
+    pub on_change: ::std::option::Option<super::types::CommandRef>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, ::cultcache_rs::CultSlots)]

@@ -1843,6 +1843,46 @@ namespace GameCult.Thing.Contract
         public static bool operator !=(WidgetDescriptor? left, WidgetDescriptor? right) => !Equals(left, right);
     }
 
+    /// <summary>
+    /// Layout-free post-Taffy pixel offset in logical px.
+    /// </summary>
+    [MessagePackObject]
+    public sealed partial class TranslateVal : IEquatable<TranslateVal>
+    {
+        [Key(0)]
+        public ValFiniteF64 X { get; }
+        [Key(1)]
+        public ValFiniteF64 Y { get; }
+
+        [SerializationConstructor]
+        public TranslateVal(ValFiniteF64 x, ValFiniteF64 y)
+        {
+            X = __CultgenDomain.Present(x, "X");
+            Y = __CultgenDomain.Present(y, "Y");
+        }
+
+        public bool Equals(TranslateVal? other)
+        {
+            if (other is null) return false;
+            if (ReferenceEquals(this, other)) return true;
+            return object.Equals(this.X, other.X)
+                && object.Equals(this.Y, other.Y);
+        }
+
+        public override bool Equals(object? obj) => obj is TranslateVal other && Equals(other);
+
+        public override int GetHashCode()
+        {
+            var __hash = new HashCode();
+            __hash.Add(this.X);
+            __hash.Add(this.Y);
+            return __hash.ToHashCode();
+        }
+
+        public static bool operator ==(TranslateVal? left, TranslateVal? right) => Equals(left, right);
+        public static bool operator !=(TranslateVal? left, TranslateVal? right) => !Equals(left, right);
+    }
+
     [MessagePackObject(AllowPrivate = true)]
     public sealed partial class NodeCommon : IEquatable<NodeCommon>
     {
@@ -1871,6 +1911,28 @@ namespace GameCult.Thing.Contract
                 _states = value;
             }
         }
+        [IgnoreMember]
+        private TranslateVal? _translate = null;
+        [Key(8)]
+        public TranslateVal? Translate
+        {
+            get => _translate;
+            private set
+            {
+                _translate = value;
+            }
+        }
+        [IgnoreMember]
+        private ValFiniteF64? _zOrder = null;
+        [Key(9)]
+        public ValFiniteF64? ZOrder
+        {
+            get => _zOrder;
+            private set
+            {
+                _zOrder = value;
+            }
+        }
 
         [SerializationConstructor]
         private NodeCommon(string id, ValBool visible, ValOpacity opacity, ValString? a11yLabel, ValString? tooltip, HitMode hitMode, CursorIcon cursor)
@@ -1884,7 +1946,7 @@ namespace GameCult.Thing.Contract
             Cursor = __CultgenDomain.Present(cursor, "Cursor");
         }
 
-        public NodeCommon(string id, ValBool visible, ValOpacity opacity, ValString? a11yLabel, ValString? tooltip, HitMode hitMode, CursorIcon cursor, InteractionStyles? states = null)
+        public NodeCommon(string id, ValBool visible, ValOpacity opacity, ValString? a11yLabel, ValString? tooltip, HitMode hitMode, CursorIcon cursor, InteractionStyles? states = null, TranslateVal? translate = null, ValFiniteF64? zOrder = null)
         {
             Id = __CultgenDomain.Present(id, "Id");
             Visible = __CultgenDomain.Present(visible, "Visible");
@@ -1894,6 +1956,8 @@ namespace GameCult.Thing.Contract
             HitMode = __CultgenDomain.Present(hitMode, "HitMode");
             Cursor = __CultgenDomain.Present(cursor, "Cursor");
             States = states;
+            Translate = translate;
+            ZOrder = zOrder;
         }
 
         public bool Equals(NodeCommon? other)
@@ -1907,7 +1971,9 @@ namespace GameCult.Thing.Contract
                 && object.Equals(this.Tooltip, other.Tooltip)
                 && object.Equals(this.HitMode, other.HitMode)
                 && object.Equals(this.Cursor, other.Cursor)
-                && object.Equals(this.States, other.States);
+                && object.Equals(this.States, other.States)
+                && object.Equals(this.Translate, other.Translate)
+                && object.Equals(this.ZOrder, other.ZOrder);
         }
 
         public override bool Equals(object? obj) => obj is NodeCommon other && Equals(other);
@@ -1923,6 +1989,8 @@ namespace GameCult.Thing.Contract
             __hash.Add(this.HitMode);
             __hash.Add(this.Cursor);
             __hash.Add(this.States);
+            __hash.Add(this.Translate);
+            __hash.Add(this.ZOrder);
             return __hash.ToHashCode();
         }
 
@@ -8116,7 +8184,7 @@ namespace GameCult.Thing.Contract
         public static bool operator !=(ToggleNode? left, ToggleNode? right) => !Equals(left, right);
     }
 
-    [MessagePackObject]
+    [MessagePackObject(AllowPrivate = true)]
     public sealed partial class SliderNode : Node, IEquatable<SliderNode>
     {
         [Key(0)]
@@ -8131,9 +8199,20 @@ namespace GameCult.Thing.Contract
         public ValFiniteF64 Value { get; }
         [Key(5)]
         public CommandRef Commit { get; }
+        [IgnoreMember]
+        private CommandRef? _onScrub = null;
+        [Key(6)]
+        public CommandRef? OnScrub
+        {
+            get => _onScrub;
+            private set
+            {
+                _onScrub = value;
+            }
+        }
 
         [SerializationConstructor]
-        public SliderNode(NodeCommon common, double min, double max, double step, ValFiniteF64 value, CommandRef commit)
+        private SliderNode(NodeCommon common, double min, double max, double step, ValFiniteF64 value, CommandRef commit)
         {
             Common = __CultgenDomain.Present(common, "Common");
             Min = __CultgenDomain.ValidateFiniteF64(min);
@@ -8141,6 +8220,17 @@ namespace GameCult.Thing.Contract
             Step = __CultgenDomain.ValidateNonNegF64(step);
             Value = __CultgenDomain.Present(value, "Value");
             Commit = __CultgenDomain.Present(commit, "Commit");
+        }
+
+        public SliderNode(NodeCommon common, double min, double max, double step, ValFiniteF64 value, CommandRef commit, CommandRef? onScrub = null)
+        {
+            Common = __CultgenDomain.Present(common, "Common");
+            Min = __CultgenDomain.ValidateFiniteF64(min);
+            Max = __CultgenDomain.ValidateFiniteF64(max);
+            Step = __CultgenDomain.ValidateNonNegF64(step);
+            Value = __CultgenDomain.Present(value, "Value");
+            Commit = __CultgenDomain.Present(commit, "Commit");
+            OnScrub = onScrub;
         }
 
         public bool Equals(SliderNode? other)
@@ -8152,7 +8242,8 @@ namespace GameCult.Thing.Contract
                 && this.Max.Equals(other.Max)
                 && this.Step.Equals(other.Step)
                 && object.Equals(this.Value, other.Value)
-                && object.Equals(this.Commit, other.Commit);
+                && object.Equals(this.Commit, other.Commit)
+                && object.Equals(this.OnScrub, other.OnScrub);
         }
 
         public override bool Equals(object? obj) => obj is SliderNode other && Equals(other);
@@ -8166,6 +8257,7 @@ namespace GameCult.Thing.Contract
             __hash.Add(this.Step);
             __hash.Add(this.Value);
             __hash.Add(this.Commit);
+            __hash.Add(this.OnScrub);
             return __hash.ToHashCode();
         }
 
@@ -8173,7 +8265,7 @@ namespace GameCult.Thing.Contract
         public static bool operator !=(SliderNode? left, SliderNode? right) => !Equals(left, right);
     }
 
-    [MessagePackObject]
+    [MessagePackObject(AllowPrivate = true)]
     public sealed partial class TextInputNode : Node, IEquatable<TextInputNode>
     {
         [Key(0)]
@@ -8188,9 +8280,20 @@ namespace GameCult.Thing.Contract
         public ValString Initial { get; }
         [Key(5)]
         public CommandRef Submit { get; }
+        [IgnoreMember]
+        private CommandRef? _onChange = null;
+        [Key(6)]
+        public CommandRef? OnChange
+        {
+            get => _onChange;
+            private set
+            {
+                _onChange = value;
+            }
+        }
 
         [SerializationConstructor]
-        public TextInputNode(NodeCommon common, bool multiline, InputKind inputKind, ValString placeholder, ValString initial, CommandRef submit)
+        private TextInputNode(NodeCommon common, bool multiline, InputKind inputKind, ValString placeholder, ValString initial, CommandRef submit)
         {
             Common = __CultgenDomain.Present(common, "Common");
             Multiline = multiline;
@@ -8198,6 +8301,17 @@ namespace GameCult.Thing.Contract
             Placeholder = __CultgenDomain.Present(placeholder, "Placeholder");
             Initial = __CultgenDomain.Present(initial, "Initial");
             Submit = __CultgenDomain.Present(submit, "Submit");
+        }
+
+        public TextInputNode(NodeCommon common, bool multiline, InputKind inputKind, ValString placeholder, ValString initial, CommandRef submit, CommandRef? onChange = null)
+        {
+            Common = __CultgenDomain.Present(common, "Common");
+            Multiline = multiline;
+            InputKind = __CultgenDomain.Present(inputKind, "InputKind");
+            Placeholder = __CultgenDomain.Present(placeholder, "Placeholder");
+            Initial = __CultgenDomain.Present(initial, "Initial");
+            Submit = __CultgenDomain.Present(submit, "Submit");
+            OnChange = onChange;
         }
 
         public bool Equals(TextInputNode? other)
@@ -8209,7 +8323,8 @@ namespace GameCult.Thing.Contract
                 && object.Equals(this.InputKind, other.InputKind)
                 && object.Equals(this.Placeholder, other.Placeholder)
                 && object.Equals(this.Initial, other.Initial)
-                && object.Equals(this.Submit, other.Submit);
+                && object.Equals(this.Submit, other.Submit)
+                && object.Equals(this.OnChange, other.OnChange);
         }
 
         public override bool Equals(object? obj) => obj is TextInputNode other && Equals(other);
@@ -8223,6 +8338,7 @@ namespace GameCult.Thing.Contract
             __hash.Add(this.Placeholder);
             __hash.Add(this.Initial);
             __hash.Add(this.Submit);
+            __hash.Add(this.OnChange);
             return __hash.ToHashCode();
         }
 

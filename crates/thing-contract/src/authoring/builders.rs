@@ -12,7 +12,8 @@ use crate::{
     ParamName, PathArc, PathCircle, PathCubicTo, PathLine, PathLineTo, PathMoveTo, PathNode,
     PathOp, PathQuadTo, PathRect, PathRoundedRect, PlotMark, PlotNode, Position, RepeatNode, Role,
     SelectNode, Size2, SliderNode, SlotNode, StaticBorder, StaticDropShadow, StrokeCap,
-    StrokeJoin, StrokeStyle, StyleOverride, TextInputNode, TextNode, ToggleNode, UseNode,
+    StrokeJoin, StrokeStyle, StyleOverride, TextInputNode, TextNode, ToggleNode, TranslateVal,
+    UseNode,
 };
 
 pub(crate) const AUTO_ID: &str = "__thing_auto_id__";
@@ -31,6 +32,8 @@ fn default_common() -> NodeCommon {
         hit_mode: HitMode::Auto,
         cursor: CursorIcon::Default,
         states: None,
+        translate: None,
+        z_order: None,
     }
 }
 
@@ -87,6 +90,12 @@ macro_rules! impl_common_setters {
             }
             pub fn drag_over(mut self, f: impl FnOnce(StyleOverrideBuilder) -> StyleOverrideBuilder) -> Self {
                 ensure_states(&mut self.common).drag_over = Some(f(StyleOverrideBuilder::new()).build()); self
+            }
+            pub fn translate(mut self, x: impl IntoValF64, y: impl IntoValF64) -> Self {
+                self.common.translate = Some(TranslateVal { x: x.into_val_f64(), y: y.into_val_f64() }); self
+            }
+            pub fn z_order(mut self, z: impl IntoValF64) -> Self {
+                self.common.z_order = Some(z.into_val_f64()); self
             }
         })*
     };
@@ -385,26 +394,30 @@ impl From<ToggleBuilder> for Node {
     fn from(t: ToggleBuilder) -> Self { Node::Toggle(ToggleNode { common: t.common, checked: t.checked, on_change: t.on_change }) }
 }
 
-pub struct SliderBuilder { common: NodeCommon, min: FiniteF64, max: FiniteF64, step: NonNegF64, value: crate::ValFiniteF64, commit: crate::CommandRef }
+pub struct SliderBuilder { common: NodeCommon, min: FiniteF64, max: FiniteF64, step: NonNegF64, value: crate::ValFiniteF64, commit: crate::CommandRef, on_scrub: Option<crate::CommandRef> }
 pub fn slider(min: f64, max: f64, step: f64, value: impl IntoValF64, commit: impl IntoCommandRef) -> SliderBuilder {
-    SliderBuilder { common: default_common(), min: fin(min), max: fin(max), step: nn(step), value: value.into_val_f64(), commit: commit.into_command_ref() }
+    SliderBuilder { common: default_common(), min: fin(min), max: fin(max), step: nn(step), value: value.into_val_f64(), commit: commit.into_command_ref(), on_scrub: None }
+}
+impl SliderBuilder {
+    pub fn on_scrub(mut self, cmd: impl IntoCommandRef) -> Self { self.on_scrub = Some(cmd.into_command_ref()); self }
 }
 impl From<SliderBuilder> for Node {
-    fn from(s: SliderBuilder) -> Self { Node::Slider(SliderNode { common: s.common, min: s.min, max: s.max, step: s.step, value: s.value, commit: s.commit }) }
+    fn from(s: SliderBuilder) -> Self { Node::Slider(SliderNode { common: s.common, min: s.min, max: s.max, step: s.step, value: s.value, commit: s.commit, on_scrub: s.on_scrub }) }
 }
 
-pub struct TextInputBuilder { common: NodeCommon, multiline: bool, input_kind: InputKind, placeholder: crate::ValString, initial: crate::ValString, submit: crate::CommandRef }
+pub struct TextInputBuilder { common: NodeCommon, multiline: bool, input_kind: InputKind, placeholder: crate::ValString, initial: crate::ValString, submit: crate::CommandRef, on_change: Option<crate::CommandRef> }
 pub fn text_input(initial: impl IntoValString, submit: impl IntoCommandRef) -> TextInputBuilder {
-    TextInputBuilder { common: default_common(), multiline: false, input_kind: InputKind::Text, placeholder: "".into_val_string(), initial: initial.into_val_string(), submit: submit.into_command_ref() }
+    TextInputBuilder { common: default_common(), multiline: false, input_kind: InputKind::Text, placeholder: "".into_val_string(), initial: initial.into_val_string(), submit: submit.into_command_ref(), on_change: None }
 }
 impl TextInputBuilder {
     pub fn multiline(mut self, multiline: bool) -> Self { self.multiline = multiline; self }
     pub fn input_kind(mut self, kind: InputKind) -> Self { self.input_kind = kind; self }
     pub fn placeholder(mut self, placeholder: impl IntoValString) -> Self { self.placeholder = placeholder.into_val_string(); self }
+    pub fn on_change(mut self, cmd: impl IntoCommandRef) -> Self { self.on_change = Some(cmd.into_command_ref()); self }
 }
 impl From<TextInputBuilder> for Node {
     fn from(t: TextInputBuilder) -> Self {
-        Node::TextInput(TextInputNode { common: t.common, multiline: t.multiline, input_kind: t.input_kind, placeholder: t.placeholder, initial: t.initial, submit: t.submit })
+        Node::TextInput(TextInputNode { common: t.common, multiline: t.multiline, input_kind: t.input_kind, placeholder: t.placeholder, initial: t.initial, submit: t.submit, on_change: t.on_change })
     }
 }
 

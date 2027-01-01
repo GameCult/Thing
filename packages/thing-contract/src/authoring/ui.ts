@@ -344,6 +344,8 @@ function buildCommon(input: NodeCommonInput): NodeCommon {
     hitMode: resolveHitMode(input.hitMode),
     cursor: resolveCursor(input.cursor),
     states,
+    translate: null,
+    zOrder: null,
   };
 }
 
@@ -693,6 +695,7 @@ export const ui = {
       step: assertNonNegF64(opts.step),
       value: toValF64(opts.value),
       commit: toCommandRef(opts.commit),
+      onScrub: null,
     };
   },
 
@@ -711,6 +714,7 @@ export const ui = {
       placeholder: toValString(opts.placeholder ?? ""),
       initial: toValString(opts.initial ?? ""),
       submit: toCommandRef(opts.submit),
+      onChange: null,
     };
   },
 
