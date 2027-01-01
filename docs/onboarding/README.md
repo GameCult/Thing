@@ -32,5 +32,5 @@ cargo run -p thing-native --bin ansuz -- --demo
 
 1. **[Mental Model](01-mental-model.md)** — the Provider -> WebSocket binary frame -> `thing-state` + `thing-core` -> Renderer loop, why `SurfaceDocument` is sent once, and what the renderer owns locally at 0 ms.
 2. **[Build a Provider](02-build-a-provider.md)** — step-by-step reactive widget providers in Rust, C#, and TypeScript, plus `WidgetManifest` (`/ws?mode=widgets`) for multi-provider bento grids.
-3. **[Build a Host](03-build-a-host.md)** — embedding Thing via `thing-ffi` (C99 ABI v5), `@gamecult/thing-web` (`mountThingWeb` + WASM `ThingWeb`), and `thing-native` / Rust `thing-core`.
+3. **[Build a Host](03-build-a-host.md)** — embedding Thing via `thing-ffi` (C99 ABI v6), `@gamecult/thing-web` (`mountThingWeb` + WASM `ThingWeb` IR v3), and `thing-native` / Rust `thing-core`.
 4. **[Glossary and Gotchas](04-glossary-and-gotchas.md)** — term definitions and common traps when authoring surfaces or integrating a host.

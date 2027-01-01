@@ -22,15 +22,16 @@
 | **HostEffect** | Side-effect instruction emitted by `Completed` results: `OpenSurface` or `OpenExternal` (with a `Resume` token). |
 | **HostHints** | Per-frame input routing hints (`wants_pointer`, `wants_wheel`, `wants_pointer_handler`, `over_surface`, `wants_keyboard`, `cursor_shape`, `dragging`, `drag_over_surface`). |
 | **Lane::LiveValue** | Coalesced continuous command stream for `TextInput.on_change` and `Slider.on_scrub` that avoids setting `:disabled` busy locks or clearing local drafts on completion. |
-| **PathNode** | Vector shape node supporting simultaneous `fill` and `stroke` + `stroke_paint`, plus reactive `PathArc.end_rad` and `PathRoundedRect` radii. |
+| **PathNode** | Vector shape node supporting simultaneous `fill` and `stroke` + `stroke_paint`, `PathOp::Line` with `StrokeCap::Round` single-contour bitangent capsules, and reactive `PathArc.end_rad` and `PathRoundedRect` radii. |
 | **PlotNode** | Chart node supporting `Line`, `Bar`, and 2-op gradient `Area` marks, `extra_series`, guides, glow, and peak markers. |
 | **Provider** | Service, daemon, or game module publishing `SurfaceDocument`s and `StateRecord`s and answering `0x10 CommandInvocation` frames. |
-| **RecordStore** | In-memory `StatePort` implementation in `thing-state` decoding contract documents and positional MessagePack state records. |
+| **RecordStore** | In-memory `StatePort` implementation in `thing-state` decoding contract documents and positional MessagePack state records with checked schema/record admission. |
 | **RenderIr** | Flat Y-down render command stream (`14` `RenderOp` variants and `8` typed side tables) emitted by `Core::frame`. |
 | **StyleClass / StyleOverride** | Named reusable `StyleClass` bundles (`SurfaceDocument.styles`) and static paint/compositor/cursor overrides (`StyleOverride`) for `:focus`, `:hover`, `:selected`, `:active`, `:dragging`, `:drag_over`, and `:disabled` (`class.base < inline < class.state < inline.state`). |
 | **SurfaceDocument** | Screen definition (schema name `gamecult.thing3.surface`, version `gamecult.thing3.surface.v1`) published under `thing:surface:<provider_id>.<label>`. |
-| **ThingWeb** | `#[wasm_bindgen]` host wrapper in `crates/thing-web` paired with `@gamecult/thing-web`. |
-| **`TranslateVal` / `z_order`** | Post-Taffy 2D translation (`translate`) and sibling paint sort key (`z_order`) evaluated during render lowering with zero Taffy relayout. |
+| **TextSpan** | Inline rich-text run inside `TextNode.spans` (`rich_text` / `RichText` / `richText`) carrying `text`, optional `style_token`, `color`, `bold`, `italic`, and `underline` with cross-span BiDi, wrapping, and ellipsis. |
+| **ThingWeb** | `#[wasm_bindgen]` host wrapper in `crates/thing-web` (`RENDER_IR_VERSION = 3` with `text_meta`) paired with `@gamecult/thing-web`. |
+| **`TranslateVal` / `z_order`** | Post-Taffy 2D translation (`translate`) and sibling paint sort key (`z_order`) evaluated during render lowering with zero Taffy relayout (also overridable at 60–120 FPS via `thing_host_set_node_transforms` / `setNodeTransforms`). |
 | **`Val<T>`** | Reactive value slot (`Const`, `Bind`, or `Param`) generated for strings, booleans, finite floats, and opacities. |
 | **`ValueTransform`** | Host-side reactive bind transformation (`LinearMap`, `ThresholdColor`, `CompareBool`, `StringEq`) evaluated during frame binding. |
 | **WidgetManifest** | Provider card catalog (`gamecult.thing3.widget_manifest.v1` for both schema name and version) published as `0x03 AdmitState` at key `"thing:widgets"` for multi-provider bento hosts. |
@@ -96,3 +97,9 @@ Pointers inside `ThingFrameView`, `ThingGpuFrameView`, `ThingAtlasDelta`, `thing
 
 ### 17. Gradients default to `ObjectBoundingBox` `[0..1]` coordinates
 `LinearGradient` and `RadialGradient` default to `GradientUnits::ObjectBoundingBox`, where `(0.0, 0.0) -> (1.0, 1.0)` spans the node's own bounding box (matching CSS/SVG `objectBoundingBox`). Use `user_space()` (Rust), `GradientUnits.UserSpace` / `Ui.LinearUserSpace(...)` (C#), or `{ units: "userSpace" }` (TypeScript) only when pixel-space coordinates are intentional.
+
+### 18. `ellipsis(true)` clamps to 1 line unless `max_lines` is set
+`TextNode.ellipsis(true)` defaults to 1-line ellipsis clamping even though `wrap` defaults to `true`. Set `.max_lines(n)` / `.MaxLines(n)` / `maxLines: n` whenever multi-line ellipsis clamping is wanted.
+
+### 19. Browser `OP_IMAGE` blocks `data:image/svg+xml` and protocol-relative `//` or `/\` URIs
+`@gamecult/thing-web` only loads `https://`, `http://`, `blob:`, `asset://`, validated same-origin `/` paths (rejecting `//` and `/\`), and raster `data:image/*` (`png`, `jpeg`, `jpg`, `webp`, `gif`, `avif`, `bmp`). Blocked URIs and load failures invoke `onImageError` and paint a non-blank placeholder instead of throwing.
