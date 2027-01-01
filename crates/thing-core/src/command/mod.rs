@@ -1002,6 +1002,7 @@ impl Commands {
         laid_node: &str,
         command_id: &str,
         at: (f32, f32),
+        local_at: (f32, f32),
         rect: Rect,
         delta_x: f64,
         delta_y: f64,
@@ -1081,7 +1082,7 @@ impl Commands {
         if decl.confirm.is_some() || decl.payload_schema != WheelEventPayload::SCHEMA_NAME {
             return vec![refused(&surface, laid_node, "command is not a valid on_wheel handler")];
         }
-        let (x, y, local_x, local_y, width, height) = compute_local_coords(at, rect);
+        let (x, y, local_x, local_y, width, height) = compute_local_coords(local_at, rect);
         let payload = WheelEventPayload {
             x: fin(x),
             y: fin(y),
@@ -1304,7 +1305,10 @@ impl Commands {
                     if !matches!(node_on_pointer(located.node), Some(CommandRef::Id(r)) if r.id == command_id) {
                         continue;
                     }
-                    let Some(rect) = rendered.placed.iter().find(|p| p.id == laid_node).map(|p| p.rect) else {
+                    let Some(placed) = rendered.placed.iter().find(|p| p.id == laid_node) else {
+                        continue;
+                    };
+                    let Some(local_at) = placed.screen_to_local.map(|m| m.transform_point(at)) else {
                         continue;
                     };
                     let Some(decl) = document.commands.iter().find(|d| d.id == command_id) else {
@@ -1313,7 +1317,7 @@ impl Commands {
                     if decl.confirm.is_some() || decl.payload_schema.as_str() != PointerEventPayload::SCHEMA_NAME {
                         continue;
                     }
-                    let (x, y, local_x, local_y, width, height) = compute_local_coords(at, rect);
+                    let (x, y, local_x, local_y, width, height) = compute_local_coords(local_at, placed.rect);
                     let (surface_x, surface_y) = sanitize_surface_coords(at);
                     let (over_surface, target) = pointer_hit_at(at);
                     let payload = PointerEventPayload {
@@ -1361,7 +1365,10 @@ impl Commands {
                     if !matches!(node_on_wheel(located.node), Some(CommandRef::Id(r)) if r.id == command_id) {
                         continue;
                     }
-                    let Some(rect) = rendered.placed.iter().find(|p| p.id == laid_node).map(|p| p.rect) else {
+                    let Some(placed) = rendered.placed.iter().find(|p| p.id == laid_node) else {
+                        continue;
+                    };
+                    let Some(local_at) = placed.screen_to_local.map(|m| m.transform_point(at)) else {
                         continue;
                     };
                     let Some(decl) = document.commands.iter().find(|d| d.id == command_id) else {
@@ -1370,7 +1377,7 @@ impl Commands {
                     if decl.confirm.is_some() || decl.payload_schema != WheelEventPayload::SCHEMA_NAME {
                         continue;
                     }
-                    let (x, y, local_x, local_y, width, height) = compute_local_coords(at, rect);
+                    let (x, y, local_x, local_y, width, height) = compute_local_coords(local_at, placed.rect);
                     let payload = WheelEventPayload {
                         x: fin(x),
                         y: fin(y),

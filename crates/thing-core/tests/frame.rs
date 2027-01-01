@@ -2783,3 +2783,495 @@ fn select_dynamic_disable_while_open_closes_session_and_clears_overlay_immediate
     assert_eq!(after.ir, disabled.ir);
     assert!(!core.host_hints(Some((390.0, 290.0))).wants_keyboard);
 }
+
+#[test]
+fn h15c_rotation_and_scale_transforms_hit_scroll_slider_overlay_modal_opacity0_and_zero_relayout() {
+    use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
+    use thing_core::NodeTransformOverride;
+
+    let abs = |x: f64, y: f64, w: f64, h: f64| BoxStyle {
+        position: Position::Absolute,
+        inset: InsetVal { left: Some(px(x)), top: Some(px(y)), right: None, bottom: None },
+        size: size2(px(w), px(h)),
+        margin: edges(px(0.0)),
+        padding: edges(px(0.0)),
+        gap: size2(px(0.0), px(0.0)),
+        grow: non_neg(0.0),
+        align_items: ItemAlign::Stretch,
+        justify_content: ContentAlign::Start,
+        ..style()
+    };
+    let abs_box = |id: &str, x: f64, y: f64, w: f64, h: f64, overflow: Overflow, children: Vec<Node>| {
+        Node::Box(BoxNode {
+            common: common(id),
+            style: BoxStyle { overflow, ..abs(x, y, w, h) },
+            paint: plain_paint(),
+            role: Role::Group,
+            children,
+            on_pointer: None,
+            on_wheel: None,
+            tooltip_node: None,
+        })
+    };
+    let solid_bg = |r: u8, g: u8, b: u8| Paint {
+        background: Some(solid(ColorVal::Rgba(rgba_u8(r, g, b, 255)))),
+        border: None,
+        radii: radii(0.0),
+        shadow: None,
+    };
+
+    // 1. Button inside sized fill (120x40 at (100, 100))
+    let btn_box = abs_box(
+        "btn-box",
+        100.0,
+        100.0,
+        120.0,
+        40.0,
+        Overflow::Visible,
+        vec![Node::Button(ButtonNode {
+            common: common("btn"),
+            content: vec![sized_box("btn-fill", 104.0, 32.0, solid_bg(30, 120, 220), Overflow::Visible, vec![text("btn-lbl", "Go")])],
+            on_activate: command("fire"),
+            enabled: lit_bool(true),
+            active: None,
+            tooltip_node: None,
+            arg: None,
+        })],
+    );
+
+    // 2. Nested parent (100x100 at (300, 100)) + child button at (310, 110)
+    let child_box = abs_box(
+        "child-box",
+        10.0,
+        10.0,
+        40.0,
+        20.0,
+        Overflow::Visible,
+        vec![Node::Button(ButtonNode {
+            common: common("child-btn"),
+            content: vec![sized_box("child-fill", 24.0, 12.0, solid_bg(50, 200, 90), Overflow::Visible, vec![text("child-lbl", "C")])],
+            on_activate: command("fire_child"),
+            enabled: lit_bool(true),
+            active: None,
+            tooltip_node: None,
+            arg: None,
+        })],
+    );
+    let nested_parent = abs_box("nested-parent", 300.0, 100.0, 100.0, 100.0, Overflow::Visible, vec![child_box]);
+
+    // 3. Slider inside 100x24 box at (50, 260)
+    let sld_box = abs_box(
+        "sld-box",
+        50.0,
+        260.0,
+        100.0,
+        24.0,
+        Overflow::Visible,
+        vec![Node::Slider(SliderNode {
+            common: common("sld"),
+            min: fin(0.0),
+            max: fin(10.0),
+            step: non_neg(1.0),
+            value: val_f64(2.0),
+            commit: command("slide"),
+            on_scrub: None,
+            enabled: None,
+        })],
+    );
+
+    // 4. Scrollable Box (100x100 at (220, 260), content 300x300)
+    let scroller = abs_box(
+        "scroller",
+        220.0,
+        260.0,
+        100.0,
+        100.0,
+        Overflow::Scroll,
+        vec![sized_box("scroll-content", 300.0, 300.0, plain_paint(), Overflow::Visible, vec![])],
+    );
+
+    // 5. Opacity-0 Button inside box at (400, 260)
+    let ghost_btn = abs_box(
+        "op0-box",
+        400.0,
+        260.0,
+        80.0,
+        30.0,
+        Overflow::Visible,
+        vec![Node::Button(ButtonNode {
+            common: NodeCommon {
+                opacity: ValOpacity::Const(ValOpacityConst { value: Opacity::try_new(0.0).unwrap() }),
+                ..common("op0-btn")
+            },
+            content: vec![sized_box("op0-fill", 64.0, 22.0, solid_bg(200, 100, 50), Overflow::Visible, vec![text("op0-lbl", "Ghost")])],
+            on_activate: command("fire_op0"),
+            enabled: lit_bool(true),
+            active: None,
+            tooltip_node: None,
+            arg: None,
+        })],
+    );
+
+    // 6. TextInput inside box at (400, 340)
+    let ti_box = abs_box(
+        "ti-box",
+        400.0,
+        340.0,
+        120.0,
+        30.0,
+        Overflow::Visible,
+        vec![Node::TextInput(TextInputNode {
+            common: common("ti"),
+            multiline: false,
+            input_kind: InputKind::Text,
+            placeholder: lit_text(""),
+            initial: lit_text("hello"),
+            submit: command("submit"),
+            on_change: None,
+            enabled: None,
+            read_only: None,
+            max_length: None,
+        })],
+    );
+
+    // 7. Anchor::Node Overlay anchored to "btn-box" + modal Overlay for singular scale test
+    let ov_addr = Address {
+        provider: PROVIDER.into(),
+        schema: "gamecult.thing3.test.flag.v1".into(),
+        key: "ov".into(),
+    };
+    let ov_visible = ValBool::Bind(Bind {
+        source: StateSource::Record(StateRef {
+            provider: Some(PROVIDER.into()),
+            schema: "gamecult.thing3.test.flag.v1".into(),
+            key: "ov".into(),
+        }),
+        member: path(&["ShowOv"]),
+        format: None,
+        transform: None,
+    });
+    let modal_visible = ValBool::Bind(Bind {
+        source: StateSource::Record(StateRef {
+            provider: Some(PROVIDER.into()),
+            schema: "gamecult.thing3.test.flag.v1".into(),
+            key: "ov".into(),
+        }),
+        member: path(&["ShowModal"]),
+        format: None,
+        transform: None,
+    });
+    let anchored_overlay = Node::Overlay(OverlayNode {
+        common: NodeCommon { visible: ov_visible, ..common("ov") },
+        anchor: Anchor::Node(AnchorNode { node: nid("btn-box") }),
+        modal: false,
+        dismiss: command("dismiss"),
+        children: vec![Node::Button(ButtonNode {
+            common: common("ov-btn"),
+            content: vec![sized_box("ov-fill", 44.0, 22.0, solid_bg(200, 50, 200), Overflow::Visible, vec![text("ov-lbl", "Pop")])],
+            on_activate: command("fire_ov"),
+            enabled: lit_bool(true),
+            active: None,
+            tooltip_node: None,
+            arg: None,
+        })],
+    });
+    let zero_modal = Node::Overlay(OverlayNode {
+        common: NodeCommon { visible: modal_visible, ..common("zero-modal") },
+        anchor: Anchor::Viewport,
+        modal: true,
+        dismiss: command("dismiss"),
+        children: vec![sized_box("dlg", 100.0, 100.0, plain_paint(), Overflow::Visible, vec![])],
+    });
+
+    let root = abs_box(
+        "root",
+        0.0,
+        0.0,
+        600.0,
+        500.0,
+        Overflow::Visible,
+        vec![btn_box, nested_parent, sld_box, scroller, ghost_btn, ti_box, anchored_overlay, zero_modal],
+    );
+    let doc = SurfaceDocument {
+        provider_id: PROVIDER.into(),
+        label: seg("h15c"),
+        version: ver(1),
+        title: "H15c".into(),
+        root,
+        commands: ["fire", "fire_child", "slide", "fire_op0", "submit", "fire_ov", "dismiss"]
+            .into_iter()
+            .map(|id| CommandDecl {
+                id: id.into(),
+                payload_schema: format!("gamecult.thing3.test.{id}.v1"),
+                captures: if id == "slide" { vec![nid("sld")] } else { vec![] },
+                confirm: None,
+            })
+            .collect(),
+        shortcuts: vec![],
+        styles: None,
+    };
+
+    let mut state = MemState::new();
+    state.put(&doc.provider_id, &doc);
+    state.put_value(
+        ov_addr.clone(),
+        StateValue::Record(vec![
+            ("ShowOv".into(), StateValue::Bool(false)),
+            ("ShowModal".into(), StateValue::Bool(false)),
+        ]),
+    );
+    let mut core = fresh();
+    show(&mut core, &doc);
+    let key = doc.record_key();
+
+    // Validation: non-finite rotation_rad / scale rejected cleanly.
+    assert!(core.set_node_transforms(&key, &[("btn-box", NodeTransformOverride { rotation_rad: Some(f32::NAN), ..Default::default() })]).is_err());
+    assert!(core.set_node_transforms(&key, &[("btn-box", NodeTransformOverride { scale: Some((f32::INFINITY, 1.0)), ..Default::default() })]).is_err());
+
+    let mut ids = SeqIds::new();
+    let step = |core: &mut Core, state: &mut MemState, ids: &mut SeqIds, fin: FrameInput| -> FrameOutput {
+        core.frame(fin, Ports { state, ids })
+    };
+
+    let f0 = step(&mut core, &mut state, &mut ids, input((600.0, 500.0), 1.0));
+    assert!(thing_core::render::balanced(&f0.ir));
+    let base_layouts = core.layout_count();
+    assert_eq!(base_layouts, 1);
+
+    let click_at = |core: &mut Core, state: &mut MemState, ids: &mut SeqIds, t: i64, pt: (f32, f32)| -> FrameOutput {
+        let out = core.frame(
+            FrameInput {
+                now: Timestamp(t),
+                viewport: (600.0, 500.0),
+                scale: 1.0,
+                events: vec![
+                    InputEvent::PointerDown { at: pt, button: PointerButton::Primary, modifiers: Modifiers::default() },
+                    InputEvent::PointerUp { at: pt, button: PointerButton::Primary, modifiers: Modifiers::default() },
+                ],
+            },
+            Ports { state, ids },
+        );
+        for inv in &out.outbound {
+            state.put(PROVIDER, &CommandResult::completed(inv, Seq::try_new(1).unwrap(), None, false, None));
+        }
+        out
+    };
+
+    // A) 90-degree rotated btn-box: box (100..220, 100..140) -> center (160, 120) -> rotated spans x=[140..180], y=[60..180].
+    core.set_node_transforms(
+        &key,
+        &[("btn-box", NodeTransformOverride { rotation_rad: Some(FRAC_PI_2), ..Default::default() })],
+    )
+    .unwrap();
+    let f_rot90 = step(&mut core, &mut state, &mut ids, input((600.0, 500.0), 1.0));
+    assert_eq!(core.layout_count(), base_layouts, "rotation must trigger ZERO Taffy relayout");
+    assert!(thing_core::render::balanced(&f_rot90.ir));
+    assert!(f_rot90.ir.ops.iter().any(|op| matches!(op, RenderOp::TransformPush { .. })));
+
+    // Old unrotated left edge (110, 120) must MISS; rotated top tip (160, 70) must HIT!
+    assert!(click_at(&mut core, &mut state, &mut ids, 1, (110.0, 120.0)).outbound.is_empty());
+    let hit_rot90 = click_at(&mut core, &mut state, &mut ids, 2, (160.0, 70.0));
+    assert_eq!(hit_rot90.outbound.len(), 1);
+    assert_eq!(hit_rot90.outbound[0].command, "fire");
+
+    // B) 45-degree rotated btn-box: local (210, 115) -> screen (199, 152) hits, unrotated corner (105, 105) misses!
+    core.set_node_transforms(
+        &key,
+        &[("btn-box", NodeTransformOverride { rotation_rad: Some(FRAC_PI_4), ..Default::default() })],
+    )
+    .unwrap();
+    step(&mut core, &mut state, &mut ids, input((600.0, 500.0), 1.0));
+    assert_eq!(core.layout_count(), base_layouts);
+    assert!(click_at(&mut core, &mut state, &mut ids, 3, (105.0, 105.0)).outbound.is_empty());
+    assert_eq!(click_at(&mut core, &mut state, &mut ids, 4, (199.0, 152.0)).outbound[0].command, "fire");
+
+    // C) Scale (2.0, 2.0) -> (40..280, 80..160), and negative scale (-1.0, 1.0) with translate (+30, 0).
+    core.set_node_transforms(
+        &key,
+        &[("btn-box", NodeTransformOverride { scale: Some((2.0, 2.0)), ..Default::default() })],
+    )
+    .unwrap();
+    step(&mut core, &mut state, &mut ids, input((600.0, 500.0), 1.0));
+    let r5 = click_at(&mut core, &mut state, &mut ids, 5, (55.0, 110.0));
+    assert_eq!(r5.outbound.len(), 1, "scale (2,2) click (55,110) failed; diags={:?}, hints={:?}", r5.diagnostics, core.host_hints(Some((55.0, 110.0))));
+    assert_eq!(r5.outbound[0].command, "fire");
+    assert!(click_at(&mut core, &mut state, &mut ids, 6, (30.0, 110.0)).outbound.is_empty());
+
+    core.set_node_transforms(
+        &key,
+        &[("btn-box", NodeTransformOverride { translate: Some((30.0, 0.0)), scale: Some((-1.0, 1.0)), ..Default::default() })],
+    )
+    .unwrap();
+    step(&mut core, &mut state, &mut ids, input((600.0, 500.0), 1.0));
+    assert!(click_at(&mut core, &mut state, &mut ids, 7, (110.0, 120.0)).outbound.is_empty());
+    assert_eq!(click_at(&mut core, &mut state, &mut ids, 8, (240.0, 120.0)).outbound[0].command, "fire");
+
+    // D) Nested parent+child transforms: nested-parent (300..400, 100..200, center=(350, 150)) rotated +90 deg.
+    //    child-box in parent local space is (310..350, 110..130), center=(330, 120), scaled (2.0, 1.0) -> local x=[290..370].
+    //    Local (365, 120) -> dx=+15, dy=-30 from (350, 150) -> rotated +90 deg -> screen (380, 165)!
+    core.set_node_transforms(
+        &key,
+        &[
+            ("nested-parent", NodeTransformOverride { rotation_rad: Some(FRAC_PI_2), ..Default::default() }),
+            ("child-box", NodeTransformOverride { scale: Some((2.0, 1.0)), ..Default::default() }),
+        ],
+    )
+    .unwrap();
+    step(&mut core, &mut state, &mut ids, input((600.0, 500.0), 1.0));
+    assert!(click_at(&mut core, &mut state, &mut ids, 9, (320.0, 120.0)).outbound.is_empty());
+    assert_eq!(click_at(&mut core, &mut state, &mut ids, 10, (380.0, 165.0)).outbound[0].command, "fire_child");
+
+    // E) Rotated 90-deg Slider (50..150, 260..284, center=(100, 272)):
+    //    Local x=[50..150] maps vertically to y=[222..322] at x=100; y=302 is 80% -> value=8.0!
+    core.set_node_transforms(
+        &key,
+        &[("sld-box", NodeTransformOverride { rotation_rad: Some(FRAC_PI_2), ..Default::default() })],
+    )
+    .unwrap();
+    step(&mut core, &mut state, &mut ids, input((600.0, 500.0), 1.0));
+    let sld_out = step(
+        &mut core,
+        &mut state,
+        &mut ids,
+        FrameInput {
+            now: Timestamp(11),
+            viewport: (600.0, 500.0),
+            scale: 1.0,
+            events: vec![
+                InputEvent::PointerDown { at: (100.0, 232.0), button: PointerButton::Primary, modifiers: Modifiers::default() },
+                InputEvent::PointerMove { at: (100.0, 302.0), buttons: 1, modifiers: Modifiers::default() },
+                InputEvent::PointerUp { at: (100.0, 302.0), button: PointerButton::Primary, modifiers: Modifiers::default() },
+            ],
+        },
+    );
+    assert_eq!(sld_out.outbound.last().unwrap().command, "slide");
+    assert_eq!(sld_out.outbound.last().unwrap().captured[0].value, InputValue::Number(NumberValue { value: fin(8.0) }));
+
+    // F) Rotated 90-deg Scrollbar (220..320, 260..360, center=(270, 310)):
+    core.set_node_transforms(
+        &key,
+        &[("scroller", NodeTransformOverride { rotation_rad: Some(FRAC_PI_2), ..Default::default() })],
+    )
+    .unwrap();
+    let thumb_color = Theme::std().color("thing.scrollbar.thumb").unwrap();
+    let f_sc0 = step(&mut core, &mut state, &mut ids, input((600.0, 500.0), 1.0));
+    let v_thumb0 = f_sc0.ir.ops.iter().find_map(|op| match op {
+        RenderOp::FillRect { rect, fill: FillPaint::Solid(c), .. } if *c == thumb_color => Some(*rect),
+        _ => None,
+    }).unwrap();
+    let to_screen_90 = |lx: f32, ly: f32| -> (f32, f32) {
+        (270.0 - (ly - 310.0), 310.0 + (lx - 270.0))
+    };
+    let grab_screen = to_screen_90(v_thumb0.x + v_thumb0.w * 0.5, v_thumb0.y + 4.0);
+    let drag_screen = to_screen_90(v_thumb0.x + v_thumb0.w * 0.5, v_thumb0.y + 34.0);
+    let f_sc_down = step(
+        &mut core,
+        &mut state,
+        &mut ids,
+        FrameInput {
+            now: Timestamp(12),
+            viewport: (600.0, 500.0),
+            scale: 1.0,
+            events: vec![InputEvent::PointerDown { at: grab_screen, button: PointerButton::Primary, modifiers: Modifiers::default() }],
+        },
+    );
+    assert!(core.has_active_press(), "rotated scrollbar thumb must start Press::Scrollbar");
+    let v_thumb_down = f_sc_down.ir.ops.iter().find_map(|op| match op {
+        RenderOp::FillRect { rect, fill: FillPaint::Solid(c), .. } if *c == thumb_color => Some(*rect),
+        _ => None,
+    }).unwrap();
+    assert!((v_thumb_down.y - v_thumb0.y).abs() < 1e-3, "rotated scrollbar Down must have ZERO jump");
+    let f_sc_drag = step(
+        &mut core,
+        &mut state,
+        &mut ids,
+        FrameInput {
+            now: Timestamp(13),
+            viewport: (600.0, 500.0),
+            scale: 1.0,
+            events: vec![
+                InputEvent::PointerMove { at: drag_screen, buttons: 1, modifiers: Modifiers::default() },
+                InputEvent::PointerUp { at: drag_screen, button: PointerButton::Primary, modifiers: Modifiers::default() },
+            ],
+        },
+    );
+    let v_thumb_after = f_sc_drag.ir.ops.iter().find_map(|op| match op {
+        RenderOp::FillRect { rect, fill: FillPaint::Solid(c), .. } if *c == thumb_color => Some(*rect),
+        _ => None,
+    }).unwrap();
+    assert!((v_thumb_after.y - (v_thumb0.y + 30.0)).abs() < 2.0, "rotated scrollbar drag must advance ~30px: {} -> {}", v_thumb0.y, v_thumb_after.y);
+
+    // G) Opacity-0 rotated button (400..480, 260..290, center=(440, 275)) rotated 90 deg:
+    //    Local (470, 275) -> screen (440, 305) hits!
+    core.clear_node_transforms(Some(&key), None);
+    core.set_node_transforms(
+        &key,
+        &[("op0-btn", NodeTransformOverride { rotation_rad: Some(FRAC_PI_2), ..Default::default() })],
+    )
+    .unwrap();
+    let f_op0 = step(&mut core, &mut state, &mut ids, input((600.0, 500.0), 1.0));
+    assert!(!f_op0.ir.ops.iter().any(|op| matches!(op, RenderOp::TransformPush { .. })), "opacity-0 node must skip TransformPush");
+    assert_eq!(click_at(&mut core, &mut state, &mut ids, 14, (440.0, 305.0)).outbound[0].command, "fire_op0");
+    assert!(click_at(&mut core, &mut state, &mut ids, 15, (410.0, 275.0)).outbound.is_empty());
+
+    // H) Rotated TextInput (400..520, 340..370, center=(460, 355)) rotated 90 deg:
+    core.set_node_transforms(
+        &key,
+        &[("ti-box", NodeTransformOverride { rotation_rad: Some(FRAC_PI_2), ..Default::default() })],
+    )
+    .unwrap();
+    step(&mut core, &mut state, &mut ids, input((600.0, 500.0), 1.0));
+    let f_ti = click_at(&mut core, &mut state, &mut ids, 16, (460.0, 310.0));
+    let ime = f_ti.ime.as_ref().expect("rotated TextInput must produce ImeRequest");
+    assert_eq!(ime.node, "ti");
+    assert!(ime.caret.x >= 440.0 && ime.caret.x <= 480.0 && ime.caret.y <= 325.0, "ImeRequest.caret must be rotated screen-space AABB: {:?}", ime.caret);
+
+    assert_eq!(core.layout_count(), base_layouts, "sections A..H host transforms must trigger ZERO Taffy relayout");
+
+    // I) Rotated Anchor::Node overlay: anchor "btn-box" rotated 90 deg -> overlay "ov" emits TransformPush/Pop & ov-btn hits at rotated coords!
+    //    Anchor "btn-box" unrotated is (100..220, 100..140). Anchor::Node places overlay at anchor's top-left (100..160, 100..130).
+    //    Rotated +90 deg around (160, 120): local (120, 115) -> dx=-40, dy=-5 -> screen (160 + 5, 120 - 40) = (165, 80)!
+    state.put_value(
+        ov_addr.clone(),
+        StateValue::Record(vec![
+            ("ShowOv".into(), StateValue::Bool(true)),
+            ("ShowModal".into(), StateValue::Bool(false)),
+        ]),
+    );
+    let f_ov_pre = step(&mut core, &mut state, &mut ids, input((600.0, 500.0), 1.0));
+    assert!(thing_core::render::balanced(&f_ov_pre.ir));
+    let layouts_after_ov_bind = core.layout_count();
+    core.clear_node_transforms(Some(&key), None);
+    core.set_node_transforms(
+        &key,
+        &[("btn-box", NodeTransformOverride { rotation_rad: Some(FRAC_PI_2), ..Default::default() })],
+    )
+    .unwrap();
+    let f_ov = step(&mut core, &mut state, &mut ids, input((600.0, 500.0), 1.0));
+    assert_eq!(core.layout_count(), layouts_after_ov_bind, "overlay host transform must trigger ZERO relayout");
+    assert!(thing_core::render::balanced(&f_ov.ir));
+    let push_count = f_ov.ir.ops.iter().filter(|op| matches!(op, RenderOp::TransformPush { .. })).count();
+    assert_eq!(push_count, 2, "both anchor and Anchor::Node overlay must emit TransformPush");
+    assert_eq!(click_at(&mut core, &mut state, &mut ids, 17, (165.0, 80.0)).outbound[0].command, "fire_ov");
+
+    // J) Singular scale (0.0, 0.0) on modal Overlay must NOT trap background clicks!
+    state.put_value(
+        ov_addr,
+        StateValue::Record(vec![
+            ("ShowOv".into(), StateValue::Bool(false)),
+            ("ShowModal".into(), StateValue::Bool(true)),
+        ]),
+    );
+    let _ = step(&mut core, &mut state, &mut ids, input((600.0, 500.0), 1.0));
+    let layouts_after_modal_bind = core.layout_count();
+    core.clear_node_transforms(Some(&key), None);
+    core.set_node_transforms(
+        &key,
+        &[("zero-modal", NodeTransformOverride { scale: Some((0.0, 0.0)), ..Default::default() })],
+    )
+    .unwrap();
+    let f_zm = step(&mut core, &mut state, &mut ids, input((600.0, 500.0), 1.0));
+    assert_eq!(core.layout_count(), layouts_after_modal_bind, "singular modal host transform must trigger ZERO relayout");
+    assert!(!f_zm.ir.ops.iter().any(|op| matches!(op, RenderOp::TransformPush { .. })));
+    assert_eq!(click_at(&mut core, &mut state, &mut ids, 18, (160.0, 120.0)).outbound[0].command, "fire");
+}

@@ -819,12 +819,17 @@ fn byte_at(
     view: (f32, f32),
     measure: &mut dyn Measure,
 ) -> Option<usize> {
-    let content = rendered.placed.iter().find(|p| p.id == node).and_then(|p| p.content)?;
+    let placed = rendered.placed.iter().find(|p| p.id == node)?;
+    let content = placed.content?;
+    let local_at = placed.screen_to_local?.transform_point(at);
+    if !local_at.0.is_finite() || !local_at.1.is_finite() {
+        return None;
+    }
     let text = shown_clamped(tree, Some(drafts), node);
     let disp = display_for(tree, Some(drafts), node, password);
     let req = request(node, multiline && !password, &disp);
     let layout = measure.text(&req, content.w);
-    let local = (at.0 - content.x + view.0, at.1 - content.y + view.1);
+    let local = (local_at.0 - content.x + view.0, local_at.1 - content.y + view.1);
     let disp_byte = caret::offset_at(&layout.lines, local);
     let raw_byte = if password {
         masked_to_raw_byte(&text, disp_byte)
@@ -1039,13 +1044,15 @@ pub(crate) fn reconcile_views(
             && let Some(cbox) = cbox
             && let Some(visible) = placed.visible
         {
-            let caret = Rect {
+            let local_caret = Rect {
                 x: content.x + cbox.x - next.0,
                 y: content.y + cbox.y - next.1,
                 w: cbox.w,
                 h: cbox.h,
             };
-            if rects_overlap(caret, visible) {
+            if rects_overlap(local_caret, visible) {
+                let caret = crate::render::transform_rect_aabb(local_caret, placed.local_to_screen)
+                    .unwrap_or(local_caret);
                 ime = Some(ImeRequest {
                     node: placed.id.clone(),
                     multiline: eff_multiline,

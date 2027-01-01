@@ -215,10 +215,20 @@ fn rendered_with(placed: Vec<(String, Rect)>) -> Rendered {
         placed: placed
             .into_iter()
             .enumerate()
-            .map(|(laid_index, (id, rect))| Placed { id, rect, visible: Some(rect), content: None, laid_index })
+            .map(|(laid_index, (id, rect))| Placed {
+                id,
+                rect,
+                visible: Some(rect),
+                content: None,
+                laid_index,
+                local_to_screen: crate::render::Affine2D::IDENTITY,
+                screen_to_local: Some(crate::render::Affine2D::IDENTITY),
+                clip_id: None,
+            })
             .collect(),
         diagnostics: vec![],
         hidden_by_host: Default::default(),
+        clips: vec![],
     }
 }
 
@@ -574,6 +584,7 @@ fn wheel_accumulates_matching_overwrites_mismatch_and_skips_zero_or_unhit_on_flu
         &canvas,
         "whl",
         (10.0, 10.0),
+        (10.0, 10.0),
         rect,
         1.0,
         -2.0,
@@ -593,6 +604,7 @@ fn wheel_accumulates_matching_overwrites_mismatch_and_skips_zero_or_unhit_on_flu
         &canvas,
         "whl",
         (20.0, 20.0),
+        (20.0, 20.0),
         rect,
         2.0,
         -3.0,
@@ -608,6 +620,7 @@ fn wheel_accumulates_matching_overwrites_mismatch_and_skips_zero_or_unhit_on_flu
     rig.commands.activate_wheel(
         &canvas,
         "whl",
+        (80.0, 60.0),
         (80.0, 60.0),
         rect,
         3.0,
@@ -633,6 +646,7 @@ fn wheel_accumulates_matching_overwrites_mismatch_and_skips_zero_or_unhit_on_flu
         &canvas,
         "whl",
         (10.0, 10.0),
+        (10.0, 10.0),
         rect,
         2.0,
         -3.0,
@@ -648,6 +662,7 @@ fn wheel_accumulates_matching_overwrites_mismatch_and_skips_zero_or_unhit_on_flu
     rig.commands.activate_wheel(
         &canvas,
         "whl",
+        (30.0, 40.0),
         (30.0, 40.0),
         rect,
         0.0,
@@ -665,6 +680,7 @@ fn wheel_accumulates_matching_overwrites_mismatch_and_skips_zero_or_unhit_on_flu
     rig.commands.activate_wheel(
         &canvas,
         "whl",
+        (50.0, 50.0),
         (50.0, 50.0),
         rect,
         0.0,
@@ -689,6 +705,7 @@ fn wheel_accumulates_matching_overwrites_mismatch_and_skips_zero_or_unhit_on_flu
         &canvas,
         "whl",
         (50.0, 50.0),
+        (50.0, 50.0),
         rect,
         0.0,
         5.0,
@@ -704,6 +721,7 @@ fn wheel_accumulates_matching_overwrites_mismatch_and_skips_zero_or_unhit_on_flu
     rig.commands.activate_wheel(
         &canvas,
         "whl",
+        (50.0, 50.0),
         (50.0, 50.0),
         rect,
         0.0,
@@ -726,6 +744,7 @@ fn wheel_accumulates_matching_overwrites_mismatch_and_skips_zero_or_unhit_on_flu
         &canvas,
         "whl",
         (50.0, 50.0),
+        (50.0, 50.0),
         rect,
         0.0,
         -2.0,
@@ -742,6 +761,7 @@ fn wheel_accumulates_matching_overwrites_mismatch_and_skips_zero_or_unhit_on_flu
     rig.commands.activate_wheel(
         &canvas,
         "whl",
+        (50.0, 50.0),
         (50.0, 50.0),
         rect,
         0.0,
@@ -798,6 +818,7 @@ fn repeat_instances_have_distinct_stream_keys_and_do_not_throttle_each_other() {
         &row1,
         "whl",
         (10.0, 10.0),
+        (10.0, 10.0),
         rect,
         0.0,
         -1.0,
@@ -813,6 +834,7 @@ fn repeat_instances_have_distinct_stream_keys_and_do_not_throttle_each_other() {
     rig.commands.activate_wheel(
         &row2,
         "whl",
+        (20.0, 20.0),
         (20.0, 20.0),
         rect,
         0.0,
@@ -909,9 +931,9 @@ fn denied_failed_malformed_on_pointer_wheel_emit_diag_node_and_write_no_marks_wh
     assert_eq!(rig.commands.take_outbound().len(), 1);
 
     // 3. Malformed on Wheel -> MalformedResult naming canvas, NO mark, AND unblocks pending Wheel.
-    rig.commands.activate_wheel(&canvas, "whl", (10.0, 10.0), rect, 0.0, -1.0, WheelUnit::Units, KeyModifiers::NONE, &tree, &rig.drafts, at(36), &mut rig.ids, &mut rig.state, &mut rig.ledger);
+    rig.commands.activate_wheel(&canvas, "whl", (10.0, 10.0), (10.0, 10.0), rect, 0.0, -1.0, WheelUnit::Units, KeyModifiers::NONE, &tree, &rig.drafts, at(36), &mut rig.ids, &mut rig.state, &mut rig.ledger);
     let inv_w1 = rig.commands.take_outbound().pop().unwrap();
-    rig.commands.activate_wheel(&canvas, "whl", (20.0, 20.0), rect, 0.0, -2.0, WheelUnit::Units, KeyModifiers::NONE, &tree, &rig.drafts, at(37), &mut rig.ids, &mut rig.state, &mut rig.ledger);
+    rig.commands.activate_wheel(&canvas, "whl", (20.0, 20.0), (20.0, 20.0), rect, 0.0, -2.0, WheelUnit::Units, KeyModifiers::NONE, &tree, &rig.drafts, at(37), &mut rig.ids, &mut rig.state, &mut rig.ledger);
     let bad_key = CommandResult::pending(&inv_w1, Seq::first(), "").record_key();
     let bad_change = Change::Refused(crate::port::Refusal {
         address: Address {
@@ -986,9 +1008,9 @@ fn forget_clears_pending_streams_ready_streams_and_queued_cancels() {
     let _m1 = rig.commands.take_outbound().pop().unwrap();
     rig.pointer_move(&canvas, "ptr", (20.0, 20.0), rect, PointerButton::Primary, KeyModifiers::NONE, &tree, at(5));
 
-    rig.commands.activate_wheel(&canvas, "whl", (10.0, 10.0), rect, 0.0, -1.0, WheelUnit::Units, KeyModifiers::NONE, &tree, &rig.drafts, at(6), &mut rig.ids, &mut rig.state, &mut rig.ledger);
+    rig.commands.activate_wheel(&canvas, "whl", (10.0, 10.0), (10.0, 10.0), rect, 0.0, -1.0, WheelUnit::Units, KeyModifiers::NONE, &tree, &rig.drafts, at(6), &mut rig.ids, &mut rig.state, &mut rig.ledger);
     let w1 = rig.commands.take_outbound().pop().unwrap();
-    rig.commands.activate_wheel(&canvas, "whl", (10.0, 10.0), rect, 0.0, -2.0, WheelUnit::Units, KeyModifiers::NONE, &tree, &rig.drafts, at(7), &mut rig.ids, &mut rig.state, &mut rig.ledger);
+    rig.commands.activate_wheel(&canvas, "whl", (10.0, 10.0), (10.0, 10.0), rect, 0.0, -2.0, WheelUnit::Units, KeyModifiers::NONE, &tree, &rig.drafts, at(7), &mut rig.ids, &mut rig.state, &mut rig.ledger);
     rig.complete(&w1, 1, at(8));
 
     let cancel_payload = ptr_payload(PointerPhase::Cancel, PointerButton::Primary, 0.0, 0.0, 0.0, 0.0, 100.0, 100.0, KeyModifiers::NONE, 0.0, 0.0, false, None);

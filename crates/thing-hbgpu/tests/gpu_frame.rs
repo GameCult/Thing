@@ -2468,3 +2468,63 @@ fn polyline_round_cap_and_joins_lower_via_expand_stroke() {
     assert_ne!(round_round_inst.transform, butt_bevel_inst.transform);
     assert_ne!(butt_miter_inst.transform, butt_bevel_inst.transform);
 }
+
+#[test]
+fn h15c_wgsl_uses_l2_aa_norm_and_compiles_rotated_glyphs() {
+    use std::f32::consts::FRAC_PI_4;
+
+    let wgsl = include_str!("../shaders/hbgpu.wgsl");
+    assert!(
+        !wgsl.contains("abs(dpdx_rc) + abs(dpdy_rc)"),
+        "hbgpu.wgsl must not use L1 norm for ems_per_px AA width"
+    );
+    let l2_count = wgsl.matches("length(vec2<f32>(dpdx_rc.x, dpdy_rc.x))").count();
+    assert_eq!(l2_count, 2, "both fs_hbgpu_draw and fs_hbgpu_paint must use L2 norm for ems_per_px");
+
+    // Compile RenderOp::TransformPush (45 deg rotation + negative scale) wrapping rect + glyphs + clip.
+    let (mut measure, fid, shaped_glyphs) = setup_ubuntu_measure();
+    let mut enc = HbGpuEncoder::new().unwrap();
+    let mut atlas = make_atlas(true);
+    let mut compiler = GpuFrameCompiler::new();
+
+    let mut ir = RenderIr::default();
+    let mat = Affine2D::translate(-50.0, -50.0)
+        .then(Affine2D::scale(-1.5, 2.0))
+        .then(Affine2D::rotate(FRAC_PI_4))
+        .then(Affine2D::translate(50.0, 50.0));
+    ir.push_op(RenderOp::TransformPush { matrix: mat });
+    ir.push_op(RenderOp::ClipPush {
+        rect: Rect { x: 10.0, y: 10.0, w: 80.0, h: 80.0 },
+        radii: CornerRadii::uniform(4.0),
+    });
+    ir.push_op(RenderOp::FillRect {
+        rect: Rect { x: 10.0, y: 10.0, w: 80.0, h: 80.0 },
+        radii: CornerRadii::ZERO,
+        fill: FillPaint::Solid(rgba_u8(20, 40, 80, 255)),
+        shadow: None,
+    });
+    let axes = ir.push_axes(&[]);
+    let glyphs = ir.push_glyphs(&shaped_glyphs);
+    ir.push_op(RenderOp::Text {
+        origin: (14.0, 30.0),
+        run: TextRunRef::Glyphs {
+            font: fid,
+            size: 16.0,
+            glyphs,
+            axes,
+            palette: None,
+            synth: 0,
+        },
+        color: rgba_u8(255, 255, 255, 255),
+        shadow: None,
+    });
+    ir.push_op(RenderOp::ClipPop);
+    ir.push_op(RenderOp::TransformPop);
+
+    let compiled = compiler
+        .compile(&ir, &mut measure, &mut enc, &mut atlas, 1, 0)
+        .unwrap();
+    assert!(!compiled.frame.batches.is_empty());
+    assert!(!compiled.frame.clips.is_empty(), "non-axis-aligned clip must emit GpuClipRect");
+    assert!(compiled.frame.instances.iter().all(|inst| inst.transform.a != 1.0 || inst.transform.b != 0.0));
+}

@@ -15,7 +15,7 @@ use super::session::SessionOverlay;
 use crate::bind::{Bound, BoundTree, Field, ResolvedColor, common, tooltip_node};
 use crate::command::{Commands, compute_local_coords, fin, node_on_pointer, node_on_wheel};
 use crate::layout::{LaidNode, LaidTree, Rect};
-use crate::render::{FocusView, Rendered, ScrollOffsets, TooltipView, build_style_map, resolve_node_style};
+use crate::render::{FocusView, Placed, Rendered, ScrollOffsets, TooltipView, build_style_map, resolve_node_style};
 use crate::theme::Theme;
 
 /// The pointer cursor shape core asks the host to display.
@@ -121,9 +121,46 @@ fn covers(rect: Rect, (x, y): (f32, f32), k: f32) -> bool {
     x >= on_device(rect.x, k) && x < on_device(rect.x + rect.w, k) && y >= on_device(rect.y, k) && y < on_device(rect.y + rect.h, k)
 }
 
-/// Scrolled logical `Placed::rect` for laid node `node`, if rendered.
-pub(super) fn placed_rect(rendered: &Rendered, node: &str) -> Option<Rect> {
-    rendered.placed.iter().find(|placed| placed.id == node).map(|placed| placed.rect)
+/// Scrolled logical `Placed` for laid node `node`, if rendered.
+pub(super) fn placed_for<'a>(rendered: &'a Rendered, node: &str) -> Option<&'a Placed> {
+    rendered.placed.iter().find(|placed| placed.id == node)
+}
+
+/// Invert a screen-space logical point into `node`'s local logical space via `Placed::screen_to_local`.
+pub(super) fn to_local(rendered: &Rendered, node: &str, screen_pt: (f32, f32)) -> Option<(Rect, (f32, f32))> {
+    let placed = placed_for(rendered, node)?;
+    let local_pt = placed.screen_to_local?.transform_point(screen_pt);
+    (local_pt.0.is_finite() && local_pt.1.is_finite()).then_some((placed.rect, local_pt))
+}
+
+/// Exact affine hit-test against `placed`: requires non-empty `visible`, inverse-mapped hit inside
+/// `placed.rect`, and inverse-mapped containment in every enclosing `PlacedClip` in `rendered.clips`.
+pub(super) fn covers_placed(rendered: &Rendered, placed: &Placed, point: (f32, f32), k: f32) -> bool {
+    if placed.visible.is_none() {
+        return false;
+    }
+    let Some(inv_local) = placed.screen_to_local else {
+        return false;
+    };
+    let local_pt = inv_local.transform_point(point);
+    if !local_pt.0.is_finite() || !local_pt.1.is_finite() || !covers(placed.rect, local_pt, k) {
+        return false;
+    }
+    let mut cur_clip = placed.clip_id;
+    while let Some(cid) = cur_clip {
+        let Some(clip) = rendered.clips.get(cid) else {
+            return false;
+        };
+        let Some(inv_clip) = clip.screen_to_clip else {
+            return false;
+        };
+        let clip_pt = inv_clip.transform_point(point);
+        if !clip_pt.0.is_finite() || !clip_pt.1.is_finite() || !covers(clip.rect, clip_pt, k) {
+            return false;
+        }
+        cur_clip = clip.parent;
+    }
+    true
 }
 
 /// Whether `idx` or any ancestor in `laid` sets `HitMode::Ignore`. Non-overridable pointer-only
@@ -438,7 +475,7 @@ pub(super) fn reach(
                 && !ignored(i)
                 && !transparent(i)
                 && !rendered.hidden_by_host.contains(&placed.id)
-                && placed.visible.is_some_and(|seen| covers(seen, point, k))
+                && covers_placed(rendered, placed, point, k)
                 && !in_ignored_subtree(laid, index, i)
                 && index.get(&laid.nodes[i].id).copied().is_some_and(|node| node_claims_surface(tree, theme, &style_map, &laid.nodes[i], placed.rect, node, k))
         });
@@ -640,8 +677,8 @@ pub(crate) fn pointer_hit(
                         || is_enabled_control(tree, &laid_node.id, node);
                     if is_target {
                         let target = tree.locate(&laid_node.id).and_then(|located| {
-                            let rect = placed_rect(rendered, &laid_node.id)?;
-                            let (x, y, local_x, local_y, width, height) = compute_local_coords(at, rect);
+                            let (rect, local_at) = to_local(rendered, &laid_node.id, at)?;
+                            let (x, y, local_x, local_y, width, height) = compute_local_coords(local_at, rect);
                             Some(PointerHitTarget {
                                 node: located.declared,
                                 items: located.items,
@@ -1063,8 +1100,14 @@ pub(crate) fn scrollbar_hit_at(
         if let (Some(padding), Some(max)) = (laid_node.clip, laid_node.max_scroll)
             && ((max.0.is_finite() && max.0 > 0.0) || (max.1.is_finite() && max.1 > 0.0))
             && let Some(placed) = rendered.placed.iter().find(|p| p.laid_index == idx)
-            && placed.visible.is_some_and(|vis| covers(vis, point, k))
+            && covers_placed(rendered, placed, point, k)
+            && let Some(inv_local) = placed.screen_to_local
         {
+            let local_pt = inv_local.transform_point(point);
+            if !local_pt.0.is_finite() || !local_pt.1.is_finite() {
+                cur = laid_node.parent.map(|p| p as usize);
+                continue;
+            }
             let padding_logical = Rect {
                 x: placed.rect.x + (padding.x - laid_node.rect.x) / k,
                 y: placed.rect.y + (padding.y - laid_node.rect.y) / k,
@@ -1080,8 +1123,8 @@ pub(crate) fn scrollbar_hit_at(
                 k,
             );
             for bar in [geom.horizontal, geom.vertical].into_iter().flatten() {
-                if covers(bar.track_rect, point, k) {
-                    let on_thumb = covers(bar.thumb_rect, point, k);
+                if covers(bar.track_rect, local_pt, k) {
+                    let on_thumb = covers(bar.thumb_rect, local_pt, k);
                     return Some(ScrollbarHit {
                         node: laid_node.id.clone(),
                         bar,

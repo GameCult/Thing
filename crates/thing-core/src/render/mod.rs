@@ -191,10 +191,19 @@ impl<'a> Session<'a> {
     }
 }
 
-/// A laid node as it is on screen. `rect` is the scrolled border box in logical px (cells);
-/// `visible` is `rect` cut by the clips open around it, `None` when nothing of it shows;
-/// `content` is a laid control's logical content box (`None` for non-controls and Slider);
-/// `laid_index` is this node's index in `LaidTree.nodes`.
+/// A clip box pushed during rendering, paired with the inverse of the active world transform
+/// so hit-testing can invert screen points into this clip's own coordinate space.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlacedClip {
+    pub rect: Rect,
+    pub screen_to_clip: Option<Affine2D>,
+    pub parent: Option<usize>,
+}
+
+/// A laid node as it is on screen. `rect` is the scrolled border box in node-local logical px;
+/// `visible` is `rect` cut by the clips open around it (in node-local logical px), `None` when
+/// nothing of it shows; `content` is a laid control's node-local logical content box (`None` for
+/// non-controls and Slider); `laid_index` is this node's index in `LaidTree.nodes`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Placed {
     pub id: String,
@@ -202,16 +211,44 @@ pub struct Placed {
     pub visible: Option<Rect>,
     pub content: Option<Rect>,
     pub laid_index: usize,
+    pub local_to_screen: Affine2D,
+    pub screen_to_local: Option<Affine2D>,
+    pub clip_id: Option<usize>,
 }
 
 /// The frame: IR in paint order, `placed` in the same order, the diagnostics of the
-/// frame (layout's, then render's), and the set of node ids hidden by host transforms.
+/// frame (layout's, then render's), the set of node ids hidden by host transforms, and
+/// the clip table referenced by `Placed::clip_id`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Rendered {
     pub ir: RenderIr,
     pub placed: Vec<Placed>,
     pub diagnostics: Vec<Diagnostic>,
     pub hidden_by_host: HashSet<String>,
+    pub clips: Vec<PlacedClip>,
+}
+
+/// Screen/target-space axis-aligned bounding box of `r` transformed by `m`.
+pub(crate) fn transform_rect_aabb(r: Rect, m: Affine2D) -> Option<Rect> {
+    if m == Affine2D::IDENTITY {
+        return Some(r);
+    }
+    let corners = [
+        m.transform_point((r.x, r.y)),
+        m.transform_point((r.x + r.w, r.y)),
+        m.transform_point((r.x, r.y + r.h)),
+        m.transform_point((r.x + r.w, r.y + r.h)),
+    ];
+    let min_x = corners.iter().map(|p| p.0).fold(f32::INFINITY, f32::min);
+    let min_y = corners.iter().map(|p| p.1).fold(f32::INFINITY, f32::min);
+    let max_x = corners.iter().map(|p| p.0).fold(f32::NEG_INFINITY, f32::max);
+    let max_y = corners.iter().map(|p| p.1).fold(f32::NEG_INFINITY, f32::max);
+    (min_x.is_finite() && min_y.is_finite() && max_x.is_finite() && max_y.is_finite()).then_some(Rect {
+        x: min_x,
+        y: min_y,
+        w: (max_x - min_x).max(0.0),
+        h: (max_y - min_y).max(0.0),
+    })
 }
 
 /// Deterministically scope a caller-supplied `PathNode.cache_key` to its owning surface key
@@ -260,11 +297,13 @@ pub fn render(tree: &BoundTree, laid: &LaidTree, input: &RenderInput, text: &mut
         hidden_idx,
         node_shift: vec![(0.0, 0.0); count],
         inner: vec![(0.0, 0.0); count],
+        world: vec![Affine2D::IDENTITY; count],
         effective_opacity: vec![1.0; count],
         inherited_text_color: vec![None; count],
-        pushed: vec![(false, false, false); count],
+        pushed: vec![(false, false, false, false); count],
         stack: Vec::new(),
-        clips: Vec::new(),
+        clip_frames: Vec::new(),
+        current_clip_id: None,
         ghost_mode: false,
         emit_placed: true,
         root_shift: (0.0, 0.0),
@@ -273,6 +312,7 @@ pub fn render(tree: &BoundTree, laid: &LaidTree, input: &RenderInput, text: &mut
             placed: Vec::with_capacity(count),
             diagnostics: laid.diagnostics.clone(),
             hidden_by_host: HashSet::new(),
+            clips: Vec::new(),
         },
     };
     let paint_order = painter.build_paint_order();
@@ -464,15 +504,18 @@ struct Painter<'a, 'p> {
     /// (`parent_inner + translate`) and the child shift (`node_shift - scroll`).
     node_shift: Vec<(f32, f32)>,
     inner: Vec<(f32, f32)>,
+    /// Per laid node: composed `local_to_screen` affine transform.
+    world: Vec<Affine2D>,
     /// Per laid node so far: effective composed opacity in [0.0, 1.0].
     effective_opacity: Vec<f32>,
     /// Per laid node so far: inherited text color override (if any).
     inherited_text_color: Vec<Option<Rgba>>,
-    /// Per laid node: (opacity_pushed_to_ir, clip_pushed_to_clips, clip_pushed_to_ir).
-    pushed: Vec<(bool, bool, bool)>,
-    /// The open nodes, a chain of ancestors; and the scrolled padding boxes of the open clips.
+    /// Per laid node: (transform_pushed_to_ir, opacity_pushed_to_ir, clip_pushed, clip_pushed_to_ir).
+    pushed: Vec<(bool, bool, bool, bool)>,
+    /// The open nodes, a chain of ancestors; and the scrolled padding boxes + world transforms of open clips.
     stack: Vec<usize>,
-    clips: Vec<Rect>,
+    clip_frames: Vec<(Option<usize>, Rect, Affine2D)>,
+    current_clip_id: Option<usize>,
     ghost_mode: bool,
     emit_placed: bool,
     root_shift: (f32, f32),
@@ -1426,18 +1469,27 @@ impl<'a, 'p> Painter<'a, 'p> {
             self.close(top);
         }
         let node = self.nodes.get(&laid.id).copied();
-        let parent_shift = match (parent, node) {
-            (Some(p), _) => self.inner[p],
-            // An overlay root is carried by what its anchor is carried by (including translate), never by the anchor's own scroll.
+        let (parent_shift, parent_world, anchor_hidden) = match (parent, node) {
+            (Some(p), _) => (self.inner[p], self.world[p], self.hidden_idx[p]),
+            // An overlay root is carried by what its anchor is carried by (including translate and affine transform), never by the anchor's own scroll.
             (None, Some(Node::Overlay(o))) => match &o.anchor {
                 Anchor::Node(anchor) => match self.ids.get(&anchor.node) {
-                    Some(&a) if a < i => self.node_shift[a],
-                    _ => (0.0, 0.0),
+                    Some(&a) if a < i => {
+                        if self.hidden_idx[a] || self.world[a].inverse().is_none() {
+                            (self.node_shift[a], Affine2D::IDENTITY, true)
+                        } else {
+                            (self.node_shift[a], self.world[a], false)
+                        }
+                    }
+                    _ => ((0.0, 0.0), Affine2D::IDENTITY, false),
                 },
-                Anchor::Viewport => self.root_shift,
+                Anchor::Viewport => (self.root_shift, Affine2D::IDENTITY, false),
             },
-            (None, _) => self.root_shift,
+            (None, _) => (self.root_shift, Affine2D::IDENTITY, false),
         };
+        if anchor_hidden {
+            self.hidden_idx[i] = true;
+        }
         let host_ov = self
             .input
             .session
@@ -1457,18 +1509,60 @@ impl<'a, 'p> Painter<'a, 'p> {
                 .and_then(|c| c.translate.as_ref())
                 .map_or((0.0, 0.0), |tr| self.resolve_translate(&laid.id, tr))
         };
-        let (nx, x_bad) = safe_shift_add(parent_shift.0, tr.0);
-        let (ny, y_bad) = safe_shift_add(parent_shift.1, tr.1);
-        if x_bad || y_bad {
-            self.style_invalid(&laid.id, "translate");
-        }
-        let node_shift = (nx, ny);
+        let raw_rot = host_ov.and_then(|ov| ov.rotation_rad).unwrap_or(0.0);
+        let (raw_sx, raw_sy) = host_ov.and_then(|ov| ov.scale).unwrap_or((1.0, 1.0));
+        let rot = if raw_rot == 0.0 { 0.0 } else { raw_rot };
+        let sx = if raw_sx == 0.0 { 0.0 } else { raw_sx };
+        let sy = if raw_sy == 0.0 { 0.0 } else { raw_sy };
+        let params_finite = rot.is_finite() && sx.is_finite() && sy.is_finite();
+        let has_rot_or_scale = params_finite && (rot != 0.0 || sx != 1.0 || sy != 1.0);
+
+        let (node_shift, rect, world_i, local_push_matrix) = if has_rot_or_scale {
+            let rect = self.logical(laid.rect, parent_shift);
+            let tx_log = tr.0 / self.k;
+            let ty_log = tr.1 / self.k;
+            let (tx_log, ty_log) = if tx_log.is_finite() && ty_log.is_finite() {
+                (tx_log, ty_log)
+            } else {
+                self.style_invalid(&laid.id, "translate");
+                (0.0, 0.0)
+            };
+            let cx = rect.x + rect.w * 0.5;
+            let cy = rect.y + rect.h * 0.5;
+            let local_matrix = Affine2D::translate(-cx, -cy)
+                .then(Affine2D::scale(sx, sy))
+                .then(Affine2D::rotate(rot))
+                .then(Affine2D::translate(cx + tx_log, cy + ty_log));
+            let world_i = local_matrix.then(parent_world);
+            let push = if parent.is_none() && parent_world != Affine2D::IDENTITY {
+                world_i
+            } else {
+                local_matrix
+            };
+            (parent_shift, rect, world_i, Some(push))
+        } else {
+            let (nx, x_bad) = safe_shift_add(parent_shift.0, tr.0);
+            let (ny, y_bad) = safe_shift_add(parent_shift.1, tr.1);
+            if x_bad || y_bad {
+                self.style_invalid(&laid.id, "translate");
+            }
+            let node_shift = (nx, ny);
+            let rect = self.logical(laid.rect, node_shift);
+            let push = (parent.is_none() && parent_world != Affine2D::IDENTITY).then_some(parent_world);
+            (node_shift, rect, parent_world, push)
+        };
         let own = self.input.scroll.of(laid);
         self.node_shift[i] = node_shift;
         self.inner[i] = (safe_shift_add(node_shift.0, -own.0).0, safe_shift_add(node_shift.1, -own.1).0);
+        self.world[i] = world_i;
+        let screen_to_local = if params_finite && world_i.is_finite() {
+            world_i.inverse()
+        } else {
+            None
+        };
 
-        let rect = self.logical(laid.rect, node_shift);
-        if self.hidden_idx[i] {
+        if self.hidden_idx[i] || screen_to_local.is_none() {
+            self.hidden_idx[i] = true;
             if self.emit_placed {
                 self.out.hidden_by_host.insert(laid.id.clone());
                 self.out.placed.push(Placed {
@@ -1477,6 +1571,9 @@ impl<'a, 'p> Painter<'a, 'p> {
                     visible: None,
                     content: None,
                     laid_index: i,
+                    local_to_screen: world_i,
+                    screen_to_local: None,
+                    clip_id: self.current_clip_id,
                 });
             }
             self.stack.push(i);
@@ -1502,24 +1599,66 @@ impl<'a, 'p> Painter<'a, 'p> {
         );
         self.inherited_text_color[i] = node_text_color;
 
-        let visible = self.clips.iter().try_fold(rect, |seen, clip| meet(seen, *clip));
+        let visible = if self.clip_frames.is_empty() {
+            Some(rect)
+        } else if world_i == Affine2D::IDENTITY
+            && self.clip_frames.iter().all(|(_, _, cw)| *cw == Affine2D::IDENTITY)
+        {
+            self.clip_frames.iter().try_fold(rect, |seen, &(_, clip, _)| meet(seen, clip))
+        } else {
+            self.clip_frames.iter().try_fold(rect, |seen, &(_, clip, clip_world)| {
+                if clip_world == world_i {
+                    meet(seen, clip)
+                } else if let Some(inv_local) = screen_to_local {
+                    let clip_to_local = clip_world.then(inv_local);
+                    let aabb = transform_rect_aabb(clip, clip_to_local)?;
+                    meet(seen, aabb)
+                } else {
+                    None
+                }
+            })
+        };
         let control = laid.control.map(|c| LaidControl { content: self.logical(c.content, node_shift) });
         if self.emit_placed {
-            self.out.placed.push(Placed { id: laid.id.clone(), rect, visible, content: control.map(|c| c.content), laid_index: i });
+            self.out.placed.push(Placed {
+                id: laid.id.clone(),
+                rect,
+                visible,
+                content: control.map(|c| c.content),
+                laid_index: i,
+                local_to_screen: world_i,
+                screen_to_local,
+                clip_id: self.current_clip_id,
+            });
         }
         self.stack.push(i);
         let Some(node) = node else { return };
 
         if effective == 0.0 {
-            // Effective opacity 0.0 skips drawing the node and its descendants, while still
-            // tracking clip boxes on `self.clips` so `Placed::visible` stays accurate for hit.rs.
+            // Effective opacity 0.0 skips drawing the node and its descendants (including TransformPush),
+            // while still tracking clip boxes + inverse transforms so opacity-0 rotated hit targets stay exact.
             if let (Some(padding), Node::Box(_)) = (laid.clip, node) {
                 let clip = self.logical(padding, node_shift);
-                self.clips.push(clip);
-                self.pushed[i] = (false, true, false);
+                let prev = self.current_clip_id;
+                let clip_idx = self.out.clips.len();
+                self.out.clips.push(PlacedClip {
+                    rect: clip,
+                    screen_to_clip: screen_to_local,
+                    parent: prev,
+                });
+                self.clip_frames.push((prev, clip, world_i));
+                self.current_clip_id = Some(clip_idx);
+                self.pushed[i] = (false, false, true, false);
             }
             return;
         }
+
+        let transform_pushed = if let Some(matrix) = local_push_matrix {
+            self.out.ir.push_op(RenderOp::TransformPush { matrix });
+            true
+        } else {
+            false
+        };
 
         let op_pushed = if own_opacity < 1.0 {
             self.out.ir.push_op(RenderOp::OpacityPush { alpha: own_opacity });
@@ -1561,12 +1700,20 @@ impl<'a, 'p> Painter<'a, 'p> {
             let clip = self.logical(padding, node_shift);
             let radii = box_radii.unwrap_or(CornerRadii::ZERO).inset(box_border_width);
             self.out.ir.push_op(RenderOp::ClipPush { rect: clip, radii });
-            self.clips.push(clip);
+            let prev = self.current_clip_id;
+            let clip_idx = self.out.clips.len();
+            self.out.clips.push(PlacedClip {
+                rect: clip,
+                screen_to_clip: screen_to_local,
+                parent: prev,
+            });
+            self.clip_frames.push((prev, clip, world_i));
+            self.current_clip_id = Some(clip_idx);
             (true, true)
         } else {
             (false, false)
         };
-        self.pushed[i] = (op_pushed, clip_pushed, ir_clip_pushed);
+        self.pushed[i] = (transform_pushed, op_pushed, clip_pushed, ir_clip_pushed);
     }
 
     fn paint(
@@ -1845,7 +1992,7 @@ impl<'a, 'p> Painter<'a, 'p> {
             self.stack.pop();
             self.close_ghost(top);
         }
-        self.pushed[i] = (false, false, false);
+        self.pushed[i] = (false, false, false, false);
         if self.hidden_idx.get(i).copied().unwrap_or(false) {
             self.stack.push(i);
             return;
@@ -1885,11 +2032,6 @@ impl<'a, 'p> Painter<'a, 'p> {
         let Some(node) = node else { return };
 
         if effective == 0.0 {
-            if let (Some(padding), Node::Box(_)) = (laid.clip, node) {
-                let clip = self.logical(padding, shift);
-                self.clips.push(clip);
-                self.pushed[i] = (false, true, false);
-            }
             return;
         }
 
@@ -1902,23 +2044,19 @@ impl<'a, 'p> Painter<'a, 'p> {
 
         let merged = MergedOverride::default();
         let (box_radii, box_border_width) = self.paint(node, rect, control, text, class_base, &merged, node_text_color);
-        let (clip_pushed, ir_clip_pushed) = if let (Some(padding), Node::Box(_)) = (laid.clip, node) {
+        let ir_clip_pushed = if let (Some(padding), Node::Box(_)) = (laid.clip, node) {
             let clip = self.logical(padding, shift);
             let radii = box_radii.unwrap_or(CornerRadii::ZERO).inset(box_border_width);
             self.out.ir.push_op(RenderOp::ClipPush { rect: clip, radii });
-            self.clips.push(clip);
-            (true, true)
+            true
         } else {
-            (false, false)
+            false
         };
-        self.pushed[i] = (op_pushed, clip_pushed, ir_clip_pushed);
+        self.pushed[i] = (false, op_pushed, false, ir_clip_pushed);
     }
 
     fn close_ghost(&mut self, i: usize) {
-        let (op_pushed, clip_pushed, ir_clip_pushed) = self.pushed[i];
-        if clip_pushed {
-            self.clips.pop();
-        }
+        let (_, op_pushed, _, ir_clip_pushed) = self.pushed[i];
         if ir_clip_pushed {
             self.out.ir.push_op(RenderOp::ClipPop);
         }
@@ -1940,7 +2078,9 @@ impl<'a, 'p> Painter<'a, 'p> {
         if anchor_placed.visible.is_none_or(|v| v.w <= 0.0 || v.h <= 0.0) {
             return;
         }
-        let anchor_rect = anchor_placed.rect;
+        let Some(anchor_rect) = transform_rect_aabb(anchor_placed.rect, anchor_placed.local_to_screen) else {
+            return;
+        };
         let tooltip_anchor_x = self.input.session.tooltip_anchor_x;
         let clamp_pos = |w: f32, h: f32| -> (f32, f32) {
             let pad = 4.0_f32;
@@ -2099,15 +2239,23 @@ impl<'a, 'p> Painter<'a, 'p> {
                     hidden_idx: vec![false; count],
                     node_shift: vec![(0.0, 0.0); count],
                     inner: vec![(0.0, 0.0); count],
+                    world: vec![Affine2D::IDENTITY; count],
                     effective_opacity: vec![1.0; count],
                     inherited_text_color: vec![None; count],
-                    pushed: vec![(false, false, false); count],
+                    pushed: vec![(false, false, false, false); count],
                     stack: Vec::new(),
-                    clips: Vec::new(),
+                    clip_frames: Vec::new(),
+                    current_clip_id: None,
                     ghost_mode: false,
                     emit_placed: false,
                     root_shift,
-                    out: Rendered { ir, placed: Vec::new(), diagnostics: Vec::new(), hidden_by_host: HashSet::new() },
+                    out: Rendered {
+                        ir,
+                        placed: Vec::new(),
+                        diagnostics: Vec::new(),
+                        hidden_by_host: HashSet::new(),
+                        clips: Vec::new(),
+                    },
                 };
                 let paint_order = sub.build_paint_order();
                 for &i in &paint_order {
@@ -2122,11 +2270,14 @@ impl<'a, 'p> Painter<'a, 'p> {
         }
     }
 
-    /// Close an open node: its clip, its scrollbars (which the clip does not cut), then its opacity push.
+    /// Close an open node: its clip, its scrollbars (which the clip does not cut), its opacity push,
+    /// and its transform push.
     fn close(&mut self, i: usize) {
-        let (op_pushed, clip_pushed, ir_clip_pushed) = self.pushed[i];
+        let (transform_pushed, op_pushed, clip_pushed, ir_clip_pushed) = self.pushed[i];
         if clip_pushed {
-            self.clips.pop();
+            if let Some((prev, _, _)) = self.clip_frames.pop() {
+                self.current_clip_id = prev;
+            }
         }
         if ir_clip_pushed {
             self.out.ir.push_op(RenderOp::ClipPop);
@@ -2174,6 +2325,9 @@ impl<'a, 'p> Painter<'a, 'p> {
         if op_pushed {
             self.out.ir.push_op(RenderOp::OpacityPop);
         }
+        if transform_pushed {
+            self.out.ir.push_op(RenderOp::TransformPop);
+        }
     }
 }
 
@@ -2192,7 +2346,13 @@ fn compute_hidden_by_host(
         return hidden;
     }
     for (i, laid_node) in laid.nodes.iter().enumerate() {
-        let self_hidden = ht.get(&laid_node.id).and_then(|ov| ov.visible) == Some(false);
+        let self_hidden = ht.get(&laid_node.id).is_some_and(|ov| {
+            ov.visible == Some(false)
+                || ov.scale.is_some_and(|(sx, sy)| {
+                    let det = sx * sy;
+                    !sx.is_finite() || !sy.is_finite() || sx == 0.0 || sy == 0.0 || !det.is_finite() || det == 0.0
+                })
+        });
         let parent_hidden = laid_node.parent.is_some_and(|p| hidden[p as usize]);
         if self_hidden || parent_hidden {
             hidden[i] = true;

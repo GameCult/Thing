@@ -14,7 +14,7 @@ use super::drafts::{Drafts, current};
 use super::edit::{self, SelectGranularity};
 use super::event::{InputEvent, Modifiers, PointerButton, WheelUnit};
 use super::focus::Focus;
-use super::hit::{self, Control, DownHit, HostHints, Reach, Target, placed_rect, reach, resolve_down_hit, target};
+use super::hit::{self, Control, DownHit, HostHints, Reach, Target, reach, resolve_down_hit, target};
 use super::keys;
 use super::session::{SessionKind, SessionOverlay};
 use crate::bind::{Bound, BoundTree, Field, common};
@@ -257,11 +257,11 @@ fn static_text_hit_byte(
     if !text_node.selectable {
         return None;
     }
-    let rect = placed_rect(seen.rendered, node)?;
+    let (rect, local_at) = hit::to_local(seen.rendered, node, at)?;
     let (prepared, _) = crate::render::build_text_request(seen.tree, text_node);
     let req = prepared.request(true);
     let layout = measure.text(&req, rect.w);
-    let local = (at.0 - rect.x, at.1 - rect.y);
+    let local = (local_at.0 - rect.x, local_at.1 - rect.y);
     let byte = edit::clamp_boundary_usize(&prepared.full_text, caret::offset_at(&layout.lines, local));
     Some((prepared.full_text, byte))
 }
@@ -1320,10 +1320,11 @@ impl Input {
                 at,
                 self.session.as_ref(),
             )
+            && let Some((_, local_at)) = hit::to_local(seen.rendered, &sb_hit.node, at)
         {
             self.text_selection = None;
             self.click_streak = None;
-            let pointer_axis = if sb_hit.bar.vertical { at.1 } else { at.0 };
+            let pointer_axis = if sb_hit.bar.vertical { local_at.1 } else { local_at.0 };
             let grab_offset = if sb_hit.on_thumb {
                 pointer_axis - sb_hit.bar.thumb_origin
             } else {
@@ -1399,13 +1400,13 @@ impl Input {
                 if let Some(old) = old_focus {
                     owners.drafts.end_compose(surface, &old);
                 }
-                let Some(rect) = placed_rect(seen.rendered, &node) else {
+                let Some((rect, local_at)) = hit::to_local(seen.rendered, &node, at) else {
                     if self.session.as_ref().is_some_and(|s| self.focus.node() != Some(&s.owner)) {
                         self.session = None;
                     }
                     return said;
                 };
-                let (x, y, local_x, local_y, width, height) = compute_local_coords(at, rect);
+                let (x, y, local_x, local_y, width, height) = compute_local_coords(local_at, rect);
                 let (surface_x, surface_y) = sanitize_surface_coords(at);
                 let (over_surface, hit_target) =
                     hit::pointer_hit(seen.rendered, seen.laid, seen.tree, seen.theme, seen.k(), at, self.session.as_ref());
@@ -1473,11 +1474,13 @@ impl Input {
                     Some(located) => (located.declared, located.items),
                     None => (node.clone(), Vec::new()),
                 };
-                let grab_offset = placed_rect(seen.rendered, &node).map_or((0.0, 0.0), |r| {
-                    let gx = if at.0.is_finite() && r.x.is_finite() { at.0 - r.x } else { 0.0 };
-                    let gy = if at.1.is_finite() && r.y.is_finite() { at.1 - r.y } else { 0.0 };
-                    (gx, gy)
-                });
+                let grab_offset = hit::placed_for(seen.rendered, &node)
+                    .and_then(|p| crate::render::transform_rect_aabb(p.rect, p.local_to_screen))
+                    .map_or((0.0, 0.0), |r| {
+                        let gx = if at.0.is_finite() && r.x.is_finite() { at.0 - r.x } else { 0.0 };
+                        let gy = if at.1.is_finite() && r.y.is_finite() { at.1 - r.y } else { 0.0 };
+                        (gx, gy)
+                    });
                 let payload = match seen.tree.value(&node, Field::DragPayload) {
                     Some(Bound::Text(s)) => s.clone(),
                     _ => String::new(),
@@ -1587,7 +1590,8 @@ impl Input {
                 }
                 self.pointer.press = match (hit.control, index.get(&hit.node)) {
                     (Control::Slider, Some(Node::Slider(slider))) => {
-                        let value = placed_rect(seen.rendered, &hit.node).and_then(|rect| slider_value(slider, rect, at.0));
+                        let value = hit::to_local(seen.rendered, &hit.node, at)
+                            .and_then(|(rect, local_at)| slider_value(slider, rect, local_at.0));
                         value.and_then(|value| {
                             if let Some(held) = owners.commands.refuses_change(seen.tree, &hit.node) {
                                 said.push(held);
@@ -1688,10 +1692,11 @@ impl Input {
                 let (surface_x, surface_y) = sanitize_surface_coords(at);
                 let (over_surface, hit_target) =
                     hit::pointer_hit(seen.rendered, seen.laid, seen.tree, seen.theme, seen.k(), at, self.session.as_ref());
-                let rect = placed_rect(seen.rendered, node);
-                let (x, y, local_x, local_y, width, height) = match rect {
-                    Some(r) => {
-                        let (x, y, lx, ly, w, h) = compute_local_coords(at, r);
+                let local_rect = hit::placed_for(seen.rendered, node)
+                    .and_then(|p| p.screen_to_local.map(|inv| (p.rect, inv.transform_point(at))));
+                let (x, y, local_x, local_y, width, height) = match local_rect {
+                    Some((r, local_at)) => {
+                        let (x, y, lx, ly, w, h) = compute_local_coords(local_at, r);
                         (fin(x), fin(y), fin(lx), fin(ly), fin(w), fin(h))
                     }
                     None => (
@@ -1721,7 +1726,7 @@ impl Input {
                 *last_at = at;
                 *last_modifiers = modifiers;
                 *last_payload = payload.clone();
-                if rect.is_none() {
+                if local_rect.is_none() {
                     return Vec::new();
                 }
                 return owners.commands.activate_pointer_move(
@@ -1809,7 +1814,9 @@ impl Input {
                 if let Some(held) = owners.commands.refuses_change(seen.tree, node) {
                     return vec![held];
                 }
-                if let Some(value) = placed_rect(seen.rendered, node).and_then(|rect| slider_value(slider, rect, at.0)) {
+                if let Some(value) = hit::to_local(seen.rendered, node, at)
+                    .and_then(|(rect, local_at)| slider_value(slider, rect, local_at.0))
+                {
                     let next_val = InputValue::Number(NumberValue { value: fin(value) });
                     let changed = owners.drafts.get(surface, node) != Some(&next_val);
                     owners.drafts.set(surface, node, next_val);
@@ -1835,8 +1842,10 @@ impl Input {
                         *max_scroll = bar.max_scroll;
                     }
                     let laid_node = &seen.laid.nodes[idx];
-                    if let Some(max) = laid_node.max_scroll {
-                        let pointer_axis = if *vertical { at.1 } else { at.0 };
+                    if let Some(max) = laid_node.max_scroll
+                        && let Some((_, local_at)) = hit::to_local(seen.rendered, node, at)
+                    {
+                        let pointer_axis = if *vertical { local_at.1 } else { local_at.0 };
                         let new_off = crate::render::scrollbar_drag_offset(
                             pointer_axis,
                             *grab_offset,
@@ -1941,9 +1950,11 @@ impl Input {
             let (surface_x, surface_y) = sanitize_surface_coords(at);
             let (over_surface, hit_target) =
                 hit::pointer_hit(seen.rendered, seen.laid, seen.tree, seen.theme, seen.k(), at, self.session.as_ref());
-            let (x, y, local_x, local_y, width, height) = match placed_rect(seen.rendered, &node) {
-                Some(rect) => {
-                    let (x, y, lx, ly, w, h) = compute_local_coords(at, rect);
+            let (x, y, local_x, local_y, width, height) = match hit::placed_for(seen.rendered, &node)
+                .and_then(|p| p.screen_to_local.map(|inv| (p.rect, inv.transform_point(at))))
+            {
+                Some((rect, local_at)) => {
+                    let (x, y, lx, ly, w, h) = compute_local_coords(local_at, rect);
                     (fin(x), fin(y), fin(lx), fin(ly), fin(w), fin(h))
                 }
                 None => (
@@ -2243,13 +2254,14 @@ fn wheel(
         if let Some(node) = index.get(&laid_node.id).copied()
             && let Some(CommandRef::Id(cmd)) = node_on_wheel(node)
         {
-            let Some(rect) = placed_rect(seen.rendered, &laid_node.id) else {
+            let Some((rect, local_at)) = hit::to_local(seen.rendered, &laid_node.id, at) else {
                 return Vec::new();
             };
             return owners.commands.activate_wheel(
                 &laid_node.id,
                 &cmd.id,
                 at,
+                local_at,
                 rect,
                 f64::from(delta.0),
                 f64::from(delta.1),
