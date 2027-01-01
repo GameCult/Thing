@@ -16,6 +16,101 @@ use crate::{
 pub const GPU_INSTANCE_FLAG_SHADOW: u32 = 1 << 0;
 /// Marks a radial gradient (`gradient = [cx, cy, radius, 0.0]`); unset for linear (`[x0, y0, x1, y1]`).
 pub const GPU_INSTANCE_FLAG_RADIAL_GRADIENT: u32 = 1 << 1;
+/// Marks synthetic faux-bold on `HbGpuDraw` (`stroke_width` holds `faux_bold_em`).
+pub const GPU_INSTANCE_FLAG_FAUX_BOLD: u32 = 1 << 2;
+
+/// Packed `#[repr(C)]` GPU buffer structs matching `shaders/hbgpu.wgsl` byte-for-byte.
+pub mod packed {
+    use bytemuck::{Pod, Zeroable};
+
+    use super::GpuInstance;
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+    pub struct GpuGlobals {
+        pub logical_viewport: [f32; 2],
+        pub phys_viewport: [f32; 2],
+        pub dpr: f32,
+        pub is_srgb: u32,
+        pub _pad0: u32,
+        pub _pad1: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+    pub struct GpuClipEntry {
+        pub rect: [f32; 4],
+        pub radii: [f32; 4],
+        pub inv_abcd: [f32; 4],
+        pub inv_txty: [f32; 2],
+        pub parent: i32,
+        pub _pad: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+    pub struct GpuInstanceData {
+        pub bounds: [f32; 4],
+        pub radii: [f32; 4],
+        pub xform_abcd: [f32; 4],
+        pub xform_txty: [f32; 2],
+        pub opacity: f32,
+        pub stroke_width: f32,
+        pub color: [f32; 4],
+        pub gradient: [f32; 4],
+        pub shadow_blur_px: f32,
+        pub atlas_offset: u32,
+        pub flags: u32,
+        pub data_offset: u32,
+        pub data_len: u32,
+        pub clip_id: i32,
+        pub _pad0: u32,
+        pub _pad1: u32,
+    }
+
+    impl GpuInstanceData {
+        pub fn from_instance(inst: GpuInstance, clip_id: i32) -> Self {
+            Self {
+                bounds: inst.bounds,
+                radii: inst.radii,
+                xform_abcd: [
+                    inst.transform.a,
+                    inst.transform.b,
+                    inst.transform.c,
+                    inst.transform.d,
+                ],
+                xform_txty: [inst.transform.tx, inst.transform.ty],
+                opacity: inst.opacity,
+                stroke_width: inst.stroke_width,
+                color: inst.color,
+                gradient: inst.gradient,
+                shadow_blur_px: inst.shadow_blur_px,
+                atlas_offset: inst.atlas_offset,
+                flags: inst.flags,
+                data_offset: inst.data_offset,
+                data_len: inst.data_len,
+                clip_id,
+                _pad0: 0,
+                _pad1: 0,
+            }
+        }
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+    pub struct GpuStopData {
+        pub color: [f32; 4],
+        pub offset: f32,
+        pub _pad: [u32; 3],
+    }
+
+    const _: () = {
+        assert!(std::mem::size_of::<GpuGlobals>() == 32);
+        assert!(std::mem::size_of::<GpuClipEntry>() == 64);
+        assert!(std::mem::size_of::<GpuInstanceData>() == 128);
+        assert!(std::mem::size_of::<GpuStopData>() == 32);
+    };
+}
 
 const Q2_TARGET_HALF: f64 = 4000.0;
 const ARC_HANDLE_PAD: f64 = 1.16;

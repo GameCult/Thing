@@ -4,6 +4,7 @@
 
 const GPU_INSTANCE_FLAG_SHADOW: u32 = 1u;
 const GPU_INSTANCE_FLAG_RADIAL_GRADIENT: u32 = 2u;
+const GPU_INSTANCE_FLAG_FAUX_BOLD: u32 = 4u;
 
 const HB_GPU_UNITS_PER_EM: f32 = 4.0;
 const HB_GPU_INV_UNITS: f32 = 1.0 / 4.0;
@@ -925,6 +926,10 @@ fn vs_hbgpu(
 
     var bmin = inst.bounds.xy;
     var bmax = inst.bounds.zw;
+    if ((inst.flags & GPU_INSTANCE_FLAG_FAUX_BOLD) != 0u && inst.stroke_width > 0.0) {
+        bmin.x = bmin.x - inst.stroke_width * 0.5;
+        bmax.x = bmax.x + inst.stroke_width;
+    }
     if ((inst.flags & GPU_INSTANCE_FLAG_SHADOW) != 0u && inst.shadow_blur_px > 0.0) {
         let a = inst.xform_abcd.x;
         let b = inst.xform_abcd.y;
@@ -1010,6 +1015,7 @@ fn fs_hbgpu_draw(in: HbGpuOut) -> @location(0) vec4<f32> {
     let sigma_phys = max(inst.shadow_blur_px * 0.5, 0.25) * globals.dpr;
     let ems_per_px_msaa = 1.0 / pixels_per_em;
     let msaa_t = select(0.0, smoothstep(16.0, 8.0, ppem), do_msaa);
+    let do_faux_bold = !do_shadow_blur && ((inst.flags & GPU_INSTANCE_FLAG_FAUX_BOLD) != 0u) && (inst.stroke_width > 0.0);
 
     var cov: f32 = 0.0;
     for (var i: i32 = 0; i < tap_count; i = i + 1) {
@@ -1024,7 +1030,14 @@ fn fs_hbgpu_draw(in: HbGpuOut) -> @location(0) vec4<f32> {
             offset_em = ems_per_px_msaa * HB_SLUG_OFFSETS[msaa_idx];
             tap_w = select(0.25 * msaa_t, 1.0 - msaa_t, i == 0);
         }
-        let tap_cov = _hb_gpu_slug_single(in.render_coord + offset_em, eval_pixels_per_em, inst.atlas_offset);
+        let sample_rc = in.render_coord + offset_em;
+        var tap_cov = _hb_gpu_slug_single(sample_rc, eval_pixels_per_em, inst.atlas_offset);
+        if (do_faux_bold) {
+            tap_cov = max(
+                tap_cov,
+                _hb_gpu_slug_single(sample_rc - vec2<f32>(inst.stroke_width, 0.0), eval_pixels_per_em, inst.atlas_offset),
+            );
+        }
         cov = cov + tap_cov * tap_w;
     }
 

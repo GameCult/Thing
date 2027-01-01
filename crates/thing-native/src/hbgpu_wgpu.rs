@@ -10,14 +10,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
-use bytemuck::{Pod, Zeroable};
 use thing_core::layout::Rect;
 use thing_core::render::RenderIr;
 use thing_core::theme::{Theme, fallback as fallback_color};
+use thing_hbgpu::packed::{GpuClipEntry, GpuGlobals, GpuInstanceData, GpuStopData};
 use thing_hbgpu::{
     AtlasConfig, AtlasDelta, AtlasError, AtlasLayout, AtlasTexelFormat, CompileError,
     CompiledFrame, GpuBatchKind, GpuFrame, GpuFrameCompiler, GpuInstance, HbGpuAtlas,
-    HbGpuEncoder, HbGpuMeasure,
+    HbGpuEncoder, HbGpuMeasure, UI_SHADER_WGSL,
 };
 
 use crate::commands::{EmbedEvent, ImageCache, rgba_to_f32};
@@ -175,57 +175,6 @@ pub(crate) fn next_atlas_config(
     })
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Pod, Zeroable)]
-pub struct Globals {
-    pub logical_viewport: [f32; 2],
-    pub phys_viewport: [f32; 2],
-    pub dpr: f32,
-    pub is_srgb: u32,
-    pub _pad0: u32,
-    pub _pad1: u32,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Pod, Zeroable)]
-pub struct GpuClipEntry {
-    pub rect: [f32; 4],
-    pub radii: [f32; 4],
-    pub inv_abcd: [f32; 4],
-    pub inv_txty: [f32; 2],
-    pub parent: i32,
-    pub _pad: u32,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Pod, Zeroable)]
-pub struct GpuInstanceData {
-    pub bounds: [f32; 4],
-    pub radii: [f32; 4],
-    pub xform_abcd: [f32; 4],
-    pub xform_txty: [f32; 2],
-    pub opacity: f32,
-    pub stroke_width: f32,
-    pub color: [f32; 4],
-    pub gradient: [f32; 4],
-    pub shadow_blur_px: f32,
-    pub atlas_offset: u32,
-    pub flags: u32,
-    pub data_offset: u32,
-    pub data_len: u32,
-    pub clip_id: i32,
-    pub _pad0: u32,
-    pub _pad1: u32,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Pod, Zeroable)]
-pub struct GpuStopData {
-    pub color: [f32; 4],
-    pub offset: f32,
-    pub _pad: [u32; 3],
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum RenderBatchKind {
     Rect,
@@ -344,19 +293,19 @@ impl HbGpuWgpuRenderer {
     ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("hbgpu.wgsl"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("hbgpu.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(UI_SHADER_WGSL.into()),
         });
 
         let globals_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("hbgpu_globals"),
-            size: std::mem::size_of::<Globals>() as u64,
+            size: std::mem::size_of::<GpuGlobals>() as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         queue.write_buffer(
             &globals_buf,
             0,
-            bytemuck::bytes_of(&Globals {
+            bytemuck::bytes_of(&GpuGlobals {
                 logical_viewport: [1.0, 1.0],
                 phys_viewport: [1.0, 1.0],
                 dpr: 1.0,
@@ -729,7 +678,7 @@ impl HbGpuWgpuRenderer {
         queue.write_buffer(
             &self.globals_buf,
             0,
-            bytemuck::bytes_of(&Globals {
+            bytemuck::bytes_of(&GpuGlobals {
                 logical_viewport: [logical_w, logical_h],
                 phys_viewport: [w_px as f32, h_px as f32],
                 dpr: dpr_safe,
@@ -1265,29 +1214,7 @@ fn transform_embed_rect(inst: &GpuInstance) -> Rect {
 }
 
 fn pack_instance(inst: GpuInstance, clip_id: i32) -> GpuInstanceData {
-    GpuInstanceData {
-        bounds: inst.bounds,
-        radii: inst.radii,
-        xform_abcd: [
-            inst.transform.a,
-            inst.transform.b,
-            inst.transform.c,
-            inst.transform.d,
-        ],
-        xform_txty: [inst.transform.tx, inst.transform.ty],
-        opacity: inst.opacity,
-        stroke_width: inst.stroke_width,
-        color: inst.color,
-        gradient: inst.gradient,
-        shadow_blur_px: inst.shadow_blur_px,
-        atlas_offset: inst.atlas_offset,
-        flags: inst.flags,
-        data_offset: inst.data_offset,
-        data_len: inst.data_len,
-        clip_id,
-        _pad0: 0,
-        _pad1: 0,
-    }
+    GpuInstanceData::from_instance(inst, clip_id)
 }
 
 #[cfg(test)]
