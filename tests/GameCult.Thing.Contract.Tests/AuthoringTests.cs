@@ -1777,7 +1777,7 @@ public sealed class AuthoringTests
         var replyIdx = decodedSent.FindIndex(f => f is AdmitContractWsFrame ac && ac.SchemaName == CommandResult.SchemaName);
         Assert.That(replyIdx, Is.EqualTo(7), "CommandResult reply must be dequeued ahead of all 255 queued telemetry frames");
 
-        // 4. Byte-bounded 16 MiB cap closes slow consumer with 1008 PolicyViolation ("Slow consumer").
+        // 4. Byte-bounded 16 MiB cap closes slow consumer with 1008 PolicyViolation ("Slow consumer") without Abort/RST.
         using var byteCapWs = new PolicyCloseTrackingWebSocket(slowSendDelayMs: 60);
         var byteCapTask = provider.ServeAsync(byteCapWs, cts.Token);
         // Trigger SendAsync #7 (60ms slow send) before bursting 20 MiB (> 16 MiB cap).
@@ -1794,7 +1794,57 @@ public sealed class AuthoringTests
         await byteCapTask;
         Assert.That(byteCapWs.ClosedStatus, Is.EqualTo(WebSocketCloseStatus.PolicyViolation));
         Assert.That(byteCapWs.ClosedReason, Is.EqualTo("Slow consumer"));
-        Assert.That(byteCapWs.WasAborted, Is.True);
+        Assert.That(byteCapWs.WasAborted, Is.False, "clean CloseOutputAsync must NOT immediately Abort() with TCP RST");
+
+        // 5. Live ClientWebSocket slow consumer receives 1008 PolicyViolation ("Slow consumer") over HttpListener.
+        using var liveSlowClient = new ClientWebSocket();
+        await liveSlowClient.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/ws/"), cts.Token);
+        for (var i = 0; i < 6; i++)
+        {
+            await ReceiveBinaryAsync(liveSlowClient, cts.Token);
+        }
+        for (var i = 0; i < 4; i++)
+        {
+            var payload = new byte[5 * 1024 * 1024];
+            payload[0] = (byte)(i + 10);
+            await provider.EmitAsync(blobRef, new BigBlobTelemetry { Data = payload }, cts.Token);
+        }
+        var slowCloseBuf = new byte[64 * 1024];
+        WebSocketReceiveResult? slowCloseRes = null;
+        for (var i = 0; i < 16; i++)
+        {
+            WebSocketReceiveResult res;
+            do
+            {
+                res = await liveSlowClient.ReceiveAsync(new ArraySegment<byte>(slowCloseBuf), cts.Token);
+            }
+            while (!res.EndOfMessage && res.MessageType != WebSocketMessageType.Close);
+
+            if (res.MessageType == WebSocketMessageType.Close)
+            {
+                slowCloseRes = res;
+                break;
+            }
+        }
+        Assert.That(slowCloseRes, Is.Not.Null);
+        Assert.That(slowCloseRes!.CloseStatus, Is.EqualTo(WebSocketCloseStatus.PolicyViolation));
+        Assert.That(slowCloseRes.CloseStatusDescription, Is.EqualTo("Slow consumer"));
+
+        // 6. _replyQueue cap (MaxReplyQueueCapacity = 64) closes stalled session with 1008 PolicyViolation.
+        using var replyCapWs = new PolicyCloseTrackingWebSocket(slowSendDelayMs: 60);
+        var replyCapTask = provider.ServeAsync(replyCapWs, cts.Token);
+        Assert.That(
+            await provider.EmitAsync(hostRef, new HostTelemetry { CpuPct = 777, StatusLabel = "stall-reply" }, cts.Token),
+            Is.True);
+        await replyCapWs.SendGateEntered.WaitAsync(cts.Token);
+        for (var i = 0; i < 65; i++)
+        {
+            replyCapWs.PushInbound(wireInv);
+        }
+        await replyCapTask;
+        Assert.That(replyCapWs.ClosedStatus, Is.EqualTo(WebSocketCloseStatus.PolicyViolation));
+        Assert.That(replyCapWs.ClosedReason, Is.EqualTo("Slow consumer"));
+        Assert.That(replyCapWs.WasAborted, Is.False);
 
         replyWs.Abort();
         await replySessionTask;

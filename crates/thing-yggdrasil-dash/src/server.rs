@@ -141,22 +141,24 @@ impl ClientHub {
             .unwrap_or_else(|e| e.into_inner());
         for (&id, entry) in guard.iter() {
             for frame in frames {
-                let cur_bytes = entry.queued_bytes.load(Ordering::Acquire);
-                if cur_bytes.saturating_add(frame.len()) > MAX_CLIENT_QUEUE_BYTES {
+                let frame_len = frame.len();
+                let prev_bytes = entry.queued_bytes.fetch_add(frame_len, Ordering::AcqRel);
+                if prev_bytes.saturating_add(frame_len) > MAX_CLIENT_QUEUE_BYTES {
+                    entry.queued_bytes.fetch_sub(frame_len, Ordering::AcqRel);
                     entry.slow_consumer.store(true, Ordering::Release);
                     drop_ids.push(id);
                     break;
                 }
                 match entry.tx.try_send(frame.clone()) {
-                    Ok(()) => {
-                        entry.queued_bytes.fetch_add(frame.len(), Ordering::AcqRel);
-                    }
+                    Ok(()) => {}
                     Err(TrySendError::Full(_)) => {
+                        entry.queued_bytes.fetch_sub(frame_len, Ordering::AcqRel);
                         entry.slow_consumer.store(true, Ordering::Release);
                         drop_ids.push(id);
                         break;
                     }
                     Err(TrySendError::Disconnected(_)) => {
+                        entry.queued_bytes.fetch_sub(frame_len, Ordering::AcqRel);
                         drop_ids.push(id);
                         break;
                     }
