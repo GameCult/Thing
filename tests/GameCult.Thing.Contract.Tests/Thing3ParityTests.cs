@@ -464,17 +464,8 @@ public sealed class Thing3ParityTests
 
             foreach (var m in entry.Members)
             {
-                // cultgen omits System.Nullable<> for Option<ImmutableArray<T>> in catalog-members.tsv;
-                // CultDocumentRegistry emits the full .NET CLR type name.
-                var typeName = m.TypeName;
-                if (typeName.StartsWith("System.Nullable<System.Collections.Immutable.ImmutableArray<", StringComparison.Ordinal)
-                    && typeName.EndsWith(">", StringComparison.Ordinal))
-                {
-                    typeName = typeName.Substring("System.Nullable<".Length, typeName.Length - "System.Nullable<".Length - 1);
-                }
-
                 actualRows.Add(
-                    $"{docTypeConst}\t{schemaConst}\t{entry.SchemaVersion}\t{m.Slot}\t{m.MemberName}\t{typeName}\t"
+                    $"{docTypeConst}\t{schemaConst}\t{entry.SchemaVersion}\t{m.Slot}\t{m.MemberName}\t{m.TypeName}\t"
                     + $"{(m.IsReference ? "true" : "false")}\t{(m.IsMany ? "true" : "false")}\t{m.TargetSchemaName ?? ""}\t{(m.IsName ? "true" : "false")}\t{m.IndexAlias ?? ""}");
             }
         }

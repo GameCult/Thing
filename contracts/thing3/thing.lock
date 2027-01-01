@@ -361,7 +361,7 @@
           "wire_type": "option<immutable_array<ref:StyleClass>>",
           "nullable": true,
           "default": "Null",
-          "catalog_type_name": "System.Collections.Immutable.ImmutableArray<GameCult.Thing.Contract.StyleClass>",
+          "catalog_type_name": "System.Nullable<System.Collections.Immutable.ImmutableArray<GameCult.Thing.Contract.StyleClass>>",
           "domain": null
         }
       },
@@ -4831,7 +4831,7 @@
                   "wire_type": "option<immutable_array<ref:PlotSeries>>",
                   "nullable": true,
                   "default": "Null",
-                  "catalog_type_name": "System.Collections.Immutable.ImmutableArray<GameCult.Thing.Contract.PlotSeries>",
+                  "catalog_type_name": "System.Nullable<System.Collections.Immutable.ImmutableArray<GameCult.Thing.Contract.PlotSeries>>",
                   "domain": null
                 }
               },
@@ -7505,7 +7505,7 @@
           "wire_type": "option<immutable_array<ref:PlotSeries>>",
           "nullable": true,
           "default": "Null",
-          "catalog_type_name": "System.Collections.Immutable.ImmutableArray<GameCult.Thing.Contract.PlotSeries>",
+          "catalog_type_name": "System.Nullable<System.Collections.Immutable.ImmutableArray<GameCult.Thing.Contract.PlotSeries>>",
           "domain": null
         }
       },

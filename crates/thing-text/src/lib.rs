@@ -987,6 +987,10 @@ impl<B: FontBackend> TextEngine<B> {
         })
     }
 
+    /// Shape a truncated line ending with `U+2026` ("…").
+    ///
+    /// When `max_w < advance("…")` (too narrow to fit even the ellipsis glyph), emits a 0-width
+    /// empty-runs line with preserved `line_height` so ellipsis text never overflows `wrap_width`.
     #[allow(clippy::too_many_arguments)]
     fn build_ellipsized_line(
         &mut self,
@@ -1507,7 +1511,6 @@ impl<B: FontBackend> Measure for TextEngine<B> {
                     None,
                 );
                 if *ellipsis
-                    && !*wrap
                     && let Avail::Definite(w) = room
                     && w.is_finite()
                 {

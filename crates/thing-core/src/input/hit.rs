@@ -160,7 +160,7 @@ pub(super) fn node_claims_surface(
             || c.tooltip.is_some()
             || c.drag.is_some()
             || c.cursor != CursorIcon::Default
-    }) || class_base.is_some_and(|cb| cb.cursor.is_some())
+    }) || class_base.is_some_and(|cb| cb.cursor.is_some_and(|cur| cur != CursorIcon::Default))
         || tooltip_node(node).is_some()
     {
         return true;

@@ -1204,6 +1204,53 @@ impl<'a, 'p> Painter<'a, 'p> {
         border_stroke(self.tree, &b.common.id, b.paint.border.as_ref()?, self.k)
     }
 
+    fn resolve_node_opacity(
+        &mut self,
+        id: &str,
+        common: Option<&thing_contract::NodeCommon>,
+        class_base: Option<&'a thing_contract::StyleOverride>,
+        override_op: Option<f32>,
+    ) -> f32 {
+        if let Some(op) = override_op {
+            return op;
+        }
+        let default_opacity = ValOpacity::Const(thing_contract::ValOpacityConst {
+            value: thing_contract::Opacity::try_new(1.0).expect("1.0"),
+        });
+        match common {
+            Some(c) if c.opacity != default_opacity => self.resolve_own_opacity(id, &c.opacity),
+            _ => match class_base.and_then(|cb| cb.opacity) {
+                Some(v) => {
+                    let raw = v.get();
+                    let f = raw as f32;
+                    if raw.is_finite() && f.is_finite() && (0.0..=1.0).contains(&raw) {
+                        if f == 0.0 { 0.0 } else { f }
+                    } else {
+                        self.style_invalid(id, "opacity");
+                        1.0
+                    }
+                }
+                None => 1.0,
+            },
+        }
+    }
+
+    fn resolve_node_text_color(
+        &mut self,
+        id: &str,
+        parent_color: Option<Rgba>,
+        class_base: Option<&'a thing_contract::StyleOverride>,
+        override_color: Option<&'a thing_contract::ColorRef>,
+    ) -> Option<Rgba> {
+        if let Some(c) = override_color {
+            Some(self.static_color(id, c))
+        } else if let Some(c) = class_base.and_then(|cb| cb.text_color.as_ref()) {
+            Some(self.static_color(id, c))
+        } else {
+            parent_color
+        }
+    }
+
     fn resolve_own_opacity(&mut self, id: &str, op: &ValOpacity) -> f32 {
         match self.tree.resolve_opacity(id, op) {
             ResolvedVal::Missing => 1.0,
@@ -1376,28 +1423,8 @@ impl<'a, 'p> Painter<'a, 'p> {
 
         let (class_base, merged) = self.resolve_node_style_for(&laid.id, node);
         let parent_opacity = parent.map_or(1.0, |p| self.effective_opacity[p]);
-        let default_opacity = ValOpacity::Const(thing_contract::ValOpacityConst {
-            value: thing_contract::Opacity::try_new(1.0).expect("1.0"),
-        });
-        let own_opacity = match merged.opacity {
-            Some(op) => op,
-            None => match node.and_then(common) {
-                Some(c) if c.opacity != default_opacity => self.resolve_own_opacity(&laid.id, &c.opacity),
-                _ => match class_base.and_then(|cb| cb.opacity) {
-                    Some(v) => {
-                        let raw = v.get();
-                        let f = raw as f32;
-                        if raw.is_finite() && f.is_finite() && (0.0..=1.0).contains(&raw) {
-                            if f == 0.0 { 0.0 } else { f }
-                        } else {
-                            self.style_invalid(&laid.id, "opacity");
-                            1.0
-                        }
-                    }
-                    None => 1.0,
-                },
-            },
-        };
+        let own_opacity =
+            self.resolve_node_opacity(&laid.id, node.and_then(common), class_base, merged.opacity);
         let effective = (parent_opacity * own_opacity).clamp(0.0, 1.0);
         self.effective_opacity[i] = effective;
 
@@ -1405,13 +1432,12 @@ impl<'a, 'p> Painter<'a, 'p> {
             (_, Some(Node::Overlay(_) | Node::Button(_) | Node::TextInput(_) | Node::Select(_))) | (None, _) => None,
             (Some(p), _) => self.inherited_text_color[p],
         };
-        let node_text_color = if let Some(c) = merged.text_color {
-            Some(self.static_color(&laid.id, c))
-        } else if let Some(c) = class_base.and_then(|cb| cb.text_color.as_ref()) {
-            Some(self.static_color(&laid.id, c))
-        } else {
-            base_inherited
-        };
+        let node_text_color = self.resolve_node_text_color(
+            &laid.id,
+            base_inherited,
+            class_base,
+            merged.text_color,
+        );
         self.inherited_text_color[i] = node_text_color;
 
         let rect = self.logical(laid.rect, node_shift);
@@ -1707,14 +1733,18 @@ impl<'a, 'p> Painter<'a, 'p> {
             safe_shift_add(self.node_shift[i].0, delta.0).0,
             safe_shift_add(self.node_shift[i].1, delta.1).0,
         );
+        let class_base = node
+            .and_then(common)
+            .and_then(|c| c.style_class.as_deref())
+            .and_then(|name| self.style_map.get(name).copied())
+            .and_then(|sc| sc.base.as_ref());
         let parent_opacity = if i == src_idx {
             1.0
         } else {
             parent.map_or(1.0, |p| self.effective_opacity[p])
         };
-        let own_opacity = node
-            .and_then(common)
-            .map_or(1.0, |c| self.resolve_own_opacity(&laid.id, &c.opacity));
+        let own_opacity =
+            self.resolve_node_opacity(&laid.id, node.and_then(common), class_base, None);
         let effective = (parent_opacity * own_opacity).clamp(0.0, 1.0);
         self.effective_opacity[i] = effective;
 
@@ -1724,7 +1754,8 @@ impl<'a, 'p> Painter<'a, 'p> {
             | (_, None, _) => None,
             (false, Some(p), _) => self.inherited_text_color[p],
         };
-        self.inherited_text_color[i] = base_inherited;
+        let node_text_color = self.resolve_node_text_color(&laid.id, base_inherited, class_base, None);
+        self.inherited_text_color[i] = node_text_color;
 
         let rect = self.logical(laid.rect, shift);
         let control = laid.control.map(|c| LaidControl { content: self.logical(c.content, shift) });
@@ -1747,12 +1778,8 @@ impl<'a, 'p> Painter<'a, 'p> {
             false
         };
 
-        let class_base = common(node)
-            .and_then(|c| c.style_class.as_deref())
-            .and_then(|name| self.style_map.get(name).copied())
-            .and_then(|sc| sc.base.as_ref());
         let merged = MergedOverride::default();
-        let (box_radii, box_border_width) = self.paint(node, rect, control, text, class_base, &merged, base_inherited);
+        let (box_radii, box_border_width) = self.paint(node, rect, control, text, class_base, &merged, node_text_color);
         let (clip_pushed, ir_clip_pushed) = if let (Some(padding), Node::Box(_)) = (laid.clip, node) {
             let clip = self.logical(padding, shift);
             let radii = box_radii.unwrap_or(CornerRadii::ZERO).inset(box_border_width);

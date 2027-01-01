@@ -13,18 +13,18 @@
 use std::sync::{Arc, Mutex};
 
 use thing_contract::authoring::{
-    Ui, box_, button, col, drag, fr, grid, hex, path, px, text,
+    Ui, box_, button, col, drag, fr, grid, hex, param, path, px, repeat, rgba, text, use_,
 };
 use thing_contract::*;
 use thing_core::diagnostic::Code;
 use thing_core::input::{CursorShape, InputEvent, Key, Modifiers, PointerButton};
 use thing_core::layout::{Avail, Constraint, FontId, Glyph, Leaf, Measure, Run, TextLayout, TextLine, TextRequest};
 use thing_core::port::{Address, StateValue};
-use thing_core::render::{FillPaint, RenderOp, validate};
+use thing_core::render::{FillPaint, GradientKind as IrGradientKind, RenderOp, validate};
 use thing_core::resolve::{Limits, resolve};
 use thing_core::time::Timestamp;
 use thing_core::{Config, Core, FrameInput, Ports};
-use thing_testkit::build::{path as mpath, ver};
+use thing_testkit::build::{path as mpath, seg, ver};
 use thing_testkit::ids::SeqIds;
 use thing_testkit::measure::FixedMeasure;
 use thing_testkit::mem_state::MemState;
@@ -638,4 +638,244 @@ fn text_ellipsis_plumbing_and_bounded_grid_column() {
         .flatten()
         .collect();
     assert_eq!(text_glyph_ids.last().copied(), Some('…' as u32));
+}
+
+#[test]
+fn drag_ghost_inherits_style_class_base_opacity_and_text_color() {
+    let c_ghost_text = rgba_c(210, 80, 90, 255);
+    let mut state = MemState::new();
+
+    let src = box_()
+        .id("ghost_src")
+        .size(px(80.0), px(32.0))
+        .style_class("ghost_cls")
+        .bg(hex("#202030"))
+        .drag(drag("item", CMD_DROP).threshold_px(2.0))
+        .child(text("ghost").id("ghost_lbl"));
+
+    let doc = Ui::surface(PROVIDER, "h3b_ghost", ver(1), "H3b Ghost StyleClass")
+        .command(CMD_DROP, DRAG_EVENT_SCHEMA, Vec::<String>::new())
+        .style_class("ghost_cls", |sc| {
+            sc.opacity(0.5).text_color(cref(c_ghost_text))
+        })
+        .root(col().size(px(300.0), px(200.0)).child(src))
+        .build();
+
+    let (mut core, mut ids) = setup_core(&doc, &mut state);
+    let base_out = core.frame(frame_at(100, vec![]), Ports { state: &mut state, ids: &mut ids });
+    assert!(base_out.diagnostics.is_empty(), "{:?}", base_out.diagnostics);
+    let base_ops_len = base_out.ir.ops.len();
+
+    let drag_out = core.frame(
+        frame_at(
+            120,
+            vec![
+                InputEvent::PointerDown { at: (20.0, 16.0), button: PointerButton::Primary, modifiers: Modifiers::default() },
+                InputEvent::PointerMove { at: (60.0, 60.0), buttons: 1, modifiers: Modifiers::default() },
+            ],
+        ),
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    assert!(drag_out.diagnostics.is_empty(), "{:?}", drag_out.diagnostics);
+    assert_eq!(validate(&drag_out.ir), Ok(()));
+    assert!(
+        drag_out.ir.ops.len() > base_ops_len,
+        "expected ghost pass ops appended after main tree"
+    );
+    let ghost_ops = &drag_out.ir.ops[base_ops_len..];
+    assert!(
+        ghost_ops
+            .iter()
+            .any(|op| matches!(op, RenderOp::OpacityPush { alpha } if (*alpha - 0.5).abs() < 1e-4)),
+        "ghost pass must inherit StyleClass.base opacity 0.5; ghost_ops={ghost_ops:?}"
+    );
+    assert!(
+        ghost_ops
+            .iter()
+            .any(|op| matches!(op, RenderOp::Text { color, .. } if *color == c_ghost_text)),
+        "ghost pass child text must inherit StyleClass.base text_color; ghost_ops={ghost_ops:?}"
+    );
+}
+
+#[test]
+fn unknown_style_class_detected_inside_repeat_and_tooltip_node() {
+    let state = MemState::new();
+    let limits = Limits::default();
+
+    let rep_doc = Ui::surface(PROVIDER, "h3b_unk_rep", ver(1), "Unknown Repeat")
+        .root(
+            repeat(
+                CollectionSource::Records(RecordsSource {
+                    provider: Some(PROVIDER.into()),
+                    schema: SCHEMA.into(),
+                    key_prefix: "row:".into(),
+                }),
+                mpath(&["Id"]),
+                box_().id("row_item").style_class("missing_repeat"),
+            )
+            .id("rep"),
+        )
+        .build();
+    let rep_res = resolve(&rep_doc, &state, &limits);
+    assert!(
+        rep_res.diagnostics.iter().any(|d| d.code == Code::StyleValueInvalid && d.detail.contains("missing_repeat")),
+        "expected StyleValueInvalid inside Repeat.template, got {:?}",
+        rep_res.diagnostics
+    );
+
+    let tip_doc = Ui::surface(PROVIDER, "h3b_unk_tip", ver(1), "Unknown Tooltip")
+        .root(
+            box_()
+                .id("host")
+                .size(px(40.0), px(40.0))
+                .tooltip_node(box_().id("tip_box").style_class("missing_tip")),
+        )
+        .build();
+    let tip_res = resolve(&tip_doc, &state, &limits);
+    assert!(
+        tip_res.diagnostics.iter().any(|d| d.code == Code::StyleValueInvalid && d.detail.contains("missing_tip")),
+        "expected StyleValueInvalid inside tooltip_node, got {:?}",
+        tip_res.diagnostics
+    );
+}
+
+#[test]
+fn use_composition_propagates_selected_style_class_and_ellipsis() {
+    let c_base = rgba_c(25, 35, 45, 255);
+    let c_sel = rgba_c(85, 175, 245, 255);
+    let mut state = MemState::new();
+    state.put_value(
+        addr("use_state"),
+        StateValue::Record(vec![("Sel".into(), StateValue::Bool(false))]),
+    );
+
+    let comp = Ui::composition(PROVIDER, "pill_comp", ver(1))
+        .param("cmd", ParamKind::Command)
+        .param("sel", ParamKind::Bool)
+        .body(
+            col().id("wrap").child(
+                button(
+                    param("cmd"),
+                    box_().size(px(80.0), px(30.0)).child(
+                        text("CompEllipsis")
+                            .id("inner_txt")
+                            .wrap(false)
+                            .max_lines(1)
+                            .ellipsis(true),
+                    ),
+                )
+                .id("inner_btn")
+                .style_class("use_pill")
+                .selected(param("sel")),
+            ),
+        )
+        .build();
+    state.put(PROVIDER, &comp);
+
+    let doc = Ui::surface(PROVIDER, "h3b_use", ver(1), "H3b Use")
+        .command(CMD_PING, EMPTY_PAYLOAD_SCHEMA, Vec::<String>::new())
+        .style_class("use_pill", |sc| {
+            sc.bg(cref(c_base)).radius(4.0).selected(|s| s.bg(cref(c_sel)))
+        })
+        .root(
+            use_(
+                CompositionRef {
+                    publisher: PROVIDER.into(),
+                    name: seg("pill_comp"),
+                    version: ver(1),
+                },
+                [],
+            )
+            .id("u1")
+            .style_class("use_pill")
+            .selected(bind_member("use_state", "Sel"))
+            .arg(
+                "cmd",
+                ArgValue::Command(CommandArg {
+                    command: CommandRef::Id(CommandIdRef { id: CMD_PING.into() }),
+                }),
+            )
+            .arg("sel", ArgValue::Bool(BoolArg { value: true })),
+        )
+        .build();
+
+    let resolved = resolve(&doc, &state, &Limits::default());
+    assert!(resolved.diagnostics.is_empty(), "{:?}", resolved.diagnostics);
+    let tree = resolved.tree.expect("resolved");
+    let Node::Box(root_box) = &tree.document().root else {
+        panic!("expected expanded Box root, got {:?}", tree.document().root);
+    };
+    assert_eq!(root_box.common.style_class.as_deref(), Some("use_pill"));
+    assert!(root_box.common.selected.is_some());
+    let Node::Button(inner_btn) = &root_box.children[0] else {
+        panic!("expected expanded Button child");
+    };
+    assert_eq!(inner_btn.common.style_class.as_deref(), Some("use_pill"));
+    assert_eq!(
+        inner_btn.common.selected,
+        Some(ValBool::Const(ValBoolConst { value: true }))
+    );
+    let Node::Box(btn_box) = &inner_btn.content[0] else {
+        panic!("expected Button inner Box");
+    };
+    assert!(matches!(&btn_box.children[0], Node::Text(t) if t.ellipsis == Some(true)));
+
+    // Also verify runtime :selected binding on the Use root container toggles paint with zero relayout.
+    let (mut core, mut ids) = setup_core(&doc, &mut state);
+    let out0 = core.frame(frame_at(100, vec![]), Ports { state: &mut state, ids: &mut ids });
+    assert!(has_rounded_rect_bg(&out0.ir, c_sel, 3.5));
+    let layouts = core.layout_count();
+
+    state.put_value(
+        addr("use_state"),
+        StateValue::Record(vec![("Sel".into(), StateValue::Bool(true))]),
+    );
+    let out1 = core.frame(frame_at(120, vec![]), Ports { state: &mut state, ids: &mut ids });
+    assert!(has_rounded_rect_bg(&out1.ir, c_sel, 3.5));
+    assert_eq!(core.layout_count(), layouts);
+}
+
+#[test]
+fn style_class_base_object_bounding_box_gradient() {
+    let mut state = MemState::new();
+    let fin = |v: f64| FiniteF64::try_new(v).unwrap();
+    let grad = StaticFillPaint::Gradient(StaticGradient {
+        gradient_kind: GradientKind::Linear(LinearGradient {
+            start_x: fin(0.0),
+            start_y: fin(0.0),
+            end_x: fin(1.0),
+            end_y: fin(1.0),
+            units: None,
+        }),
+        stops: vec![
+            StaticGradientStop { offset: fin(0.0), color: rgba(10, 20, 30, 255) },
+            StaticGradientStop { offset: fin(1.0), color: rgba(100, 120, 140, 255) },
+        ],
+    });
+
+    let doc = Ui::surface(PROVIDER, "h3b_grad", ver(1), "H3b OBB Gradient")
+        .style_class("obb_card", |sc| sc.bg(grad))
+        .root(box_().id("gbox").size(px(200.0), px(50.0)).style_class("obb_card"))
+        .build();
+
+    let (mut core, mut ids) = setup_core(&doc, &mut state);
+    let out = core.frame(frame_at(100, vec![]), Ports { state: &mut state, ids: &mut ids });
+    assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
+    assert_eq!(validate(&out.ir), Ok(()));
+
+    let kind = out
+        .ir
+        .ops
+        .iter()
+        .find_map(|op| match *op {
+            RenderOp::FillRect { fill: FillPaint::Gradient(g_idx), .. } => {
+                Some(out.ir.gradient(g_idx).unwrap().kind)
+            }
+            _ => None,
+        })
+        .expect("expected FillRect with Gradient from StyleClass.base");
+    assert_eq!(
+        kind,
+        IrGradientKind::Linear { start: (0.0, 0.0), end: (200.0, 50.0) }
+    );
 }
