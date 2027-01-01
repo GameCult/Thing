@@ -2487,8 +2487,9 @@ fn draggable_scrollbars_vertical_horizontal_track_click_cancel_blur_reconcile_es
         },
     );
     let scaled_v = thumbs_of(&f_scaled)[0];
+    let expected_v_bottom = v_start_y + 100.0 - Theme::std().scrollbar;
     assert!(
-        (scaled_v.y + scaled_v.h - (v_start_y + 100.0)).abs() < 1e-2,
+        (scaled_v.y + scaled_v.h - expected_v_bottom).abs() < 1e-2,
         "mid-drag scale change must refresh track/max_scroll so thumb reaches bottom: {:?}",
         scaled_v
     );

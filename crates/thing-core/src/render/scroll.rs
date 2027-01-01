@@ -62,40 +62,44 @@ pub fn scrollbar_geometry(
     {
         return ScrollbarGeometry::default();
     }
-    let vertical = (max_scroll.1 > 0.0 && max_scroll.1.is_finite())
+    let v_max = (max_scroll.1 > 0.0 && max_scroll.1.is_finite())
         .then_some(max_scroll.1 / k)
-        .filter(|&max_logical| max_logical > 0.0 && max_logical.is_finite())
-        .map(|max_logical| {
-            let (thumb_y, thumb_h) = thumb_span(padding_logical.y, padding_logical.h, max_logical, offset_dev.1 / k);
-            let track_x = padding_logical.x + padding_logical.w - thickness_logical;
-            ScrollbarBar {
-                vertical: true,
-                track_rect: Rect { x: track_x, y: padding_logical.y, w: thickness_logical, h: padding_logical.h },
-                thumb_rect: Rect { x: track_x, y: thumb_y, w: thickness_logical, h: thumb_h },
-                track_origin: padding_logical.y,
-                track_span: padding_logical.h,
-                thumb_origin: thumb_y,
-                thumb_span: thumb_h,
-                max_scroll: max_scroll.1,
-            }
-        });
-    let horizontal = (max_scroll.0 > 0.0 && max_scroll.0.is_finite())
+        .filter(|&max_logical| max_logical > 0.0 && max_logical.is_finite());
+    let h_max = (max_scroll.0 > 0.0 && max_scroll.0.is_finite())
         .then_some(max_scroll.0 / k)
-        .filter(|&max_logical| max_logical > 0.0 && max_logical.is_finite())
-        .map(|max_logical| {
-            let (thumb_x, thumb_w) = thumb_span(padding_logical.x, padding_logical.w, max_logical, offset_dev.0 / k);
-            let track_y = padding_logical.y + padding_logical.h - thickness_logical;
-            ScrollbarBar {
-                vertical: false,
-                track_rect: Rect { x: padding_logical.x, y: track_y, w: padding_logical.w, h: thickness_logical },
-                thumb_rect: Rect { x: thumb_x, y: track_y, w: thumb_w, h: thickness_logical },
-                track_origin: padding_logical.x,
-                track_span: padding_logical.w,
-                thumb_origin: thumb_x,
-                thumb_span: thumb_w,
-                max_scroll: max_scroll.0,
-            }
-        });
+        .filter(|&max_logical| max_logical > 0.0 && max_logical.is_finite());
+    let both_active = v_max.is_some() && h_max.is_some();
+    let v_track_span = if both_active { (padding_logical.h - thickness_logical).max(0.0) } else { padding_logical.h };
+    let h_track_span = if both_active { (padding_logical.w - thickness_logical).max(0.0) } else { padding_logical.w };
+
+    let vertical = v_max.map(|max_logical| {
+        let (thumb_y, thumb_h) = thumb_span(padding_logical.y, v_track_span, max_logical, offset_dev.1 / k);
+        let track_x = padding_logical.x + padding_logical.w - thickness_logical;
+        ScrollbarBar {
+            vertical: true,
+            track_rect: Rect { x: track_x, y: padding_logical.y, w: thickness_logical, h: v_track_span },
+            thumb_rect: Rect { x: track_x, y: thumb_y, w: thickness_logical, h: thumb_h },
+            track_origin: padding_logical.y,
+            track_span: v_track_span,
+            thumb_origin: thumb_y,
+            thumb_span: thumb_h,
+            max_scroll: max_scroll.1,
+        }
+    });
+    let horizontal = h_max.map(|max_logical| {
+        let (thumb_x, thumb_w) = thumb_span(padding_logical.x, h_track_span, max_logical, offset_dev.0 / k);
+        let track_y = padding_logical.y + padding_logical.h - thickness_logical;
+        ScrollbarBar {
+            vertical: false,
+            track_rect: Rect { x: padding_logical.x, y: track_y, w: h_track_span, h: thickness_logical },
+            thumb_rect: Rect { x: thumb_x, y: track_y, w: thumb_w, h: thickness_logical },
+            track_origin: padding_logical.x,
+            track_span: h_track_span,
+            thumb_origin: thumb_x,
+            thumb_span: thumb_w,
+            max_scroll: max_scroll.0,
+        }
+    });
     ScrollbarGeometry { vertical, horizontal }
 }
 
@@ -150,5 +154,35 @@ mod tests {
         let geom = scrollbar_geometry(padding, (200.0, 200.0), (tiny, tiny), (0.0, 0.0), 6.0, 2.0);
         assert_eq!(geom.vertical, None);
         assert_eq!(geom.horizontal, None);
+    }
+
+    #[test]
+    fn dual_scrollbars_shorten_tracks_by_thickness_to_avoid_corner_collision() {
+        let padding = Rect { x: 10.0, y: 20.0, w: 120.0, h: 80.0 };
+        let thickness = 6.0;
+
+        // Single-axis scroll keeps full track span.
+        let v_only = scrollbar_geometry(padding, (120.0, 80.0), (0.0, 100.0), (0.0, 100.0), thickness, 1.0);
+        let v_single = v_only.vertical.expect("vertical bar");
+        assert_eq!(v_only.horizontal, None);
+        assert_eq!(v_single.track_span, 80.0);
+        assert_eq!(v_single.track_rect.h, 80.0);
+
+        // Dual-axis scroll shortens each track by thickness and keeps thumbs out of bottom-right corner.
+        let both = scrollbar_geometry(padding, (120.0, 80.0), (200.0, 100.0), (200.0, 100.0), thickness, 1.0);
+        let v = both.vertical.expect("vertical bar");
+        let h = both.horizontal.expect("horizontal bar");
+        assert_eq!(v.track_span, 80.0 - thickness);
+        assert_eq!(v.track_rect.h, 80.0 - thickness);
+        assert_eq!(h.track_span, 120.0 - thickness);
+        assert_eq!(h.track_rect.w, 120.0 - thickness);
+        assert!(v.thumb_rect.y + v.thumb_rect.h <= h.track_rect.y + 1e-5);
+        assert!(h.thumb_rect.x + h.thumb_rect.w <= v.track_rect.x + 1e-5);
+
+        // Tiny padding smaller than thickness clamps track span to 0.0 without NaN/negatives.
+        let tiny_pad = Rect { x: 0.0, y: 0.0, w: 4.0, h: 4.0 };
+        let clamped = scrollbar_geometry(tiny_pad, (4.0, 4.0), (10.0, 10.0), (0.0, 0.0), thickness, 1.0);
+        assert_eq!(clamped.vertical.unwrap().track_span, 0.0);
+        assert_eq!(clamped.horizontal.unwrap().track_span, 0.0);
     }
 }
