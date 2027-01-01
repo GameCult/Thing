@@ -14,8 +14,10 @@ import {
   JOIN_MITER,
   JOIN_ROUND,
   MAX_CACHED_GLYPH_BITMAPS,
+  MAX_CACHED_IMAGES,
   MAX_CACHED_PATHS,
   NO_INDEX,
+  isAllowedImageUri,
   OP_CLIP_POP,
   OP_CLIP_PUSH,
   OP_EMBED,
@@ -78,6 +80,7 @@ class FakeGradient implements CanvasGradientLike {
 
 class FakeImage implements ImageLike {
   src = "";
+  crossOrigin: string | null = null;
   onload: ((ev: Event) => unknown) | null = null;
   onerror: ((ev: string | Event) => unknown) | null = null;
 }
@@ -560,10 +563,11 @@ test("paintFrame draws all RenderIr v2 ops with gradients, per-corner radii, sha
   assert.equal(fills[0].args[4], 12);
 
   const fillRects = ctx.log.filter((e) => e.op === "fillRect");
-  assert.equal(fillRects.length, 1);
+  assert.equal(fillRects.length, 2);
   assert.equal(fillRects[0].args[5], 0);
   assert.equal(fillRects[0].args[6], 0);
   assert.equal(fillRects[0].args[7], 0);
+  assert.equal(fillRects[1].args[0], "#6e6e8040");
 
   // OpacityPush(0.5) was active during op 1? No, OpacityPush is op 2; it was active during Path & Text!
   const textFill = fills.find((f) => f.args[1] instanceof FakePath2D)!;
@@ -1354,4 +1358,213 @@ test("paintFrame glyph bitmap cache hits, distinguishes 16.0 vs 16.1, bypasses u
   } finally {
     (globalThis as unknown as { OffscreenCanvas?: unknown }).OffscreenCanvas = prevOffscreen;
   }
+});
+
+test("OP_IMAGE hardening: allowlist, crossOrigin, placeholders, onImageError, clearImageCache, and LRU 512", () => {
+  // 1. Allowlist checks
+  assert.equal(isAllowedImageUri("https://cdn.example.com/a.png"), true);
+  assert.equal(isAllowedImageUri("http://localhost:8080/a.png"), true);
+  assert.equal(isAllowedImageUri("blob:https://example.com/123"), true);
+  assert.equal(isAllowedImageUri("asset://ygg.dash/logo.png"), true);
+  assert.equal(isAllowedImageUri("/assets/icon.png"), true);
+  assert.equal(isAllowedImageUri("data:image/png;base64,AAAA"), true);
+  assert.equal(isAllowedImageUri("DATA:IMAGE/WEBP;base64,AAAA"), true);
+  assert.equal(isAllowedImageUri("data:image/jpeg;base64,AAAA"), true);
+  assert.equal(isAllowedImageUri("data:image/avif;base64,AAAA"), true);
+  assert.equal(isAllowedImageUri("data:image/gif;base64,AAAA"), true);
+  assert.equal(isAllowedImageUri("data:image/bmp;base64,AAAA"), true);
+
+  assert.equal(isAllowedImageUri(""), false);
+  assert.equal(isAllowedImageUri("javascript:alert(1)"), false);
+  assert.equal(isAllowedImageUri("file:///etc/passwd"), false);
+  assert.equal(isAllowedImageUri("//evil.com/x.png"), false);
+  assert.equal(isAllowedImageUri("data:image/svg+xml,<svg/>"), false);
+  assert.equal(isAllowedImageUri("data:image/svg+xml;base64,PHN2Zz4="), false);
+  assert.equal(isAllowedImageUri("data:image/png+xml;base64,AAAA"), false);
+  assert.equal(isAllowedImageUri("https://example.com/a\n.png"), false);
+
+  const enc = new TextEncoder();
+  const makeImgFrame = (uri: string): WebFrameLike => {
+    const uriBytes = enc.encode(uri);
+    return buildFrame({
+      ops: [{ kind: OP_IMAGE, a0: 0, a1: uriBytes.length, a2: 0, a3: 0, floats: [10, 20, 40, 30] }],
+      bytes: uriBytes,
+    });
+  };
+
+  // 2. Blocked scheme: never creates Image / sets img.src, notifies once, draws error box
+  const resBlocked = new PainterResources<FakeImage>();
+  const createdBlocked: FakeImage[] = [];
+  const errors: Array<[string, string]> = [];
+  const ctxBlocked = new RecordingContext();
+  const badUri = "data:image/svg+xml,<svg/>";
+  paintFrame(ctxBlocked, makeImgFrame(badUri), { font_upem: () => 1000, glyph_outline: () => undefined }, resBlocked, {
+    dpr: 1,
+    cssWidth: 200,
+    cssHeight: 200,
+    createImage: () => {
+      const img = new FakeImage();
+      createdBlocked.push(img);
+      return img;
+    },
+    onImageError: (u, r) => errors.push([u, r]),
+  });
+  paintFrame(ctxBlocked, makeImgFrame(badUri), { font_upem: () => 1000, glyph_outline: () => undefined }, resBlocked, {
+    dpr: 1,
+    cssWidth: 200,
+    cssHeight: 200,
+    createImage: () => {
+      const img = new FakeImage();
+      createdBlocked.push(img);
+      return img;
+    },
+    onImageError: (u, r) => errors.push([u, r]),
+  });
+  assert.equal(createdBlocked.length, 0, "blocked URI must never construct Image or touch src");
+  assert.deepEqual(errors, [[badUri, "blocked_scheme"]], "onImageError must fire once per blocked entry");
+  assert.ok(ctxBlocked.log.some((e) => e.op === "fillRect" && e.args[0] === "#6e6e8040"));
+  assert.ok(ctxBlocked.log.some((e) => e.op === "strokeRect" && e.args[0] === "#e5484dff" && e.args[1] === 1));
+
+  // 3. Allowed URI: sets crossOrigin before src, draws loading placeholder, handles onerror + clearImageCache retry
+  const resValid = new PainterResources<FakeImage>();
+  const validImgs: FakeImage[] = [];
+  const loadErrors: Array<[string, string]> = [];
+  let assetLoadCalls = 0;
+  const goodUri = "https://cdn.example.com/hero.png";
+  const glyphs: GlyphSource = { font_upem: () => 1000, glyph_outline: () => undefined };
+  const ctxLoad = new RecordingContext();
+  paintFrame(ctxLoad, makeImgFrame(goodUri), glyphs, resValid, {
+    dpr: 1,
+    cssWidth: 200,
+    cssHeight: 200,
+    imageCrossOrigin: "anonymous",
+    onImageError: (u, r) => loadErrors.push([u, r]),
+    onAssetLoad: () => {
+      assetLoadCalls += 1;
+    },
+    createImage: () => {
+      const img = new FakeImage();
+      validImgs.push(img);
+      return img;
+    },
+  });
+  assert.equal(validImgs.length, 1);
+  assert.equal(validImgs[0].crossOrigin, "anonymous");
+  assert.equal(validImgs[0].src, goodUri);
+  assert.ok(ctxLoad.log.some((e) => e.op === "fillRect" && e.args[0] === "#6e6e8040"));
+
+  validImgs[0].onerror?.("fail");
+  assert.deepEqual(loadErrors, [[goodUri, "load_error"]]);
+  assert.equal(assetLoadCalls, 1);
+
+  const ctxErr = new RecordingContext();
+  paintFrame(ctxErr, makeImgFrame(goodUri), glyphs, resValid, {
+    dpr: 1,
+    cssWidth: 200,
+    cssHeight: 200,
+    onImageError: (u, r) => loadErrors.push([u, r]),
+    createImage: () => new FakeImage(),
+  });
+  assert.equal(loadErrors.length, 1, "load_error must not re-fire before clearImageCache");
+  assert.ok(ctxErr.log.some((e) => e.op === "strokeRect" && e.args[0] === "#e5484dff"));
+
+  resValid.clearImageCache(goodUri);
+  paintFrame(new RecordingContext(), makeImgFrame(goodUri), glyphs, resValid, {
+    dpr: 1,
+    cssWidth: 200,
+    cssHeight: 200,
+    createImage: () => {
+      const img = new FakeImage();
+      validImgs.push(img);
+      return img;
+    },
+  });
+  assert.equal(validImgs.length, 2, "clearImageCache(uri) must retry with fresh Image");
+
+  // 4. Bounded LRU cap MAX_CACHED_IMAGES = 512
+  const resLru = new PainterResources<FakeImage>();
+  for (let i = 0; i < MAX_CACHED_IMAGES + 10; i++) {
+    paintFrame(new RecordingContext(), makeImgFrame(`https://cdn.example.com/${i}.png`), glyphs, resLru, {
+      dpr: 1,
+      cssWidth: 200,
+      cssHeight: 200,
+      createImage: () => new FakeImage(),
+    });
+  }
+  assert.equal(resLru.imageCache.size, MAX_CACHED_IMAGES);
+});
+
+test("paintFrame skips unreferenced side-table getters when ops_len is 0 or op kinds absent", () => {
+  const glyphs: GlyphSource = { font_upem: () => 1000, glyph_outline: () => undefined };
+  const resources = new PainterResources<FakeImage>();
+
+  const throwIfCalled = (): never => {
+    throw new Error("unreferenced getter must not be called");
+  };
+  const zeroOpsFrame: WebFrameLike = {
+    version: () => RENDER_IR_VERSION,
+    ops_len: () => 0,
+    op_kinds: throwIfCalled,
+    op_data: throwIfCalled,
+    op_floats: throwIfCalled,
+    glyph_ids: throwIfCalled,
+    glyph_xy: throwIfCalled,
+    points_xy: throwIfCalled,
+    path_kinds: throwIfCalled,
+    path_flags: throwIfCalled,
+    path_floats: throwIfCalled,
+    gradient_kinds: throwIfCalled,
+    gradient_floats: throwIfCalled,
+    gradient_spans: throwIfCalled,
+    stop_offsets: throwIfCalled,
+    stop_colors: throwIfCalled,
+    shadow_floats: throwIfCalled,
+    shadow_colors: throwIfCalled,
+    axis_tags: throwIfCalled,
+    axis_values: throwIfCalled,
+    bytes: throwIfCalled,
+    outbound_spans: throwIfCalled,
+    effect_kinds: throwIfCalled,
+    effect_spans: throwIfCalled,
+    diag_codes: throwIfCalled,
+    diag_spans: throwIfCalled,
+    has_next_wake: () => false,
+    next_wake_ms: () => 0,
+    has_clipboard: () => false,
+    clipboard_text: () => "",
+    wants_pointer: () => false,
+    wants_keyboard: () => false,
+    cursor_shape: () => 0,
+    is_confirming: () => false,
+    ime_active: () => false,
+    ime_multiline: () => false,
+    ime_caret_x: () => 0,
+    ime_caret_y: () => 0,
+    ime_caret_w: () => 0,
+    ime_caret_h: () => 0,
+    ime_node: () => "",
+    ime_text: () => "",
+    ime_selection_start: () => 0,
+    ime_selection_end: () => 0,
+    ime_has_composition: () => false,
+    ime_composition_start: () => 0,
+    ime_composition_end: () => 0,
+  };
+  paintFrame(new RecordingContext(), zeroOpsFrame, glyphs, resources, {
+    dpr: 1,
+    cssWidth: 100,
+    cssHeight: 100,
+  });
+
+  // Solid FillRect only -> skips glyph, points, path, gradient, stop, shadow, axis, bytes getters.
+  const solidRectOnly: WebFrameLike = {
+    ...zeroOpsFrame,
+    ops_len: () => 1,
+    op_kinds: () => new Uint32Array([OP_FILL_RECT]),
+    op_data: () => new Uint32Array([PAINT_SOLID, packRgba(10, 20, 30, 255), NO_INDEX, 0, 0, 0, 0, 0]),
+    op_floats: () => new Float32Array([0, 0, 20, 20, 0, 0, 0, 0, 0]),
+  };
+  const ctx = new RecordingContext();
+  paintFrame(ctx, solidRectOnly, glyphs, resources, { dpr: 1, cssWidth: 100, cssHeight: 100 });
+  assert.equal(ctx.log.filter((e) => e.op === "fillRect").length, 1);
 });

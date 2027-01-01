@@ -148,6 +148,10 @@ pub const STYLE_FLAG_BOLD: u8 = 1;
 pub const STYLE_FLAG_ITALIC: u8 = 2;
 pub const STYLE_FLAG_UNDERLINE: u8 = 4;
 
+pub const TRANSFORM_HAS_TRANSLATE: u32 = 1;
+pub const TRANSFORM_HAS_Z_ORDER: u32 = 2;
+pub const TRANSFORM_HAS_VISIBLE: u32 = 4;
+
 #[derive(Clone)]
 struct SharedMeasure(Arc<Mutex<WebMeasure>>);
 
@@ -1144,6 +1148,89 @@ impl WebHost {
         self.core.clear_surface();
     }
 
+    pub fn scroll_to(
+        &mut self,
+        surface_key: &str,
+        node_id: &str,
+        x: f32,
+        y: f32,
+    ) -> Result<bool, String> {
+        self.core
+            .scroll_to(surface_key, node_id, x, y)
+            .map_err(str::to_owned)
+    }
+
+    pub fn set_node_transforms(
+        &mut self,
+        surface_key: &str,
+        ids_nul: &str,
+        flags: &[u32],
+        tx_ty: &[f32],
+        z_order: &[f64],
+        visible: &[u8],
+    ) -> Result<(), String> {
+        let ids: Vec<&str> = if ids_nul.is_empty() {
+            Vec::new()
+        } else {
+            ids_nul.split('\0').collect()
+        };
+        let n = ids.len();
+        if flags.len() != n
+            || tx_ty.len() != n * 2
+            || z_order.len() != n
+            || visible.len() != n
+        {
+            return Err("transform array lengths differ".into());
+        }
+        let valid_flags =
+            TRANSFORM_HAS_TRANSLATE | TRANSFORM_HAS_Z_ORDER | TRANSFORM_HAS_VISIBLE;
+        let mut updates = Vec::with_capacity(n);
+        for (i, &id) in ids.iter().enumerate() {
+            let f = flags[i];
+            if (f & !valid_flags) != 0 {
+                return Err("invalid transform flags".into());
+            }
+            let ov = thing_core::NodeTransformOverride {
+                translate: ((f & TRANSFORM_HAS_TRANSLATE) != 0)
+                    .then_some((tx_ty[i * 2], tx_ty[i * 2 + 1])),
+                z_order: ((f & TRANSFORM_HAS_Z_ORDER) != 0).then_some(z_order[i]),
+                visible: ((f & TRANSFORM_HAS_VISIBLE) != 0).then_some(visible[i] != 0),
+            };
+            updates.push((id, ov));
+        }
+        self.core
+            .set_node_transforms(surface_key, &updates)
+            .map_err(str::to_owned)
+    }
+
+    pub fn clear_node_transforms(
+        &mut self,
+        surface_key: Option<&str>,
+        ids_nul: Option<&str>,
+    ) -> Result<(), String> {
+        if matches!(surface_key, Some("")) {
+            return Err("surface_key cannot be empty".into());
+        }
+        if surface_key.is_none() && ids_nul.is_some() {
+            return Err("node_ids require surface_key".into());
+        }
+        match ids_nul {
+            Some("") => Ok(()),
+            Some(s) => {
+                let ids: Vec<&str> = s.split('\0').collect();
+                if ids.iter().any(|id| id.is_empty()) {
+                    return Err("node_id cannot be empty".into());
+                }
+                self.core.clear_node_transforms(surface_key, Some(&ids));
+                Ok(())
+            }
+            None => {
+                self.core.clear_node_transforms(surface_key, None);
+                Ok(())
+            }
+        }
+    }
+
     pub fn push_key(
         &mut self,
         key_kind: u32,
@@ -1787,6 +1874,42 @@ impl ThingWeb {
 
     pub fn clear_surface(&mut self) {
         self.0.clear_surface();
+    }
+
+    pub fn scroll_to(
+        &mut self,
+        surface_key: &str,
+        node_id: &str,
+        x: f32,
+        y: f32,
+    ) -> Result<bool, JsError> {
+        self.0
+            .scroll_to(surface_key, node_id, x, y)
+            .map_err(|e| JsError::new(&e))
+    }
+
+    pub fn set_node_transforms(
+        &mut self,
+        surface_key: &str,
+        ids_nul: &str,
+        flags: &[u32],
+        tx_ty: &[f32],
+        z_order: &[f64],
+        visible: &[u8],
+    ) -> Result<(), JsError> {
+        self.0
+            .set_node_transforms(surface_key, ids_nul, flags, tx_ty, z_order, visible)
+            .map_err(|e| JsError::new(&e))
+    }
+
+    pub fn clear_node_transforms(
+        &mut self,
+        surface_key: Option<String>,
+        ids_nul: Option<String>,
+    ) -> Result<(), JsError> {
+        self.0
+            .clear_node_transforms(surface_key.as_deref(), ids_nul.as_deref())
+            .map_err(|e| JsError::new(&e))
     }
 
     pub fn push_key(
@@ -3965,5 +4088,130 @@ mod tests {
         assert_eq!(debounced.next_wake_ms, 2125);
         let fired = host.frame(2125, 400.0, 200.0, 1.0).unwrap();
         assert_eq!(fired.outbound_spans.len(), 2);
+    }
+
+    #[test]
+    fn web_host_scroll_to_node_transforms_and_multiread_frame_bytes() {
+        let mut host = WebHost::new("test-client", 0);
+        let mut s_child = build::style();
+        s_child.size = build::size2(build::px(80.0), build::px(240.0));
+        s_child.grow = build::non_neg(0.0);
+        let mut s_scroller = build::style();
+        s_scroller.size = build::size2(build::px(100.0), build::px(80.0));
+        s_scroller.grow = build::non_neg(0.0);
+        s_scroller.overflow = thing_contract::Overflow::Scroll;
+        let mut s_marker = build::style();
+        s_marker.size = build::size2(build::px(20.0), build::px(20.0));
+        s_marker.grow = build::non_neg(0.0);
+
+        let doc = SurfaceDocument {
+            provider_id: "ygg.dash".into(),
+            label: Segment::try_new("web-h8c").unwrap(),
+            version: Version::try_new(1).unwrap(),
+            title: "H8c".into(),
+            commands: vec![],
+            root: Node::Box(BoxNode {
+                common: build::common("root"),
+                style: build::style(),
+                paint: build::plain_paint(),
+                role: Role::Region,
+                children: vec![
+                    Node::Box(BoxNode {
+                        common: build::common("scroller"),
+                        style: s_scroller,
+                        paint: Paint {
+                            background: Some(build::solid(ColorVal::Rgba(build::rgba_u8(20, 30, 40, 255)))),
+                            ..build::plain_paint()
+                        },
+                        role: Role::Group,
+                        children: vec![Node::Box(BoxNode {
+                            common: build::common("inner"),
+                            style: s_child,
+                            paint: build::plain_paint(),
+                            role: Role::Group,
+                            children: vec![],
+                            on_pointer: None,
+                            on_wheel: None,
+                            tooltip_node: None,
+                        })],
+                        on_pointer: None,
+                        on_wheel: None,
+                        tooltip_node: None,
+                    }),
+                    Node::Box(BoxNode {
+                        common: build::common("marker"),
+                        style: s_marker,
+                        paint: Paint {
+                            background: Some(build::solid(ColorVal::Rgba(build::rgba_u8(220, 50, 50, 255)))),
+                            ..build::plain_paint()
+                        },
+                        role: Role::Group,
+                        children: vec![],
+                        on_pointer: None,
+                        on_wheel: None,
+                        tooltip_node: None,
+                    }),
+                ],
+                on_pointer: None,
+                on_wheel: None,
+                tooltip_node: None,
+            }),
+            shortcuts: vec![],
+            styles: None,
+        };
+        let (key, payload) = wire::encode_surface(&doc).unwrap();
+        let admit = ws::encode(&ws::Frame::AdmitContract {
+            provider_id: "ygg.dash".into(),
+            schema_name: SurfaceDocument::SCHEMA_NAME.into(),
+            record_key: key.clone(),
+            stored_at: store::PINNED_CLOCK.into(),
+            payload,
+        })
+        .unwrap();
+        host.apply_ws_frame(&admit).unwrap();
+        host.show_surface_key(&key).unwrap();
+
+        let frame0 = host.frame(100, 300.0, 200.0, 1.0).unwrap();
+        // Multi-read safety on WebFrame getters: calling bytes()/op_kinds() twice returns identical data.
+        assert_eq!(frame0.bytes(), frame0.bytes());
+        assert_eq!(frame0.op_kinds(), frame0.op_kinds());
+
+        // scroll_to applies on next frame and rejects bad surface or NaN.
+        assert!(host.scroll_to(&key, "scroller", 0.0, 50.0).unwrap());
+        assert!(host.scroll_to(&key, "scroller", 0.0, f32::NAN).is_err());
+        assert!(host.scroll_to("wrong.provider/x", "scroller", 0.0, 10.0).is_err());
+
+        // set_node_transforms moves marker to (150, 90) and validates mismatched/unknown flags.
+        assert!(host.set_node_transforms(&key, "marker", &[8], &[0.0, 0.0], &[0.0], &[1]).is_err());
+        assert!(host.set_node_transforms(&key, "marker", &[1], &[0.0], &[0.0], &[1]).is_err());
+        host.set_node_transforms(
+            &key,
+            "marker",
+            &[TRANSFORM_HAS_TRANSLATE | TRANSFORM_HAS_VISIBLE],
+            &[150.0, 90.0],
+            &[0.0],
+            &[1],
+        )
+        .unwrap();
+        let frame1 = host.frame(200, 300.0, 200.0, 1.0).unwrap();
+        let marker_rect = (0..frame1.op_kinds.len()).find_map(|i| {
+            if frame1.op_kinds[i] == OP_FILL_RECT && frame1.op_data[i * 8 + 1] == 0xdc32_32ff {
+                Some((frame1.op_floats[i * 9], frame1.op_floats[i * 9 + 1]))
+            } else {
+                None
+            }
+        });
+        assert!(marker_rect.is_some());
+        let (mx, my) = marker_rect.unwrap();
+        assert!(mx >= 150.0 && my >= 90.0, "expected shifted marker, got ({mx}, {my})");
+
+        // Hide via visible=0 -> marker omitted; clear_node_transforms restores it.
+        host.set_node_transforms(&key, "marker", &[TRANSFORM_HAS_VISIBLE], &[0.0, 0.0], &[0.0], &[0]).unwrap();
+        let frame2 = host.frame(300, 300.0, 200.0, 1.0).unwrap();
+        assert!(!(0..frame2.op_kinds.len()).any(|i| frame2.op_kinds[i] == OP_FILL_RECT && frame2.op_data[i * 8 + 1] == 0xdc32_32ff));
+
+        host.clear_node_transforms(Some(&key), Some("marker")).unwrap();
+        let frame3 = host.frame(400, 300.0, 200.0, 1.0).unwrap();
+        assert!((0..frame3.op_kinds.len()).any(|i| frame3.op_kinds[i] == OP_FILL_RECT && frame3.op_data[i * 8 + 1] == 0xdc32_32ff));
     }
 }

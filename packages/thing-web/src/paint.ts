@@ -48,6 +48,7 @@ export interface CanvasGradientLike {
 
 export interface ImageLike {
   src: string;
+  crossOrigin?: string | null;
   onload: ((ev: Event) => unknown) | null;
   onerror: ((ev: string | Event) => unknown) | null;
 }
@@ -101,6 +102,27 @@ export interface EmbedCommand {
 
 export const MAX_CACHED_PATHS = 4096;
 export const MAX_CACHED_GLYPH_BITMAPS = 2048;
+export const MAX_CACHED_IMAGES = 512;
+
+export function isAllowedImageUri(uri: string): boolean {
+  if (uri.length === 0) return false;
+  for (let i = 0; i < uri.length; i++) {
+    const c = uri.charCodeAt(i);
+    if (c <= 0x1f || c === 0x7f) return false;
+  }
+  if (uri.startsWith("//")) return false;
+  if (uri.startsWith("/")) return true;
+  const lower = uri.toLowerCase();
+  if (
+    lower.startsWith("https://") ||
+    lower.startsWith("http://") ||
+    lower.startsWith("blob:") ||
+    lower.startsWith("asset://")
+  ) {
+    return true;
+  }
+  return /^data:image\/(?:png|jpeg|jpg|webp|gif|avif|bmp)[;,]/i.test(uri);
+}
 
 export interface GlyphBBox {
   minX: number;
@@ -205,15 +227,35 @@ function cacheSet<K, V>(
   map.set(key, val);
 }
 
+function releaseImageEntry<TImage extends ImageLike>(
+  entry: ImageCacheEntry<TImage> | undefined,
+  replacement?: ImageCacheEntry<TImage>,
+): void {
+  if (
+    entry &&
+    "img" in entry &&
+    (!replacement || !("img" in replacement) || entry.img !== replacement.img)
+  ) {
+    entry.img.onload = null;
+    entry.img.onerror = null;
+  }
+}
+
 export type ImageCacheEntry<TImage extends ImageLike = HTMLImageElement> =
   | { status: "loading"; img: TImage }
   | { status: "ready"; img: TImage }
-  | { status: "error"; img: TImage };
+  | { status: "error"; img: TImage; reason: "load_error"; errorNotified: boolean }
+  | { status: "blocked"; reason: "blocked_scheme"; errorNotified: boolean };
 
 export interface PaintOptions<TImage extends ImageLike = HTMLImageElement> {
   dpr: number;
   cssWidth: number;
   cssHeight: number;
+  bytes?: Uint8Array;
+  imageCrossOrigin?: "" | "anonymous" | "use-credentials" | null;
+  onImageError?: (uri: string, reason: "blocked_scheme" | "load_error") => void;
+  imageLoadingFill?: string;
+  imageErrorStroke?: string;
   createPath2D?: (svgPath: string) => Path2DLike;
   createImage?: () => TImage;
   onAssetLoad?: () => void;
@@ -232,6 +274,21 @@ export class PainterResources<TImage extends ImageLike = HTMLImageElement> {
     return this.decoder.decode(bytes.subarray(off, off + len));
   }
 
+  clearImageCache(uri?: string): void {
+    if (uri !== undefined) {
+      const entry = this.imageCache.get(uri);
+      if (entry) {
+        releaseImageEntry(entry);
+        this.imageCache.delete(uri);
+      }
+      return;
+    }
+    for (const entry of this.imageCache.values()) {
+      releaseImageEntry(entry);
+    }
+    this.imageCache.clear();
+  }
+
   clear(): void {
     this.glyphCache.clear();
     for (const entry of this.glyphBitmapCache.values()) {
@@ -239,11 +296,7 @@ export class PainterResources<TImage extends ImageLike = HTMLImageElement> {
     }
     this.glyphBitmapCache.clear();
     this.offscreen2dSupported = true;
-    for (const entry of this.imageCache.values()) {
-      entry.img.onload = null;
-      entry.img.onerror = null;
-    }
-    this.imageCache.clear();
+    this.clearImageCache();
   }
 }
 
@@ -739,22 +792,52 @@ export function paintFrame<TImage extends ImageLike = HTMLImageElement>(
   const opKinds = frame.op_kinds();
   const opData = frame.op_data();
   const opFloats = frame.op_floats();
-  const glyphIds = frame.glyph_ids();
-  const glyphXy = frame.glyph_xy();
-  const pointsXy = frame.points_xy();
-  const pathKinds = frame.path_kinds();
-  const pathFlags = frame.path_flags();
-  const pathFloats = frame.path_floats();
-  const gradientKinds = frame.gradient_kinds();
-  const gradientFloats = frame.gradient_floats();
-  const gradientSpans = frame.gradient_spans();
-  const stopOffsets = frame.stop_offsets();
-  const stopColors = frame.stop_colors();
-  const shadowFloats = frame.shadow_floats();
-  const shadowColors = frame.shadow_colors();
-  const axisTags = frame.axis_tags();
-  const axisValues = frame.axis_values();
-  const bytes = frame.bytes();
+
+  let needsText = false;
+  let needsAxes = false;
+  let needsPoints = false;
+  let needsPath = false;
+  let needsGradient = false;
+  let needsShadow = false;
+  let needsBytes = false;
+  for (let i = 0; i < count; i++) {
+    const kind = opKinds[i];
+    const dBase = i * 8;
+    const paintKind = opData[dBase];
+    const shadowIdx = opData[dBase + 2];
+    if (paintKind === PAINT_GRADIENT) needsGradient = true;
+    if (shadowIdx !== NO_INDEX) needsShadow = true;
+    if (kind === OP_TEXT) {
+      needsText = true;
+      if (opData[dBase + 7] > 0) needsAxes = true;
+    } else if (kind === OP_POLYLINE || kind === OP_POLYGON) {
+      needsPoints = true;
+    } else if (kind === OP_PATH) {
+      needsPath = true;
+    } else if (kind === OP_IMAGE || kind === OP_EMBED) {
+      needsBytes = true;
+    }
+  }
+
+  const emptyU32 = new Uint32Array(0);
+  const emptyF32 = new Float32Array(0);
+  const emptyU8 = new Uint8Array(0);
+  const glyphIds = needsText ? frame.glyph_ids() : emptyU32;
+  const glyphXy = needsText ? frame.glyph_xy() : emptyF32;
+  const pointsXy = needsPoints ? frame.points_xy() : emptyF32;
+  const pathKinds = needsPath ? frame.path_kinds() : emptyU32;
+  const pathFlags = needsPath ? frame.path_flags() : emptyU32;
+  const pathFloats = needsPath ? frame.path_floats() : emptyF32;
+  const gradientKinds = needsGradient ? frame.gradient_kinds() : emptyU32;
+  const gradientFloats = needsGradient ? frame.gradient_floats() : emptyF32;
+  const gradientSpans = needsGradient ? frame.gradient_spans() : emptyU32;
+  const stopOffsets = needsGradient ? frame.stop_offsets() : emptyF32;
+  const stopColors = needsGradient ? frame.stop_colors() : emptyU32;
+  const shadowFloats = needsShadow ? frame.shadow_floats() : emptyF32;
+  const shadowColors = needsShadow ? frame.shadow_colors() : emptyU32;
+  const axisTags = needsAxes ? frame.axis_tags() : emptyU32;
+  const axisValues = needsAxes ? frame.axis_values() : emptyF32;
+  const bytes = needsBytes ? (options.bytes ?? frame.bytes()) : (options.bytes ?? emptyU8);
 
   let transformDepth = 0;
 
@@ -1055,27 +1138,76 @@ export function paintFrame<TImage extends ImageLike = HTMLImageElement>(
         const h = opFloats[fBase + 3];
         const uri = resources.decodeString(bytes, a0, a1);
         if (uri.length === 0) break;
-        let entry = resources.imageCache.get(uri);
+        let entry = cacheGet(resources.imageCache, uri);
         if (!entry) {
-          const img = makeImage();
-          const created: ImageCacheEntry<TImage> = { status: "loading", img };
-          resources.imageCache.set(uri, created);
-          img.onload = () => {
-            if (resources.imageCache.get(uri) === created) {
-              resources.imageCache.set(uri, { status: "ready", img });
-              options.onAssetLoad?.();
+          if (!isAllowedImageUri(uri)) {
+            const blocked: ImageCacheEntry<TImage> = {
+              status: "blocked",
+              reason: "blocked_scheme",
+              errorNotified: true,
+            };
+            cacheSet(resources.imageCache, uri, blocked, MAX_CACHED_IMAGES, releaseImageEntry);
+            options.onImageError?.(uri, "blocked_scheme");
+            entry = blocked;
+          } else {
+            const img = makeImage();
+            const created: ImageCacheEntry<TImage> = { status: "loading", img };
+            cacheSet(resources.imageCache, uri, created, MAX_CACHED_IMAGES, releaseImageEntry);
+            img.onload = () => {
+              if (resources.imageCache.get(uri) === created) {
+                cacheSet(
+                  resources.imageCache,
+                  uri,
+                  { status: "ready", img },
+                  MAX_CACHED_IMAGES,
+                  releaseImageEntry,
+                );
+                options.onAssetLoad?.();
+              }
+            };
+            img.onerror = () => {
+              if (resources.imageCache.get(uri) === created) {
+                cacheSet(
+                  resources.imageCache,
+                  uri,
+                  { status: "error", img, reason: "load_error", errorNotified: true },
+                  MAX_CACHED_IMAGES,
+                  releaseImageEntry,
+                );
+                options.onImageError?.(uri, "load_error");
+                options.onAssetLoad?.();
+              }
+            };
+            if (options.imageCrossOrigin !== undefined && options.imageCrossOrigin !== null) {
+              img.crossOrigin = options.imageCrossOrigin;
             }
-          };
-          img.onerror = () => {
-            if (resources.imageCache.get(uri) === created) {
-              resources.imageCache.set(uri, { status: "error", img });
-            }
-          };
-          img.src = uri;
-          entry = resources.imageCache.get(uri);
+            img.src = uri;
+            entry = resources.imageCache.get(uri);
+          }
         }
-        if (entry && entry.status === "ready") {
+        if (entry?.status === "ready") {
           ctx.drawImage(entry.img, x, y, w, h);
+        } else if (entry?.status === "loading") {
+          if (w > 0 && h > 0) {
+            ctx.save();
+            ctx.fillStyle = options.imageLoadingFill ?? "#6e6e8040";
+            ctx.fillRect(x, y, w, h);
+            ctx.restore();
+          }
+        } else if (entry && (entry.status === "error" || entry.status === "blocked")) {
+          if (!entry.errorNotified) {
+            entry.errorNotified = true;
+            options.onImageError?.(uri, entry.reason);
+          }
+          if (w > 0 && h > 0) {
+            ctx.save();
+            ctx.fillStyle = options.imageLoadingFill ?? "#6e6e8040";
+            ctx.fillRect(x, y, w, h);
+            ctx.strokeStyle = options.imageErrorStroke ?? "#e5484dff";
+            ctx.lineWidth = 1;
+            ctx.strokeRect(x + 0.5, y + 0.5, Math.max(0, w - 1), Math.max(0, h - 1));
+            ctx.restore();
+          }
         }
         break;
       }

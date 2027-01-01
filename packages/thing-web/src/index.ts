@@ -18,11 +18,15 @@ import {
   CURSOR_TEXT,
   EFFECT_OPEN_EXTERNAL,
   EFFECT_OPEN_SURFACE,
+  type NodeTransformUpdate,
   type ThingWebLike,
   WHEEL_LINES,
   WHEEL_UNITS,
   type WebConfirmingLike,
   type WebFrameLike,
+  clearNodeTransforms,
+  scrollTo,
+  setNodeTransforms,
 } from "./wasm.js";
 import { ThingWsClient, type WsConnectionStatus } from "./ws.js";
 
@@ -100,6 +104,12 @@ export interface MountThingWebOptions {
   host: ThingWebLike;
   wsUrl?: string;
   surfaceKey?: string;
+  passthrough?: boolean;
+  eventTarget?: EventTarget;
+  imageCrossOrigin?: "" | "anonymous" | "use-credentials" | null;
+  onImageError?: (uri: string, reason: "blocked_scheme" | "load_error") => void;
+  imageLoadingFill?: string;
+  imageErrorStroke?: string;
   onEffect?: (effect: HostEffectEvent) => void;
   onConfirmChange?: (confirming: ConfirmState | null) => void;
   onDiagnostic?: (diag: DiagnosticEvent) => void;
@@ -114,6 +124,10 @@ export interface MountedThingWeb {
   markDirty(): void;
   confirm(accept: boolean): void;
   resume(resumeBytes: Uint8Array): void;
+  scrollTo(surfaceKey: string, nodeId: string, x: number, y: number): boolean;
+  setNodeTransforms(surfaceKey: string, updates: readonly NodeTransformUpdate[]): void;
+  clearNodeTransforms(surfaceKey?: string, nodeIds?: readonly string[]): void;
+  clearImageCache(uri?: string): void;
   dispose(): void;
 }
 
@@ -176,6 +190,10 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
   canvas.style.height = "100%";
   canvas.style.outline = "none";
   canvas.style.touchAction = "none";
+  const passthrough = options.passthrough === true;
+  if (passthrough) {
+    canvas.style.pointerEvents = "none";
+  }
   container.appendChild(canvas);
 
   const ctx = canvas.getContext("2d");
@@ -197,7 +215,35 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
   let lastWantsKeyboard = false;
   let lastConfirmKey: string | null = null;
   let capturedPointer: { pointerId: number; button: number } | null = null;
+  let activePointer: { pointerId: number; button: number } | null = null;
+  let wasOverSurface = false;
   const utf8Decoder = new TextDecoder("utf-8");
+
+  const passthroughTarget: EventTarget =
+    options.eventTarget ?? container.parentElement ?? win;
+  const passthroughTargetStyle =
+    "style" in passthroughTarget &&
+    typeof (passthroughTarget as { style?: unknown }).style === "object" &&
+    (passthroughTarget as { style?: unknown }).style !== null
+      ? (passthroughTarget as { style: { cursor: string } }).style
+      : null;
+  let cursorOwned = false;
+  let priorTargetCursor = "";
+
+  const applyPassthroughCursor = (shape: number): void => {
+    if (!passthroughTargetStyle) return;
+    if (!cursorOwned) {
+      priorTargetCursor = passthroughTargetStyle.cursor ?? "";
+      cursorOwned = true;
+    }
+    passthroughTargetStyle.cursor = cursorCss(shape);
+  };
+
+  const restorePassthroughCursor = (): void => {
+    if (!passthroughTargetStyle || !cursorOwned) return;
+    passthroughTargetStyle.cursor = priorTargetCursor;
+    cursorOwned = false;
+  };
 
   const decodeSpan = (bytes: Uint8Array, off: number, len: number): string =>
     len === 0 ? "" : utf8Decoder.decode(bytes.subarray(off, off + len));
@@ -249,6 +295,9 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
               // Ignore synthetic or already-released pointer captures.
             }
           }
+          activePointer = null;
+          wasOverSurface = false;
+          restorePassthroughCursor();
           ime.reset();
           lastWantsKeyboard = false;
           host.reset_store();
@@ -320,15 +369,32 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
     resizeCanvasForDpr(canvas, cssWidth, cssHeight, dpr);
     const frame = host.frame(Math.trunc(Date.now()), cssWidth, cssHeight, dpr);
     try {
+      const bytes = frame.bytes();
       paintFrame<HTMLImageElement>(ctx, frame, host, resources, {
         dpr,
         cssWidth,
         cssHeight,
+        bytes,
+        imageCrossOrigin: options.imageCrossOrigin,
+        onImageError: options.onImageError,
+        imageLoadingFill: options.imageLoadingFill,
+        imageErrorStroke: options.imageErrorStroke,
         onAssetLoad: scheduleFrame,
         onEmbed: options.onEmbed,
       });
 
-      canvas.style.cursor = cursorCss(frame.cursor_shape());
+      if (passthrough) {
+        const over = frame.over_surface?.();
+        if (over === true || activePointer !== null) {
+          applyPassthroughCursor(frame.cursor_shape());
+        } else if (over === false) {
+          restorePassthroughCursor();
+        } else if (cursorOwned) {
+          applyPassthroughCursor(frame.cursor_shape());
+        }
+      } else {
+        canvas.style.cursor = cursorCss(frame.cursor_shape());
+      }
       lastWantsKeyboard = frame.wants_keyboard();
       ime.sync(frame, hasHostFocus);
       syncConfirmState(frame);
@@ -340,7 +406,6 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
         }
       }
 
-      const bytes = frame.bytes();
       const outSpans = frame.outbound_spans();
       for (let i = 0; i < outSpans.length; i += 2) {
         const off = outSpans[i];
@@ -399,17 +464,39 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
     return [ev.clientX - rect.left, ev.clientY - rect.top];
   };
 
+  const shouldClaim = (hints: HostHints | null): boolean =>
+    hints === null || hints.wantsPointer || hints.wantsPointerHandler || hints.overSurface;
+
   const onPointerDown = (ev: PointerEvent): void => {
     const btn = pointerButton(ev.button);
     if (btn === null) return;
     const [x, y] = localPoint(ev);
     const hints = readHostHintsAt(host, x, y);
-    const shouldCapture =
-      hints === null || hints.wantsPointer || hints.wantsPointerHandler || hints.overSurface;
-    if (shouldCapture && !hasHostFocus) {
+    const claim = shouldClaim(hints);
+    if (passthrough) {
+      if (!claim) return;
+      ev.stopPropagation();
+      if (ev.button === 1) {
+        ev.preventDefault();
+      }
+      if (!hasHostFocus) {
+        canvas.focus({ preventScroll: true });
+      }
+      if (activePointer === null) {
+        activePointer = { pointerId: ev.pointerId, button: ev.button };
+      }
+      if (hints !== null) {
+        applyPassthroughCursor(hints.cursorShape);
+      }
+      wasOverSurface = hints?.overSurface ?? true;
+      host.push_pointer_down(x, y, btn, encodeModifiers(ev));
+      scheduleFrame();
+      return;
+    }
+    if (claim && !hasHostFocus) {
       canvas.focus({ preventScroll: true });
     }
-    if (shouldCapture && capturedPointer === null) {
+    if (claim && capturedPointer === null) {
       try {
         canvas.setPointerCapture(ev.pointerId);
         capturedPointer = { pointerId: ev.pointerId, button: ev.button };
@@ -423,6 +510,37 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
 
   const onPointerMove = (ev: PointerEvent): void => {
     const [x, y] = localPoint(ev);
+    if (passthrough) {
+      const hints = readHostHintsAt(host, x, y);
+      if (activePointer !== null) {
+        ev.stopPropagation();
+        if (hints !== null) {
+          applyPassthroughCursor(hints.cursorShape);
+        }
+        wasOverSurface = hints?.overSurface ?? wasOverSurface;
+        host.push_pointer_move(x, y, ev.buttons ?? 0, encodeModifiers(ev));
+        scheduleFrame();
+        return;
+      }
+      if (hints !== null && !hints.overSurface) {
+        restorePassthroughCursor();
+        if (wasOverSurface) {
+          wasOverSurface = false;
+          host.push_pointer_move(x, y, ev.buttons ?? 0, encodeModifiers(ev));
+          scheduleFrame();
+        }
+        return;
+      }
+      if (hints !== null) {
+        applyPassthroughCursor(hints.cursorShape);
+        wasOverSurface = true;
+      } else {
+        wasOverSurface = true;
+      }
+      host.push_pointer_move(x, y, ev.buttons ?? 0, encodeModifiers(ev));
+      scheduleFrame();
+      return;
+    }
     host.push_pointer_move(x, y, ev.buttons ?? 0, encodeModifiers(ev));
     scheduleFrame();
   };
@@ -430,6 +548,28 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
   const onPointerUp = (ev: PointerEvent): void => {
     const btn = pointerButton(ev.button);
     if (btn === null) return;
+    if (passthrough) {
+      if (
+        activePointer === null ||
+        ev.pointerId !== activePointer.pointerId ||
+        ev.button !== activePointer.button
+      ) {
+        return;
+      }
+      activePointer = null;
+      const [x, y] = localPoint(ev);
+      const hints = readHostHintsAt(host, x, y);
+      if (hints !== null && !hints.overSurface) {
+        restorePassthroughCursor();
+        wasOverSurface = false;
+      } else if (hints !== null) {
+        applyPassthroughCursor(hints.cursorShape);
+        wasOverSurface = true;
+      }
+      host.push_pointer_up(x, y, btn, encodeModifiers(ev));
+      scheduleFrame();
+      return;
+    }
     if (
       capturedPointer !== null &&
       ev.pointerId === capturedPointer.pointerId &&
@@ -450,6 +590,16 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
   };
 
   const onPointerCancel = (ev: PointerEvent): void => {
+    if (passthrough) {
+      if (activePointer !== null && ev.pointerId === activePointer.pointerId) {
+        activePointer = null;
+        wasOverSurface = false;
+        restorePassthroughCursor();
+        host.push_pointer_cancel();
+        scheduleFrame();
+      }
+      return;
+    }
     if (capturedPointer !== null && ev.pointerId === capturedPointer.pointerId) {
       capturedPointer = null;
       host.push_pointer_cancel();
@@ -466,6 +616,13 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
   };
 
   const onPointerLeave = (): void => {
+    if (passthrough) {
+      wasOverSurface = false;
+      restorePassthroughCursor();
+      host.push_cursor_left();
+      scheduleFrame();
+      return;
+    }
     host.push_cursor_left();
     scheduleFrame();
   };
@@ -481,6 +638,9 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
     const hints = readHostHintsAt(host, x, y);
     if (hints !== null && !hints.wantsWheel) {
       return;
+    }
+    if (passthrough) {
+      ev.stopPropagation();
     }
     const unit = ev.deltaMode === 1 ? WHEEL_LINES : WHEEL_UNITS;
     const dx = ev.deltaMode === 2 ? ev.deltaX * cssWidth : ev.deltaX;
@@ -519,6 +679,9 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
     const [x, y] = localPoint(ev);
     const hints = readHostHintsAt(host, x, y);
     if (hints === null || hints.overSurface) {
+      if (passthrough) {
+        ev.stopPropagation();
+      }
       ev.preventDefault();
     }
   };
@@ -555,15 +718,28 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
   resizeObserver.observe(container);
   bindDppxListener();
 
-  canvas.addEventListener("pointerdown", onPointerDown);
-  canvas.addEventListener("pointermove", onPointerMove);
-  canvas.addEventListener("pointerup", onPointerUp);
-  canvas.addEventListener("pointercancel", onPointerCancel);
-  canvas.addEventListener("pointerleave", onPointerLeave);
-  canvas.addEventListener("lostpointercapture", onLostPointerCapture);
-  canvas.addEventListener("mousedown", onMouseDown);
-  canvas.addEventListener("wheel", onWheel, { passive: false });
-  canvas.addEventListener("contextmenu", onContextMenu);
+  if (passthrough) {
+    passthroughTarget.addEventListener("pointerdown", onPointerDown as EventListener, true);
+    passthroughTarget.addEventListener("pointermove", onPointerMove as EventListener);
+    passthroughTarget.addEventListener("pointerleave", onPointerLeave as EventListener);
+    passthroughTarget.addEventListener("wheel", onWheel as EventListener, {
+      capture: true,
+      passive: false,
+    });
+    passthroughTarget.addEventListener("contextmenu", onContextMenu as EventListener, true);
+    win.addEventListener("pointerup", onPointerUp as EventListener);
+    win.addEventListener("pointercancel", onPointerCancel as EventListener);
+  } else {
+    canvas.addEventListener("pointerdown", onPointerDown);
+    canvas.addEventListener("pointermove", onPointerMove);
+    canvas.addEventListener("pointerup", onPointerUp);
+    canvas.addEventListener("pointercancel", onPointerCancel);
+    canvas.addEventListener("pointerleave", onPointerLeave);
+    canvas.addEventListener("lostpointercapture", onLostPointerCapture);
+    canvas.addEventListener("mousedown", onMouseDown);
+    canvas.addEventListener("wheel", onWheel, { passive: false });
+    canvas.addEventListener("contextmenu", onContextMenu);
+  }
   container.addEventListener("keydown", onKeyDown);
   container.addEventListener("focusin", onFocusIn);
   container.addEventListener("focusout", onFocusOut);
@@ -578,15 +754,26 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
     clearWakeTimer();
     resizeObserver.disconnect();
     dppxQuery?.removeEventListener("change", onDppxChange);
-    canvas.removeEventListener("pointerdown", onPointerDown);
-    canvas.removeEventListener("pointermove", onPointerMove);
-    canvas.removeEventListener("pointerup", onPointerUp);
-    canvas.removeEventListener("pointercancel", onPointerCancel);
-    canvas.removeEventListener("pointerleave", onPointerLeave);
-    canvas.removeEventListener("lostpointercapture", onLostPointerCapture);
-    canvas.removeEventListener("mousedown", onMouseDown);
-    canvas.removeEventListener("wheel", onWheel);
-    canvas.removeEventListener("contextmenu", onContextMenu);
+    if (passthrough) {
+      passthroughTarget.removeEventListener("pointerdown", onPointerDown as EventListener, true);
+      passthroughTarget.removeEventListener("pointermove", onPointerMove as EventListener);
+      passthroughTarget.removeEventListener("pointerleave", onPointerLeave as EventListener);
+      passthroughTarget.removeEventListener("wheel", onWheel as EventListener, true);
+      passthroughTarget.removeEventListener("contextmenu", onContextMenu as EventListener, true);
+      win.removeEventListener("pointerup", onPointerUp as EventListener);
+      win.removeEventListener("pointercancel", onPointerCancel as EventListener);
+      restorePassthroughCursor();
+    } else {
+      canvas.removeEventListener("pointerdown", onPointerDown);
+      canvas.removeEventListener("pointermove", onPointerMove);
+      canvas.removeEventListener("pointerup", onPointerUp);
+      canvas.removeEventListener("pointercancel", onPointerCancel);
+      canvas.removeEventListener("pointerleave", onPointerLeave);
+      canvas.removeEventListener("lostpointercapture", onLostPointerCapture);
+      canvas.removeEventListener("mousedown", onMouseDown);
+      canvas.removeEventListener("wheel", onWheel);
+      canvas.removeEventListener("contextmenu", onContextMenu);
+    }
     container.removeEventListener("keydown", onKeyDown);
     container.removeEventListener("focusin", onFocusIn);
     container.removeEventListener("focusout", onFocusOut);
@@ -617,6 +804,23 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
     },
     resume(resumeBytes: Uint8Array): void {
       host.resume(resumeBytes, Math.trunc(Date.now()));
+      scheduleFrame();
+    },
+    scrollTo(surfaceKey: string, nodeId: string, x: number, y: number): boolean {
+      const applied = scrollTo(host, surfaceKey, nodeId, x, y);
+      if (applied) scheduleFrame();
+      return applied;
+    },
+    setNodeTransforms(surfaceKey: string, updates: readonly NodeTransformUpdate[]): void {
+      setNodeTransforms(host, surfaceKey, updates);
+      scheduleFrame();
+    },
+    clearNodeTransforms(surfaceKey?: string, nodeIds?: readonly string[]): void {
+      clearNodeTransforms(host, surfaceKey, nodeIds);
+      scheduleFrame();
+    },
+    clearImageCache(uri?: string): void {
+      resources.clearImageCache(uri);
       scheduleFrame();
     },
     dispose: destroy,

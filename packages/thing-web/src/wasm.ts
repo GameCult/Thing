@@ -96,6 +96,90 @@ export const STYLE_FLAG_BOLD = 1;
 export const STYLE_FLAG_ITALIC = 2;
 export const STYLE_FLAG_UNDERLINE = 4;
 
+export const TRANSFORM_HAS_TRANSLATE = 1;
+export const TRANSFORM_HAS_Z_ORDER = 2;
+export const TRANSFORM_HAS_VISIBLE = 4;
+
+export interface NodeTransformUpdate {
+  nodeId: string;
+  translate?: readonly [number, number];
+  zOrder?: number;
+  visible?: boolean;
+}
+
+export function setNodeTransforms(
+  host: Pick<ThingWebLike, "set_node_transforms">,
+  surfaceKey: string,
+  updates: readonly NodeTransformUpdate[],
+): void {
+  if (!host.set_node_transforms) {
+    throw new Error("ThingWeb host does not support set_node_transforms");
+  }
+  const n = updates.length;
+  const ids: string[] = [];
+  const flags = new Uint32Array(n);
+  const txTy = new Float32Array(n * 2);
+  const zOrder = new Float64Array(n);
+  const visible = new Uint8Array(n);
+  for (let i = 0; i < n; i++) {
+    const u = updates[i];
+    if (u.nodeId.includes("\0")) {
+      throw new Error(`nodeId ${JSON.stringify(u.nodeId)} must not contain NUL`);
+    }
+    ids.push(u.nodeId);
+    let f = 0;
+    if (u.translate !== undefined) {
+      f |= TRANSFORM_HAS_TRANSLATE;
+      txTy[i * 2] = u.translate[0];
+      txTy[i * 2 + 1] = u.translate[1];
+    }
+    if (u.zOrder !== undefined) {
+      f |= TRANSFORM_HAS_Z_ORDER;
+      zOrder[i] = u.zOrder;
+    }
+    if (u.visible !== undefined) {
+      f |= TRANSFORM_HAS_VISIBLE;
+      visible[i] = u.visible ? 1 : 0;
+    }
+    flags[i] = f;
+  }
+  host.set_node_transforms(surfaceKey, ids.join("\0"), flags, txTy, zOrder, visible);
+}
+
+export function clearNodeTransforms(
+  host: Pick<ThingWebLike, "clear_node_transforms">,
+  surfaceKey?: string,
+  nodeIds?: readonly string[],
+): void {
+  if (!host.clear_node_transforms) {
+    throw new Error("ThingWeb host does not support clear_node_transforms");
+  }
+  if (nodeIds !== undefined) {
+    if (nodeIds.length === 0) return;
+    for (const id of nodeIds) {
+      if (id.includes("\0")) {
+        throw new Error(`nodeId ${JSON.stringify(id)} must not contain NUL`);
+      }
+    }
+    host.clear_node_transforms(surfaceKey, nodeIds.join("\0"));
+    return;
+  }
+  host.clear_node_transforms(surfaceKey, undefined);
+}
+
+export function scrollTo(
+  host: Pick<ThingWebLike, "scroll_to">,
+  surfaceKey: string,
+  nodeId: string,
+  x: number,
+  y: number,
+): boolean {
+  if (!host.scroll_to) {
+    throw new Error("ThingWeb host does not support scroll_to");
+  }
+  return host.scroll_to(surfaceKey, nodeId, x, y);
+}
+
 export interface ThemeColorInput {
   name: string;
   rgba: number;
@@ -279,6 +363,16 @@ export interface ThingWebLike extends GlyphSource {
   reset_store(): void;
   show_surface_key(key: string): void;
   clear_surface(): void;
+  scroll_to?(surface_key: string, node_id: string, x: number, y: number): boolean;
+  set_node_transforms?(
+    surface_key: string,
+    ids_nul: string,
+    flags: Uint32Array,
+    tx_ty: Float32Array,
+    z_order: Float64Array,
+    visible: Uint8Array,
+  ): void;
+  clear_node_transforms?(surface_key?: string | null, ids_nul?: string | null): void;
   push_key(key_kind: number, key_code: number, modifiers: number, repeat: boolean): void;
   push_text(text: string): void;
   push_compose(text: string, has_cursor: boolean, cursor_start_utf16: number, cursor_end_utf16: number): void;

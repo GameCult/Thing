@@ -27,6 +27,10 @@ import {
   CURSOR_NWSE_RESIZE,
   CURSOR_POINTER,
   CURSOR_TEXT,
+  OP_IMAGE,
+  TRANSFORM_HAS_TRANSLATE,
+  TRANSFORM_HAS_VISIBLE,
+  TRANSFORM_HAS_Z_ORDER,
 } from "../src/wasm.js";
 
 type Listener = (ev: unknown) => void;
@@ -44,6 +48,7 @@ class FakeDomElement {
   readonly style: Record<string, string> = {};
   readonly attrs = new Map<string, string>();
   readonly listeners = new Map<string, Set<Listener>>();
+  readonly captureListeners = new Map<string, Set<Listener>>();
   readonly children: FakeDomElement[] = [];
   parent: FakeDomElement | null = null;
   removed = false;
@@ -57,29 +62,53 @@ class FakeDomElement {
     this.attrs.set(name, value);
   }
 
-  addEventListener(type: string, fn: Listener): void {
-    let set = this.listeners.get(type);
+  addEventListener(type: string, fn: Listener, opts?: boolean | { capture?: boolean }): void {
+    const capture = typeof opts === "boolean" ? opts : Boolean(opts?.capture);
+    const map = capture ? this.captureListeners : this.listeners;
+    let set = map.get(type);
     if (!set) {
       set = new Set();
-      this.listeners.set(type, set);
+      map.set(type, set);
     }
     set.add(fn);
   }
 
-  removeEventListener(type: string, fn: Listener): void {
-    this.listeners.get(type)?.delete(fn);
+  removeEventListener(type: string, fn: Listener, opts?: boolean | { capture?: boolean }): void {
+    const capture = typeof opts === "boolean" ? opts : Boolean(opts?.capture);
+    const map = capture ? this.captureListeners : this.listeners;
+    map.get(type)?.delete(fn);
   }
 
   dispatch(type: string, ev: Record<string, unknown> = {}, bubble = true): void {
-    const event = { target: this, ...ev };
+    let stopped = false;
+    const origStop = typeof ev.stopPropagation === "function" ? (ev.stopPropagation as () => void) : null;
+    const event = {
+      target: this,
+      ...ev,
+      stopPropagation: () => {
+        stopped = true;
+        origStop?.();
+      },
+    };
+    const chain: FakeDomElement[] = [];
     // eslint-disable-next-line @typescript-eslint/no-this-alias
     let cur: FakeDomElement | null = this;
     while (cur) {
-      for (const fn of [...(cur.listeners.get(type) ?? [])]) {
-        fn(event);
-      }
+      chain.push(cur);
       if (!bubble) break;
       cur = cur.parent;
+    }
+    for (let i = chain.length - 1; i >= 0; i--) {
+      if (stopped) return;
+      for (const fn of [...(chain[i].captureListeners.get(type) ?? [])]) {
+        fn(event);
+      }
+    }
+    for (const node of chain) {
+      if (stopped) return;
+      for (const fn of [...(node.listeners.get(type) ?? [])]) {
+        fn(event);
+      }
     }
   }
 
@@ -186,6 +215,26 @@ class FakeWindow {
   readonly cancelledRafs: number[] = [];
   readonly timers = new Map<number, () => void>();
   readonly clearedTimers: number[] = [];
+  readonly listeners = new Map<string, Set<Listener>>();
+
+  addEventListener(type: string, fn: Listener): void {
+    let set = this.listeners.get(type);
+    if (!set) {
+      set = new Set();
+      this.listeners.set(type, set);
+    }
+    set.add(fn);
+  }
+
+  removeEventListener(type: string, fn: Listener): void {
+    this.listeners.get(type)?.delete(fn);
+  }
+
+  dispatch(type: string, ev: Record<string, unknown> = {}): void {
+    for (const fn of [...(this.listeners.get(type) ?? [])]) {
+      fn(ev);
+    }
+  }
 
   getComputedStyle(el: FakeDomElement): { position: string } {
     return { position: el.style.position || "static" };
@@ -1492,5 +1541,306 @@ test("mountThingWeb cleans up canvas, textarea, and listeners when show_surface_
     assert.equal(container.listeners.get("focusout")?.size ?? 0, 0, "container focusout listener must be removed");
   } finally {
     (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = prevRO;
+  }
+});
+
+test("passthrough mode routes unclaimed events to sibling WebGL canvas, manages eventTarget cursor, and cleans up", () => {
+  const prevRO = globalThis.ResizeObserver;
+  (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = class {
+    observe(): void {}
+    disconnect(): void {}
+  };
+
+  try {
+    const win = new FakeWindow();
+    const doc = new FakeDomDocument();
+    doc.defaultView = win;
+
+    const stage = doc.createElement("div");
+    stage.style.cursor = "crosshair";
+    const webglCanvas = doc.createElement("canvas");
+    const overlayContainer = doc.createElement("div");
+    stage.appendChild(webglCanvas);
+    stage.appendChild(overlayContainer);
+
+    const webglEvents: string[] = [];
+    let lastWheelPrevented = false;
+    let lastCtxPrevented = false;
+    webglCanvas.addEventListener("pointerdown", () => webglEvents.push("down"));
+    webglCanvas.addEventListener("wheel", () => webglEvents.push("wheel"));
+    webglCanvas.addEventListener("contextmenu", () => webglEvents.push("contextmenu"));
+
+    const hostCalls: string[] = [];
+    let overAt = (_x: number, _y: number) => false;
+    let wheelAt = (_x: number, _y: number) => false;
+    let cursorAt = (_x: number, _y: number) => CURSOR_DEFAULT;
+    let frameOverSurface = false;
+    let frameCursor = CURSOR_DEFAULT;
+
+    const host: ThingWebLike = {
+      font_upem: () => 1000,
+      glyph_outline: () => undefined,
+      register_font: () => 0,
+      set_theme: () => {},
+      apply_ws_frame: () => false,
+      reset_store: () => {},
+      show_surface_key: () => {},
+      clear_surface: () => {},
+      push_key: () => {},
+      push_text: () => {},
+      push_compose: () => {},
+      push_pointer_down: (x, y) => hostCalls.push(`down:${x},${y}`),
+      push_pointer_move: (x, y) => hostCalls.push(`move:${x},${y}`),
+      push_pointer_up: (x, y) => hostCalls.push(`up:${x},${y}`),
+      push_pointer_cancel: () => hostCalls.push("cancel"),
+      push_cursor_left: () => hostCalls.push("left"),
+      push_wheel: (x, y) => hostCalls.push(`wheel:${x},${y}`),
+      push_focus: () => {},
+      confirm: () => {},
+      confirming: () => undefined,
+      resume: () => {},
+      host_hints_at: (x, y): WebHostHintsLike => ({
+        wants_pointer: overAt(x, y),
+        wants_wheel: wheelAt(x, y),
+        wants_pointer_handler: false,
+        over_surface: overAt(x, y),
+        wants_keyboard: false,
+        cursor_shape: cursorAt(x, y),
+      }),
+      frame: () => ({
+        ...emptyFrame(),
+        over_surface: () => frameOverSurface,
+        cursor_shape: () => frameCursor,
+      }),
+    };
+
+    const mounted = mountThingWeb({
+      container: overlayContainer as unknown as HTMLElement,
+      host,
+      passthrough: true,
+      eventTarget: stage as unknown as EventTarget,
+    });
+
+    assert.equal(mounted.canvas.style.pointerEvents, "none", "canvas must stay pointer-events: none");
+    const ta = overlayContainer.children.find((c) => c.tagName === "TEXTAREA");
+    assert.ok(ta, "ImeBridge textarea should exist");
+    assert.equal(ta.style.pointerEvents, "none", "ImeBridge textarea must stay pointer-events: none");
+
+    // 1. Click/wheel/contextmenu over transparent space pass straight to WebGL sibling canvas.
+    overAt = () => false;
+    wheelAt = () => false;
+    webglCanvas.dispatch("pointerdown", { clientX: 10, clientY: 10, button: 0, pointerId: 1 });
+    webglCanvas.dispatch("wheel", {
+      clientX: 10,
+      clientY: 10,
+      deltaX: 0,
+      deltaY: 12,
+      deltaMode: 0,
+      preventDefault: () => {
+        lastWheelPrevented = true;
+      },
+    });
+    webglCanvas.dispatch("contextmenu", {
+      clientX: 10,
+      clientY: 10,
+      preventDefault: () => {
+        lastCtxPrevented = true;
+      },
+    });
+    assert.deepEqual(webglEvents, ["down", "wheel", "contextmenu"]);
+    assert.equal(lastWheelPrevented, false);
+    assert.equal(lastCtxPrevented, false);
+    assert.equal(hostCalls.length, 0);
+    assert.equal(stage.style.cursor, "crosshair");
+
+    // 2. Hover onto Thing panel updates eventTarget cursor; leaving panel restores prior cursor.
+    overAt = (x) => x >= 100;
+    cursorAt = () => CURSOR_POINTER;
+    frameOverSurface = true;
+    frameCursor = CURSOR_POINTER;
+    stage.dispatch("pointermove", { clientX: 120, clientY: 20, buttons: 0 });
+    assert.equal(stage.style.cursor, "pointer");
+    win.flushRaf();
+    assert.equal(stage.style.cursor, "pointer");
+
+    frameOverSurface = false;
+    frameCursor = CURSOR_DEFAULT;
+    stage.dispatch("pointermove", { clientX: 20, clientY: 20, buttons: 0 });
+    assert.equal(stage.style.cursor, "crosshair", "prior target cursor must restore on !overSurface");
+
+    // 3. Re-enter surface, then pointerleave restores prior cursor.
+    stage.dispatch("pointermove", { clientX: 120, clientY: 20, buttons: 0 });
+    assert.equal(stage.style.cursor, "pointer");
+    stage.dispatch("pointerleave", {}, false);
+    assert.equal(stage.style.cursor, "crosshair", "prior target cursor must restore on pointerleave");
+    assert.ok(hostCalls.includes("left"));
+
+    // 4. Claimed pointerdown + wheel + contextmenu stopPropagation; drag release on window clears activePointerId.
+    webglEvents.length = 0;
+    hostCalls.length = 0;
+    wheelAt = (x) => x >= 100;
+    webglCanvas.dispatch("pointerdown", { clientX: 120, clientY: 20, button: 0, pointerId: 7 });
+    webglCanvas.dispatch("wheel", {
+      clientX: 120,
+      clientY: 20,
+      deltaX: 0,
+      deltaY: 10,
+      deltaMode: 0,
+      preventDefault: () => {
+        lastWheelPrevented = true;
+      },
+    });
+    webglCanvas.dispatch("contextmenu", {
+      clientX: 120,
+      clientY: 20,
+      preventDefault: () => {
+        lastCtxPrevented = true;
+      },
+    });
+    assert.deepEqual(webglEvents, [], "claimed events must not reach sibling WebGL canvas");
+    assert.equal(lastWheelPrevented, true);
+    assert.equal(lastCtxPrevented, true);
+
+    // Drag outside into WebGL space, release pointerup on window:
+    overAt = () => false;
+    win.dispatch("pointerup", { clientX: 5, clientY: 5, button: 0, pointerId: 7 });
+    assert.ok(hostCalls.includes("up:5,5"));
+    assert.equal(stage.style.cursor, "crosshair");
+
+    // 5. Re-enter surface and dispose -> cursor restores and all capture/window listeners detach.
+    overAt = () => true;
+    stage.dispatch("pointermove", { clientX: 120, clientY: 20, buttons: 0 });
+    assert.equal(stage.style.cursor, "pointer");
+    mounted.dispose();
+    assert.equal(stage.style.cursor, "crosshair", "dispose() must restore prior target cursor");
+    assert.equal(stage.captureListeners.get("pointerdown")?.size ?? 0, 0);
+    assert.equal(stage.captureListeners.get("wheel")?.size ?? 0, 0);
+    assert.equal(stage.captureListeners.get("contextmenu")?.size ?? 0, 0);
+    assert.equal(win.listeners.get("pointerup")?.size ?? 0, 0);
+    assert.equal(win.listeners.get("pointercancel")?.size ?? 0, 0);
+  } finally {
+    (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = prevRO;
+  }
+});
+
+test("renderTick reads frame.bytes() once and MountedThingWeb exposes scrollTo/transforms/clearImageCache", () => {
+  const prevRO = globalThis.ResizeObserver;
+  const prevImage = (globalThis as unknown as { Image?: unknown }).Image;
+  (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = class {
+    observe(): void {}
+    disconnect(): void {}
+  };
+  (globalThis as unknown as { Image: unknown }).Image = class {
+    src = "";
+    onload: ((ev: unknown) => void) | null = null;
+    onerror: ((ev: unknown) => void) | null = null;
+  };
+
+  try {
+    const win = new FakeWindow();
+    const doc = new FakeDomDocument();
+    doc.defaultView = win;
+    const container = doc.createElement("div");
+
+    const enc = new TextEncoder();
+    const payloadBytes = enc.encode("/img/a.pngdiag_surface");
+    let bytesReads = 0;
+    const calls: unknown[][] = [];
+
+    const host: ThingWebLike = {
+      font_upem: () => 1000,
+      glyph_outline: () => undefined,
+      register_font: () => 0,
+      set_theme: () => {},
+      apply_ws_frame: () => false,
+      reset_store: () => {},
+      show_surface_key: () => {},
+      clear_surface: () => {},
+      scroll_to: (s, n, x, y) => {
+        calls.push(["scroll_to", s, n, x, y]);
+        return true;
+      },
+      set_node_transforms: (s, ids, flags, txTy, z, vis) => {
+        calls.push(["set_node_transforms", s, ids, flags, txTy, z, vis]);
+      },
+      clear_node_transforms: (s, ids) => {
+        calls.push(["clear_node_transforms", s ?? null, ids ?? null]);
+      },
+      push_key: () => {},
+      push_text: () => {},
+      push_compose: () => {},
+      push_pointer_down: () => {},
+      push_pointer_move: () => {},
+      push_pointer_up: () => {},
+      push_pointer_cancel: () => {},
+      push_cursor_left: () => {},
+      push_wheel: () => {},
+      push_focus: () => {},
+      confirm: () => {},
+      confirming: () => undefined,
+      resume: () => {},
+      frame: () => ({
+        ...emptyFrame(),
+        ops_len: () => 1,
+        op_kinds: () => new Uint32Array([OP_IMAGE]),
+        op_data: () => new Uint32Array([0, 0, 0xffffffff, 0, 10, 0, 0, 0]),
+        op_floats: () => new Float32Array([0, 0, 16, 16, 0, 0, 0, 0, 0]),
+        bytes: () => {
+          bytesReads += 1;
+          return payloadBytes;
+        },
+        outbound_spans: () => new Uint32Array([0, 4]),
+        effect_kinds: () => new Uint32Array([0]),
+        effect_spans: () => new Uint32Array([0, 10, 0, 0]),
+        diag_codes: () => new Uint32Array([15]),
+        diag_spans: () => new Uint32Array([0, 10, 12, 0, 0, 10, 4]),
+      }),
+    };
+
+    const diags: unknown[] = [];
+    const effects: unknown[] = [];
+    const outbounds: unknown[] = [];
+    const mounted = mountThingWeb({
+      container: container as unknown as HTMLElement,
+      host,
+      onDiagnostic: (d) => diags.push(d),
+      onEffect: (e) => effects.push(e),
+      onOutboundFallback: (b) => outbounds.push(b),
+    });
+
+    win.flushRaf();
+    assert.equal(bytesReads, 1, "renderTick must call frame.bytes() exactly once per frame");
+    assert.equal(outbounds.length, 1);
+    assert.equal(effects.length, 1);
+    assert.equal(diags.length, 1);
+
+    assert.equal(mounted.scrollTo("hud/main", "log", 0, 120), true);
+    mounted.setNodeTransforms("hud/main", [
+      { nodeId: "hp-1", translate: [12, 34], zOrder: 5, visible: true },
+      { nodeId: "hp-2", visible: false },
+    ]);
+    mounted.clearNodeTransforms("hud/main", ["hp-2"]);
+    mounted.clearImageCache("/img/a.png");
+
+    assert.deepEqual(calls[0], ["scroll_to", "hud/main", "log", 0, 120]);
+    assert.equal(calls[1][0], "set_node_transforms");
+    assert.equal(calls[1][1], "hud/main");
+    assert.equal(calls[1][2], "hp-1\0hp-2");
+    assert.deepEqual(
+      calls[1][3],
+      new Uint32Array([
+        TRANSFORM_HAS_TRANSLATE | TRANSFORM_HAS_Z_ORDER | TRANSFORM_HAS_VISIBLE,
+        TRANSFORM_HAS_VISIBLE,
+      ]),
+    );
+    assert.deepEqual(calls[1][4], new Float32Array([12, 34, 0, 0]));
+    assert.deepEqual(calls[1][5], new Float64Array([5, 0]));
+    assert.deepEqual(calls[1][6], new Uint8Array([1, 0]));
+    assert.deepEqual(calls[2], ["clear_node_transforms", "hud/main", "hp-2"]);
+
+    mounted.dispose();
+  } finally {
+    (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = prevRO;
+    (globalThis as unknown as { Image?: unknown }).Image = prevImage;
   }
 });
