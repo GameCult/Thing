@@ -28,6 +28,7 @@ export interface ImeBridgeOptions {
   focusFallback: HTMLElement;
   host: ThingWebLike;
   onDirty: () => void;
+  wantsKeyboard?: () => boolean;
 }
 
 export function encodeModifiers(ev: {
@@ -93,6 +94,7 @@ export class ImeBridge {
   private readonly host: ThingWebLike;
   private readonly focusFallback: HTMLElement;
   private readonly onDirty: () => void;
+  private readonly wantsKeyboard: () => boolean;
   private isComposing = false;
   private justEndedComposition = false;
   private composeBaseOffset = 0;
@@ -103,6 +105,7 @@ export class ImeBridge {
     this.host = options.host;
     this.focusFallback = options.focusFallback;
     this.onDirty = options.onDirty;
+    this.wantsKeyboard = options.wantsKeyboard ?? (() => true);
 
     const ta = options.container.ownerDocument.createElement("textarea");
     ta.tabIndex = -1;
@@ -159,7 +162,9 @@ export class ImeBridge {
     if (mapped.printable !== undefined && !ev.metaKey && ((!ev.ctrlKey && !ev.altKey) || isAltGr)) {
       this.host.push_text(mapped.printable);
     }
-    ev.preventDefault();
+    if (this.wantsKeyboard()) {
+      ev.preventDefault();
+    }
     this.onDirty();
   }
 

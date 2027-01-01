@@ -452,7 +452,7 @@ test("mountThingWeb resyncs focus on WS reconnect, passes embed keydowns through
     assert.equal(embedPrevented, false);
     assert.deepEqual(takeOps(), []);
 
-    // Keydown directly on canvas or textarea IS forwarded to Thing.
+    // Keydown directly on canvas or textarea IS forwarded to Thing, without preventDefault when wants_keyboard() is false.
     let canvasPrevented = false;
     canvas.dispatch("keydown", {
       key: "a",
@@ -467,7 +467,7 @@ test("mountThingWeb resyncs focus on WS reconnect, passes embed keydowns through
         canvasPrevented = true;
       },
     });
-    assert.equal(canvasPrevented, true);
+    assert.equal(canvasPrevented, false);
     const canvasOps = takeOps();
     assert.equal(canvasOps.filter((o) => o.op === "push_key").length, 1);
     assert.equal(canvasOps.filter((o) => o.op === "push_text").length, 1);
@@ -1128,6 +1128,137 @@ test("mountThingWeb skips setPointerCapture and wheel preventDefault when host_h
     );
     assert.equal(uiWheelPrevented, true);
     assert.deepEqual(wheelCalls, [[40, 30, 0, -60]]);
+
+    mounted.dispose();
+  } finally {
+    (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = prevRO;
+  }
+});
+
+test("mountThingWeb skips keydown preventDefault when wants_keyboard is false and skips contextmenu preventDefault off-surface", () => {
+  const prevRO = (globalThis as unknown as { ResizeObserver?: unknown }).ResizeObserver;
+  (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = class {
+    observe(): void {}
+    disconnect(): void {}
+  };
+
+  try {
+    const win = new FakeWindow();
+    const doc = new FakeDomDocument();
+    doc.defaultView = win;
+    const container = doc.createElement("div");
+
+    let wantsKb = false;
+    let overSurface = false;
+    const host: ThingWebLike = {
+      font_upem: () => 1000,
+      glyph_outline: () => undefined,
+      register_font: () => 0,
+      set_theme: () => {},
+      apply_ws_frame: () => false,
+      reset_store: () => {},
+      show_surface_key: () => {},
+      clear_surface: () => {},
+      push_key: () => {},
+      push_text: () => {},
+      push_compose: () => {},
+      push_pointer_down: () => {},
+      push_pointer_move: () => {},
+      push_pointer_up: () => {},
+      push_pointer_cancel: () => {},
+      push_cursor_left: () => {},
+      push_wheel: () => {},
+      push_focus: () => {},
+      host_hints_at: (): WebHostHintsLike => ({
+        wants_pointer: overSurface,
+        wants_wheel: false,
+        wants_pointer_handler: false,
+        over_surface: overSurface,
+        wants_keyboard: wantsKb,
+        cursor_shape: CURSOR_DEFAULT,
+      }),
+      confirm: () => {},
+      confirming: () => undefined,
+      resume: () => {},
+      frame: () => ({
+        ...emptyFrame(),
+        wants_keyboard: () => wantsKb,
+      }),
+    };
+
+    const mounted = mountThingWeb({
+      container: container as unknown as HTMLElement,
+      host,
+    });
+    const canvas = mounted.canvas as unknown as FakeDomElement;
+    win.flushRaf();
+
+    // 1. Keydown with frame.wants_keyboard() === false skips preventDefault (WASD/Space reaches WebGL).
+    let keyPreventedOff = false;
+    canvas.dispatch("keydown", {
+      key: "w",
+      isComposing: false,
+      keyCode: 87,
+      repeat: false,
+      shiftKey: false,
+      ctrlKey: false,
+      altKey: false,
+      metaKey: false,
+      preventDefault: () => {
+        keyPreventedOff = true;
+      },
+    });
+    assert.equal(keyPreventedOff, false, "keydown must NOT call preventDefault when wants_keyboard() is false");
+
+    // Once frame.wants_keyboard() flips to true (e.g. TextInput focused), keydown calls preventDefault.
+    wantsKb = true;
+    win.flushRaf();
+    let keyPreventedOn = false;
+    canvas.dispatch("keydown", {
+      key: "w",
+      isComposing: false,
+      keyCode: 87,
+      repeat: false,
+      shiftKey: false,
+      ctrlKey: false,
+      altKey: false,
+      metaKey: false,
+      preventDefault: () => {
+        keyPreventedOn = true;
+      },
+    });
+    assert.equal(keyPreventedOn, true, "keydown MUST call preventDefault when wants_keyboard() is true");
+
+    // 2. Contextmenu over transparent background (overSurface === false) skips preventDefault.
+    let ctxPreventedOff = false;
+    canvas.dispatch(
+      "contextmenu",
+      {
+        clientX: 10,
+        clientY: 10,
+        preventDefault: () => {
+          ctxPreventedOff = true;
+        },
+      },
+      false,
+    );
+    assert.equal(ctxPreventedOff, false, "contextmenu off-surface must NOT call preventDefault");
+
+    // Over Thing surface (overSurface === true) calls preventDefault.
+    overSurface = true;
+    let ctxPreventedOn = false;
+    canvas.dispatch(
+      "contextmenu",
+      {
+        clientX: 40,
+        clientY: 40,
+        preventDefault: () => {
+          ctxPreventedOn = true;
+        },
+      },
+      false,
+    );
+    assert.equal(ctxPreventedOn, true, "contextmenu overSurface must call preventDefault");
 
     mounted.dispose();
   } finally {
