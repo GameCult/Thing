@@ -3674,6 +3674,11 @@
           "variant_name": "Number",
           "cs_type_name": null,
           "payload": "Unit"
+        },
+        "2": {
+          "variant_name": "Password",
+          "cs_type_name": null,
+          "payload": "Unit"
         }
       },
       "reserved_slots": [],
@@ -4614,6 +4619,14 @@
                   "default": null,
                   "catalog_type_name": "GameCult.Thing.Contract.CommandRef",
                   "domain": null
+                },
+                "3": {
+                  "name": "enabled",
+                  "wire_type": "option<ref:ValBool>",
+                  "nullable": true,
+                  "default": "Null",
+                  "catalog_type_name": "GameCult.Thing.Contract.ValBool",
+                  "domain": null
                 }
               },
               "reserved_slots": []
@@ -4700,6 +4713,14 @@
                   "default": "Null",
                   "catalog_type_name": "GameCult.Thing.Contract.CommandRef",
                   "domain": null
+                },
+                "7": {
+                  "name": "enabled",
+                  "wire_type": "option<ref:ValBool>",
+                  "nullable": true,
+                  "default": "Null",
+                  "catalog_type_name": "GameCult.Thing.Contract.ValBool",
+                  "domain": null
                 }
               },
               "reserved_slots": []
@@ -4767,6 +4788,36 @@
                   "default": "Null",
                   "catalog_type_name": "GameCult.Thing.Contract.CommandRef",
                   "domain": null
+                },
+                "7": {
+                  "name": "enabled",
+                  "wire_type": "option<ref:ValBool>",
+                  "nullable": true,
+                  "default": "Null",
+                  "catalog_type_name": "GameCult.Thing.Contract.ValBool",
+                  "domain": null
+                },
+                "8": {
+                  "name": "read_only",
+                  "wire_type": "option<bool>",
+                  "nullable": true,
+                  "default": "Null",
+                  "catalog_type_name": "System.Nullable<System.Boolean>",
+                  "domain": null
+                },
+                "9": {
+                  "name": "max_length",
+                  "wire_type": "option<i32>",
+                  "nullable": true,
+                  "default": "Null",
+                  "catalog_type_name": "System.Nullable<System.Int32>",
+                  "domain": {
+                    "name": "Count",
+                    "base": "I32",
+                    "rules": [
+                      "NonNegative"
+                    ]
+                  }
                 }
               },
               "reserved_slots": []
@@ -4809,6 +4860,14 @@
                   "nullable": false,
                   "default": null,
                   "catalog_type_name": "GameCult.Thing.Contract.CommandRef",
+                  "domain": null
+                },
+                "4": {
+                  "name": "enabled",
+                  "wire_type": "option<ref:ValBool>",
+                  "nullable": true,
+                  "default": "Null",
+                  "catalog_type_name": "GameCult.Thing.Contract.ValBool",
                   "domain": null
                 }
               },
@@ -8488,6 +8547,14 @@
           "default": null,
           "catalog_type_name": "GameCult.Thing.Contract.CommandRef",
           "domain": null
+        },
+        "4": {
+          "name": "enabled",
+          "wire_type": "option<ref:ValBool>",
+          "nullable": true,
+          "default": "Null",
+          "catalog_type_name": "GameCult.Thing.Contract.ValBool",
+          "domain": null
         }
       },
       "arms": {},
@@ -8820,6 +8887,14 @@
           "nullable": true,
           "default": "Null",
           "catalog_type_name": "GameCult.Thing.Contract.CommandRef",
+          "domain": null
+        },
+        "7": {
+          "name": "enabled",
+          "wire_type": "option<ref:ValBool>",
+          "nullable": true,
+          "default": "Null",
+          "catalog_type_name": "GameCult.Thing.Contract.ValBool",
           "domain": null
         }
       },
@@ -9638,6 +9713,36 @@
           "default": "Null",
           "catalog_type_name": "GameCult.Thing.Contract.CommandRef",
           "domain": null
+        },
+        "7": {
+          "name": "enabled",
+          "wire_type": "option<ref:ValBool>",
+          "nullable": true,
+          "default": "Null",
+          "catalog_type_name": "GameCult.Thing.Contract.ValBool",
+          "domain": null
+        },
+        "8": {
+          "name": "read_only",
+          "wire_type": "option<bool>",
+          "nullable": true,
+          "default": "Null",
+          "catalog_type_name": "System.Nullable<System.Boolean>",
+          "domain": null
+        },
+        "9": {
+          "name": "max_length",
+          "wire_type": "option<i32>",
+          "nullable": true,
+          "default": "Null",
+          "catalog_type_name": "System.Nullable<System.Int32>",
+          "domain": {
+            "name": "Count",
+            "base": "I32",
+            "rules": [
+              "NonNegative"
+            ]
+          }
         }
       },
       "arms": {},
@@ -9913,6 +10018,14 @@
           "nullable": false,
           "default": null,
           "catalog_type_name": "GameCult.Thing.Contract.CommandRef",
+          "domain": null
+        },
+        "3": {
+          "name": "enabled",
+          "wire_type": "option<ref:ValBool>",
+          "nullable": true,
+          "default": "Null",
+          "catalog_type_name": "GameCult.Thing.Contract.ValBool",
           "domain": null
         }
       },

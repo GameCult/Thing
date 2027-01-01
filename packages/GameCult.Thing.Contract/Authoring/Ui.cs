@@ -345,12 +345,13 @@ namespace GameCult.Thing.Contract.Authoring
             return builder;
         }
 
-        public NodeBuilder Toggle(ValBool @checked, CommandRef onChange, string? id = null)
+        public NodeBuilder Toggle(ValBool @checked, CommandRef onChange, string? id = null, ValBool? enabled = null)
         {
             var builder = new NodeBuilder(_ctx.ResolveId(id), NodeKind.Toggle, _ctx)
             {
                 BoolPrimary = @checked ?? throw new ArgumentNullException(nameof(@checked)),
                 CommandPrimary = onChange ?? throw new ArgumentNullException(nameof(onChange)),
+                EnabledVal = enabled,
             };
             Children.Add(builder);
             return builder;
@@ -362,7 +363,8 @@ namespace GameCult.Thing.Contract.Authoring
             double step,
             ValFiniteF64 value,
             CommandRef commit,
-            string? id = null)
+            string? id = null,
+            ValBool? enabled = null)
         {
             var builder = new NodeBuilder(_ctx.ResolveId(id), NodeKind.Slider, _ctx)
             {
@@ -371,6 +373,7 @@ namespace GameCult.Thing.Contract.Authoring
                 NumStep = step,
                 ScalarVal = value ?? throw new ArgumentNullException(nameof(value)),
                 CommandPrimary = commit ?? throw new ArgumentNullException(nameof(commit)),
+                EnabledVal = enabled,
             };
             Children.Add(builder);
             return builder;
@@ -382,8 +385,15 @@ namespace GameCult.Thing.Contract.Authoring
             ValString? initial = null,
             bool multiline = false,
             InputKind? inputKind = null,
-            string? id = null)
+            string? id = null,
+            ValBool? enabled = null,
+            bool? readOnly = null,
+            uint? maxLength = null)
         {
+            if (maxLength > int.MaxValue)
+            {
+                throw new ArgumentOutOfRangeException(nameof(maxLength), maxLength, "MaxLength must fit in a signed 32-bit Count.");
+            }
             var builder = new NodeBuilder(_ctx.ResolveId(id), NodeKind.TextInput, _ctx)
             {
                 CommandPrimary = submit ?? throw new ArgumentNullException(nameof(submit)),
@@ -391,6 +401,9 @@ namespace GameCult.Thing.Contract.Authoring
                 TextSecondary = initial ?? "",
                 IsMultiline = multiline,
                 InputKindVal = inputKind ?? InputKind.Text,
+                EnabledVal = enabled,
+                ReadOnlyVal = readOnly,
+                MaxLengthVal = maxLength is { } ml ? (int)ml : null,
             };
             Children.Add(builder);
             return builder;
@@ -402,22 +415,29 @@ namespace GameCult.Thing.Contract.Authoring
             ValString? placeholder = null,
             bool multiline = false,
             InputKind? inputKind = null,
-            string? id = null) =>
+            string? id = null,
+            ValBool? enabled = null,
+            bool? readOnly = null,
+            uint? maxLength = null) =>
             TextInput(
                 submit,
                 placeholder,
                 (ValString)initial,
                 multiline,
                 inputKind,
-                id);
+                id,
+                enabled,
+                readOnly,
+                maxLength);
 
-        public NodeBuilder Select(OptionList options, Bind value, CommandRef onChange, string? id = null)
+        public NodeBuilder Select(OptionList options, Bind value, CommandRef onChange, string? id = null, ValBool? enabled = null)
         {
             var builder = new NodeBuilder(_ctx.ResolveId(id), NodeKind.Select, _ctx)
             {
                 Options = options ?? throw new ArgumentNullException(nameof(options)),
                 BindVal = value ?? throw new ArgumentNullException(nameof(value)),
                 CommandPrimary = onChange ?? throw new ArgumentNullException(nameof(onChange)),
+                EnabledVal = enabled,
             };
             Children.Add(builder);
             return builder;
@@ -427,8 +447,9 @@ namespace GameCult.Thing.Contract.Authoring
             IEnumerable<SelectOption> options,
             Bind value,
             CommandRef onChange,
-            string? id = null) =>
-            Select(new LiteralOptions((options ?? throw new ArgumentNullException(nameof(options))).ToImmutableArray()), value, onChange, id);
+            string? id = null,
+            ValBool? enabled = null) =>
+            Select(new LiteralOptions((options ?? throw new ArgumentNullException(nameof(options))).ToImmutableArray()), value, onChange, id, enabled);
 
         public NodeBuilder Image(
             string catalog,
@@ -686,6 +707,9 @@ namespace GameCult.Thing.Contract.Authoring
         internal ImmutableArray<FontFeature> TextFeatures = ImmutableArray<FontFeature>.Empty;
         internal ValBool BoolPrimary = true;
         internal ValBool? BoolSecondary;
+        internal ValBool? EnabledVal;
+        internal bool? ReadOnlyVal;
+        internal int? MaxLengthVal;
         internal ValString? ButtonArg;
         internal CommandRef? CommandPrimary;
         internal CommandRef? CommandSecondary;
@@ -837,6 +861,52 @@ namespace GameCult.Thing.Contract.Authoring
         public NodeBuilder Initial(ValString initial) { TextSecondary = initial ?? throw new ArgumentNullException(nameof(initial)); return this; }
         public NodeBuilder Multiline(bool multiline = true) { IsMultiline = multiline; return this; }
         public NodeBuilder InputKind(GameCult.Thing.Contract.InputKind kind) { InputKindVal = kind ?? throw new ArgumentNullException(nameof(kind)); return this; }
+        public NodeBuilder Password()
+        {
+            if (Kind != NodeKind.TextInput)
+            {
+                throw new InvalidOperationException($"Password is only supported on TextInput nodes (found {Kind}).");
+            }
+            InputKindVal = GameCult.Thing.Contract.InputKind.Password;
+            return this;
+        }
+        public NodeBuilder Enabled(ValBool enabled)
+        {
+            var val = enabled ?? throw new ArgumentNullException(nameof(enabled));
+            if (Kind == NodeKind.Button)
+            {
+                BoolPrimary = val;
+                return this;
+            }
+            if (Kind is NodeKind.Toggle or NodeKind.Slider or NodeKind.TextInput or NodeKind.Select)
+            {
+                EnabledVal = val;
+                return this;
+            }
+            throw new InvalidOperationException($"Enabled is only supported on Button, Toggle, Slider, TextInput, or Select nodes (found {Kind}).");
+        }
+        public NodeBuilder ReadOnly(bool readOnly = true)
+        {
+            if (Kind != NodeKind.TextInput)
+            {
+                throw new InvalidOperationException($"ReadOnly is only supported on TextInput nodes (found {Kind}).");
+            }
+            ReadOnlyVal = readOnly;
+            return this;
+        }
+        public NodeBuilder MaxLength(uint maxLength)
+        {
+            if (Kind != NodeKind.TextInput)
+            {
+                throw new InvalidOperationException($"MaxLength is only supported on TextInput nodes (found {Kind}).");
+            }
+            if (maxLength > int.MaxValue)
+            {
+                throw new ArgumentOutOfRangeException(nameof(maxLength), maxLength, "MaxLength must fit in a signed 32-bit Count.");
+            }
+            MaxLengthVal = (int)maxLength;
+            return this;
+        }
 
         public NodeBuilder OnChange(CommandRef command)
         {
@@ -1028,10 +1098,10 @@ namespace GameCult.Thing.Contract.Authoring
                 NodeKind.Text => new TextNode(common, TextContent, TextStyleToken, TextWrap, TextMaxLines, TextSelectable, TextAxes, TextFeatures, TextPalette, TextEllipsis, TextSpans),
                 NodeKind.Image => new ImageNode(common, TextStyleToken, TextSecondaryStr, ImageFitVal, TextContent, tooltipNode),
                 NodeKind.Button => new ButtonNode(common, children, CommandPrimary!, BoolPrimary, BoolSecondary, tooltipNode, ButtonArg),
-                NodeKind.Toggle => new ToggleNode(common, BoolPrimary, CommandPrimary!),
-                NodeKind.Slider => new SliderNode(common, NumMin, NumMax, NumStep, ScalarVal, CommandPrimary!, CommandSecondary),
-                NodeKind.TextInput => new TextInputNode(common, IsMultiline, InputKindVal, TextContent, TextSecondary, CommandPrimary!, CommandSecondary),
-                NodeKind.Select => new SelectNode(common, Options!, BindVal!, CommandPrimary!),
+                NodeKind.Toggle => new ToggleNode(common, BoolPrimary, CommandPrimary!, EnabledVal),
+                NodeKind.Slider => new SliderNode(common, NumMin, NumMax, NumStep, ScalarVal, CommandPrimary!, CommandSecondary, EnabledVal),
+                NodeKind.TextInput => new TextInputNode(common, IsMultiline, InputKindVal, TextContent, TextSecondary, CommandPrimary!, CommandSecondary, EnabledVal, ReadOnlyVal, MaxLengthVal),
+                NodeKind.Select => new SelectNode(common, Options!, BindVal!, CommandPrimary!, EnabledVal),
                 NodeKind.Repeat => new RepeatNode(common, Collection!, KeyMember!, children[0]),
                 NodeKind.Overlay => new OverlayNode(common, AnchorVal!, ModalVal, CommandPrimary!, children),
                 NodeKind.Plot => new PlotNode(

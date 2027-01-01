@@ -938,6 +938,7 @@
                 (key: 0, name: "common", ty: Named("NodeCommon")),
                 (key: 1, name: "checked", ty: Named("ValBool")),
                 (key: 2, name: "on_change", ty: Named("CommandRef")),
+                (key: 3, name: "enabled", ty: Option(Named("ValBool")), default: Some(Null)),
             ],
         ),
         (
@@ -950,6 +951,7 @@
                 (key: 4, name: "value", ty: Named("ValFiniteF64")),
                 (key: 5, name: "commit", ty: Named("CommandRef")),
                 (key: 6, name: "on_scrub", ty: Option(Named("CommandRef")), default: Some(Null)),
+                (key: 7, name: "enabled", ty: Option(Named("ValBool")), default: Some(Null)),
             ],
         ),
         (
@@ -962,6 +964,9 @@
                 (key: 4, name: "initial", ty: Named("ValString")),
                 (key: 5, name: "submit", ty: Named("CommandRef")),
                 (key: 6, name: "on_change", ty: Option(Named("CommandRef")), default: Some(Null)),
+                (key: 7, name: "enabled", ty: Option(Named("ValBool")), default: Some(Null)),
+                (key: 8, name: "read_only", ty: Option(Bool), default: Some(Null)),
+                (key: 9, name: "max_length", ty: Option(Named("Count")), default: Some(Null)),
             ],
         ),
         (
@@ -992,6 +997,7 @@
                 (key: 1, name: "options", ty: Named("OptionList")),
                 (key: 2, name: "value", ty: Named("Bind")),
                 (key: 3, name: "on_change", ty: Named("CommandRef")),
+                (key: 4, name: "enabled", ty: Option(Named("ValBool")), default: Some(Null)),
             ],
         ),
         (
@@ -1522,6 +1528,7 @@
             arms: [
                 (key: 0, variant_name: "Text"),
                 (key: 1, variant_name: "Number"),
+                (key: 2, variant_name: "Password"),
             ],
         ),
         (

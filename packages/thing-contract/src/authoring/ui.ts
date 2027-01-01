@@ -863,12 +863,19 @@ export const ui = {
     };
   },
 
-  toggle(checked: ValBoolInput, onChange: CommandInput, opts: NodeCommonInput = {}): Node {
+  toggle(
+    checked: ValBoolInput,
+    onChange: CommandInput,
+    opts: NodeCommonInput & {
+      readonly enabled?: ValBoolInput | null;
+    } = {},
+  ): Node {
     return {
       kind: "Toggle",
       common: buildCommon(opts),
       checked: toValBool(checked),
       onChange: toCommandRef(onChange),
+      enabled: opts.enabled != null ? toValBool(opts.enabled) : null,
     };
   },
 
@@ -879,6 +886,7 @@ export const ui = {
     readonly value: ValF64Input;
     readonly commit: CommandInput;
     readonly onScrub?: CommandInput | null;
+    readonly enabled?: ValBoolInput | null;
   }): Node {
     return {
       kind: "Slider",
@@ -889,6 +897,7 @@ export const ui = {
       value: toValF64(opts.value),
       commit: toCommandRef(opts.commit),
       onScrub: opts.onScrub != null ? toCommandRef(opts.onScrub) : null,
+      enabled: opts.enabled != null ? toValBool(opts.enabled) : null,
     };
   },
 
@@ -898,17 +907,28 @@ export const ui = {
     readonly initial?: ValStringInput;
     readonly multiline?: boolean;
     readonly inputKind?: InputKind["kind"];
+    readonly password?: boolean;
     readonly onChange?: CommandInput | null;
+    readonly enabled?: ValBoolInput | null;
+    readonly readOnly?: boolean | null;
+    readonly maxLength?: number | null;
   }): Node {
+    if (opts.password && opts.inputKind && opts.inputKind !== "Password") {
+      throw new Error(`Conflicting inputKind '${opts.inputKind}' and password: true on ui.textInput.`);
+    }
+    const kind: InputKind["kind"] = opts.password ? "Password" : (opts.inputKind ?? "Text");
     return {
       kind: "TextInput",
       common: buildCommon(opts),
       multiline: opts.multiline ?? false,
-      inputKind: { kind: opts.inputKind ?? "Text" },
+      inputKind: { kind },
       placeholder: toValString(opts.placeholder ?? ""),
       initial: toValString(opts.initial ?? ""),
       submit: toCommandRef(opts.submit),
       onChange: opts.onChange != null ? toCommandRef(opts.onChange) : null,
+      enabled: opts.enabled != null ? toValBool(opts.enabled) : null,
+      readOnly: opts.readOnly ?? null,
+      maxLength: opts.maxLength != null ? assertCount(opts.maxLength) : null,
     };
   },
 
@@ -916,6 +936,7 @@ export const ui = {
     readonly options: OptionList | readonly SelectOption[];
     readonly value: Bind;
     readonly onChange: CommandInput;
+    readonly enabled?: ValBoolInput | null;
   }): Node {
     const optionList: OptionList = Array.isArray(opts.options)
       ? { kind: "Literal", options: opts.options }
@@ -926,6 +947,7 @@ export const ui = {
       options: optionList,
       value: opts.value,
       onChange: toCommandRef(opts.onChange),
+      enabled: opts.enabled != null ? toValBool(opts.enabled) : null,
     };
   },
 

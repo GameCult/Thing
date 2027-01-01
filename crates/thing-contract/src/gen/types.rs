@@ -1083,6 +1083,8 @@ pub struct ToggleNode {
     pub checked: super::types::ValBool,
     #[cultcache(key = 2)]
     pub on_change: super::types::CommandRef,
+    #[cultcache(key = 3, default)]
+    pub enabled: ::std::option::Option<super::types::ValBool>,
 }
 
 #[derive(Clone, Debug, PartialEq, ::cultcache_rs::CultSlots)]
@@ -1101,6 +1103,8 @@ pub struct SliderNode {
     pub commit: super::types::CommandRef,
     #[cultcache(key = 6, default)]
     pub on_scrub: ::std::option::Option<super::types::CommandRef>,
+    #[cultcache(key = 7, default)]
+    pub enabled: ::std::option::Option<super::types::ValBool>,
 }
 
 #[derive(Clone, Debug, PartialEq, ::cultcache_rs::CultSlots)]
@@ -1119,6 +1123,12 @@ pub struct TextInputNode {
     pub submit: super::types::CommandRef,
     #[cultcache(key = 6, default)]
     pub on_change: ::std::option::Option<super::types::CommandRef>,
+    #[cultcache(key = 7, default)]
+    pub enabled: ::std::option::Option<super::types::ValBool>,
+    #[cultcache(key = 8, default)]
+    pub read_only: ::std::option::Option<bool>,
+    #[cultcache(key = 9, default)]
+    pub max_length: ::std::option::Option<super::domain::Count>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, ::cultcache_rs::CultSlots)]
@@ -1156,6 +1166,8 @@ pub struct SelectNode {
     pub value: super::types::Bind,
     #[cultcache(key = 3)]
     pub on_change: super::types::CommandRef,
+    #[cultcache(key = 4, default)]
+    pub enabled: ::std::option::Option<super::types::ValBool>,
 }
 
 #[derive(Clone, Debug, PartialEq, ::cultcache_rs::CultSlots)]
@@ -1918,6 +1930,8 @@ pub enum InputKind {
     Text,
     #[cultcache(key = 1)]
     Number,
+    #[cultcache(key = 2)]
+    Password,
 }
 
 #[derive(Clone, Debug, PartialEq, ::cultcache_rs::CultUnion)]
