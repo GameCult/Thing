@@ -2368,6 +2368,47 @@ test("H10b synchronous wantsKeyboard after pointerdown prevents default before r
         `passthrough=${passthrough}: keydown after Escape before rAF must release preventDefault()`,
       );
 
+      // In non-passthrough mode, clicking off-surface (!claim) on empty space must also refresh
+      // lastWantsKeyboard synchronously to false before rAF.
+      if (!passthrough) {
+        uiCanvas.dispatch("pointerdown", { clientX: 50, clientY: 12, button: 0, pointerId: 2 });
+        let overSurface = true;
+        const origHintsAt = host.host_hints_at!;
+        const origDown = host.push_pointer_down.bind(host);
+        host.push_pointer_down = (x, y, b, m) => {
+          origDown(x, y, b, m);
+          if (x > 200) {
+            wantsKb = false;
+          }
+        };
+        host.host_hints_at = (x, y) => ({
+          ...origHintsAt(x, y),
+          wants_pointer: overSurface,
+          over_surface: overSurface,
+        });
+        overSurface = false;
+        uiCanvas.dispatch("pointerdown", { clientX: 250, clientY: 12, button: 0, pointerId: 3 });
+        let offPrevented = false;
+        uiCanvas.dispatch("keydown", {
+          key: "w",
+          isComposing: false,
+          keyCode: 87,
+          repeat: false,
+          shiftKey: false,
+          ctrlKey: false,
+          altKey: false,
+          metaKey: false,
+          preventDefault: () => {
+            offPrevented = true;
+          },
+        });
+        assert.equal(
+          offPrevented,
+          false,
+          "non-passthrough !claim pointerdown must refresh lastWantsKeyboard to false before rAF",
+        );
+      }
+
       mounted.dispose();
     }
   } finally {

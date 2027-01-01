@@ -535,11 +535,9 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
       }
     }
     host.push_pointer_down(x, y, btn, encodeModifiers(ev));
-    if (claim) {
-      const postHints = readHostHintsAt(host, x, y);
-      if (postHints !== null) {
-        lastWantsKeyboard = postHints.wantsKeyboard;
-      }
+    const postHints = readHostHintsAt(host, x, y);
+    if (postHints !== null) {
+      lastWantsKeyboard = postHints.wantsKeyboard;
     }
     scheduleFrame();
   };

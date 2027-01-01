@@ -372,6 +372,18 @@ impl Input {
         self.tooltip = None;
     }
 
+    pub(crate) fn has_escape_cancellable_press(&self) -> bool {
+        matches!(
+            self.pointer.press,
+            Some(
+                Press::Drag { .. }
+                    | Press::PendingDrag { .. }
+                    | Press::Scrollbar { .. }
+                    | Press::ItemDrag { .. }
+            )
+        )
+    }
+
     pub(crate) fn needs_reconcile(&self) -> bool {
         self.focus.needs_reveal() || self.session.as_ref().is_some_and(|s| s.reveal)
     }

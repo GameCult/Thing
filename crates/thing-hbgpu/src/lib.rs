@@ -703,6 +703,7 @@ struct FaceEntry {
     bytes: Box<[u8]>,
     face_index: u32,
     upem: u16,
+    has_bitmap_strikes: bool,
     variants: HashMap<QuantizedAxes, NonNull<ThingHbFont>>,
 }
 
@@ -775,12 +776,14 @@ impl HbFontStore {
             return Err(FontError::InvalidFont);
         }
 
+        let has_bitmap_strikes = thing_text::emoji::has_bitmap_strikes(bytes, face_index);
         let id = FaceId(self.faces.len() as u32);
         self.faces.push(FaceEntry {
             raw_face,
             bytes: bytes.to_vec().into_boxed_slice(),
             face_index,
             upem,
+            has_bitmap_strikes,
             variants: HashMap::new(),
         });
         Ok(id)
@@ -843,6 +846,13 @@ impl HbFontStore {
         self.faces
             .get(face.0 as usize)
             .map(|entry| (entry.bytes.as_ref(), entry.face_index))
+    }
+
+    pub fn face_has_bitmap_strikes(&self, face: FaceId) -> Result<bool, FontError> {
+        self.faces
+            .get(face.0 as usize)
+            .map(|entry| entry.has_bitmap_strikes)
+            .ok_or(FontError::UnknownFace(face))
     }
 
     pub fn has_axis(&self, face: FaceId, tag: FontTag) -> Result<bool, FontError> {
@@ -1080,6 +1090,12 @@ pub struct BitmapBlob {
     pub origin_bottom_left: bool,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct CachedBitmapEntry {
+    blob: BitmapBlob,
+    last_used_frame: u64,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PersistentState {
     Active,
@@ -1107,7 +1123,6 @@ struct FrameRollback {
     prev_pending_bitmap_uploads_len: usize,
     prev_pending_bitmap_staging_len: usize,
     prev_bitmap_cache_bytes: usize,
-    prev_bitmap_reset_pending: bool,
     added_glyph_keys: Vec<(FaceId, u32, QuantizedAxes)>,
     added_paint_keys: Vec<(FaceId, u32, QuantizedAxes, u32)>,
     added_static_path_keys: Vec<u64>,
@@ -1130,9 +1145,8 @@ pub struct HbGpuAtlas {
     glyph_cache: HashMap<(FaceId, u32, QuantizedAxes), Option<BlobRef>>,
     paint_cache: HashMap<(FaceId, u32, QuantizedAxes, u32), Option<BlobRef>>,
     static_path_cache: HashMap<u64, Option<BlobRef>>,
-    bitmap_cache: HashMap<(FaceId, u32, u16), Option<BitmapBlob>>,
+    bitmap_cache: HashMap<(FaceId, u32, u16), CachedBitmapEntry>,
     bitmap_cache_bytes: usize,
-    bitmap_reset_pending: bool,
 
     dyn_cap: u32,
     dyn_head: u32,
@@ -1204,7 +1218,6 @@ impl HbGpuAtlas {
             static_path_cache: HashMap::new(),
             bitmap_cache: HashMap::new(),
             bitmap_cache_bytes: 0,
-            bitmap_reset_pending: false,
             dyn_cap,
             dyn_head: 0,
             dyn_tail: 0,
@@ -1295,7 +1308,6 @@ impl HbGpuAtlas {
                 self.static_path_cache.clear();
                 self.bitmap_cache.clear();
                 self.bitmap_cache_bytes = 0;
-                self.bitmap_reset_pending = false;
                 self.pending_chunks.clear();
                 self.pending_staging_bytes.clear();
                 self.pending_bitmap_uploads.clear();
@@ -1326,7 +1338,6 @@ impl HbGpuAtlas {
             prev_pending_bitmap_uploads_len: self.pending_bitmap_uploads.len(),
             prev_pending_bitmap_staging_len: self.pending_bitmap_staging.len(),
             prev_bitmap_cache_bytes: self.bitmap_cache_bytes,
-            prev_bitmap_reset_pending: self.bitmap_reset_pending,
             added_glyph_keys: Vec::new(),
             added_paint_keys: Vec::new(),
             added_static_path_keys: Vec::new(),
@@ -1358,7 +1369,6 @@ impl HbGpuAtlas {
                 self.bitmap_cache.remove(&key);
             }
             self.bitmap_cache_bytes = snap.prev_bitmap_cache_bytes;
-            self.bitmap_reset_pending = snap.prev_bitmap_reset_pending;
             self.pending_chunks.truncate(snap.prev_pending_chunks_len);
             self.pending_staging_bytes
                 .truncate(snap.prev_pending_staging_len);
@@ -1539,15 +1549,19 @@ impl HbGpuAtlas {
         glyph_id: u32,
         ppem: f32,
     ) -> Result<Option<BitmapBlob>, AtlasError> {
-        let _frame_id = self.ensure_frame_active()?;
+        let frame_id = self.ensure_frame_active()?;
+        if !store.face_has_bitmap_strikes(face)? {
+            return Ok(None);
+        }
         let ppem_q = if ppem.is_finite() {
             ppem.clamp(1.0, 4096.0).round() as u16
         } else {
             16
         };
         let key = (face, glyph_id, ppem_q);
-        if let Some(&cached) = self.bitmap_cache.get(&key) {
-            return Ok(cached);
+        if let Some(cached) = self.bitmap_cache.get_mut(&key) {
+            cached.last_used_frame = frame_id;
+            return Ok(Some(cached.blob));
         }
         let (bytes, face_index) = store
             .face_bytes(face)
@@ -1558,14 +1572,6 @@ impl HbGpuAtlas {
             glyph_id,
             f32::from(ppem_q),
         ) else {
-            if self.bitmap_cache.len() < MAX_CACHED_BITMAP_GLYPHS {
-                self.bitmap_cache.insert(key, None);
-                if let Some(rb) = self.frame_rollback.as_mut() {
-                    rb.added_bitmap_keys.push(key);
-                }
-            } else {
-                self.bitmap_reset_pending = true;
-            }
             return Ok(None);
         };
 
@@ -1598,16 +1604,16 @@ impl HbGpuAtlas {
             origin_bottom_left: bmp.origin_bottom_left,
         };
         let bmp_bytes = bmp.rgba.len();
-        if self.bitmap_cache.len() < MAX_CACHED_BITMAP_GLYPHS
-            && self.bitmap_cache_bytes.saturating_add(bmp_bytes) <= MAX_BITMAP_CACHE_BYTES
-        {
-            self.bitmap_cache.insert(key, Some(blob));
-            self.bitmap_cache_bytes += bmp_bytes;
-            if let Some(rb) = self.frame_rollback.as_mut() {
-                rb.added_bitmap_keys.push(key);
-            }
-        } else {
-            self.bitmap_reset_pending = true;
+        self.bitmap_cache.insert(
+            key,
+            CachedBitmapEntry {
+                blob,
+                last_used_frame: frame_id,
+            },
+        );
+        self.bitmap_cache_bytes += bmp_bytes;
+        if let Some(rb) = self.frame_rollback.as_mut() {
+            rb.added_bitmap_keys.push(key);
         }
         Ok(Some(blob))
     }
@@ -1814,13 +1820,18 @@ impl HbGpuAtlas {
 
         let full_reset = std::mem::take(&mut self.pending_full_reset);
 
+        let current_frame = self.last_frame_id.unwrap_or(0);
         let texel_watermark = self.config.persistent_texels > 0
             && self.persistent_cursor > 0
             && self.persistent_cursor >= self.config.reset_watermark_texels;
-        let bitmap_cap_reached = self.bitmap_reset_pending
-            || self.bitmap_cache.len() >= MAX_CACHED_BITMAP_GLYPHS
-            || self.bitmap_cache_bytes >= MAX_BITMAP_CACHE_BYTES;
-        if (texel_watermark || bitmap_cap_reached)
+        let over_bitmap_cap = self.bitmap_cache.len() > MAX_CACHED_BITMAP_GLYPHS
+            || self.bitmap_cache_bytes > MAX_BITMAP_CACHE_BYTES;
+        let has_stale_bitmap = over_bitmap_cap
+            && self
+                .bitmap_cache
+                .values()
+                .any(|e| e.last_used_frame < current_frame);
+        if (texel_watermark || has_stale_bitmap)
             && matches!(self.persistent_state, PersistentState::Active)
             && let Some(frame_id) = self.last_frame_id
         {
@@ -1955,10 +1966,52 @@ mod tests {
         out
     }
 
+    fn minimal_outline_font() -> Vec<u8> {
+        let be16 = |v: u16| v.to_be_bytes();
+        let be32 = |v: u32| v.to_be_bytes();
+
+        let mut head = vec![0u8; 54];
+        head[0..4].copy_from_slice(&be32(0x0001_0000));
+        head[18..20].copy_from_slice(&be16(1000));
+
+        let mut maxp = Vec::new();
+        maxp.extend_from_slice(&be32(0x0000_5000));
+        maxp.extend_from_slice(&be16(2));
+
+        let mut tables: Vec<(&[u8; 4], Vec<u8>)> = vec![(b"head", head), (b"maxp", maxp)];
+        tables.sort_by_key(|(tag, _)| *tag);
+        let n = tables.len();
+        let header_len = 12 + n * 16;
+        let mut out = Vec::new();
+        out.extend_from_slice(&be32(0x0001_0000));
+        out.extend_from_slice(&be16(n as u16));
+        out.extend_from_slice(&be16(0));
+        out.extend_from_slice(&be16(0));
+        out.extend_from_slice(&be16(0));
+        let mut offset = header_len;
+        let mut padded = Vec::new();
+        for (tag, data) in &tables {
+            let mut p = data.clone();
+            while !p.len().is_multiple_of(4) {
+                p.push(0);
+            }
+            out.extend_from_slice(*tag);
+            out.extend_from_slice(&be32(0));
+            out.extend_from_slice(&be32(offset as u32));
+            out.extend_from_slice(&be32(data.len() as u32));
+            offset += p.len();
+            padded.extend_from_slice(&p);
+        }
+        out.extend_from_slice(&padded);
+        out
+    }
+
     #[test]
-    fn bitmap_cache_triggers_full_reset_and_stays_bounded_under_ppem_churn() {
+    fn outline_fonts_never_enter_bitmap_cache_or_trigger_reset() {
         let mut store = HbFontStore::new();
-        let face = store.register_face(&minimal_cbdt_font(), 0).unwrap();
+        let outline_face = store.register_face(&minimal_outline_font(), 0).unwrap();
+        assert!(!store.face_has_bitmap_strikes(outline_face).unwrap());
+
         let mut atlas = HbGpuAtlas::new(AtlasConfig {
             total_texels: 4096,
             persistent_texels: 3072,
@@ -1968,70 +2021,97 @@ mod tests {
         })
         .unwrap();
 
-        // 1. Churn across MAX_CACHED_BITMAP_GLYPHS + 16 distinct ppem sizes (1 per frame).
-        let mut saw_full_reset = false;
-        for frame_id in 1..=(MAX_CACHED_BITMAP_GLYPHS as u64 + 16) {
+        for frame_id in 1..=3u64 {
             atlas.begin_frame(frame_id, frame_id - 1).unwrap();
-            let ppem = frame_id as f32;
-            let blob = atlas
-                .get_or_extract_bitmap_glyph(&store, face, 1, ppem)
-                .unwrap()
-                .expect("bitmap glyph must extract");
-            assert_eq!((blob.width, blob.height), (1, 1));
-            assert!(atlas.bitmap_cache.len() <= MAX_CACHED_BITMAP_GLYPHS);
-            assert!(atlas.bitmap_cache_bytes <= MAX_BITMAP_CACHE_BYTES);
-            let delta = atlas.drain_delta();
-            if delta.full_reset {
-                saw_full_reset = true;
-                assert_eq!(delta.epoch, 2);
-                assert_eq!(atlas.bitmap_cache.len(), 1);
-                assert_eq!(atlas.bitmap_cache_bytes, 4);
+            for gid in 1..=600u32 {
+                assert!(
+                    atlas
+                        .get_or_extract_bitmap_glyph(&store, outline_face, gid, 16.0)
+                        .unwrap()
+                        .is_none()
+                );
             }
+            assert_eq!(atlas.bitmap_cache.len(), 0);
+            assert_eq!(atlas.bitmap_cache_bytes, 0);
+            let delta = atlas.drain_delta();
+            assert!(!delta.full_reset, "outline glyphs must never trigger full_reset");
+            assert_eq!(delta.epoch, 1);
         }
-        assert!(
-            saw_full_reset,
-            "exceeding MAX_CACHED_BITMAP_GLYPHS must trigger PendingReset -> full_reset"
-        );
+    }
 
-        // 2. Single-frame overflow above MAX_CACHED_BITMAP_GLYPHS keeps cache capped and arms full_reset for next frame.
-        let mut f = MAX_CACHED_BITMAP_GLYPHS as u64 + 17;
-        atlas.begin_frame(f, f - 1).unwrap();
-        for ppem in 1..=(MAX_CACHED_BITMAP_GLYPHS + 10) {
-            let _ = atlas
-                .get_or_extract_bitmap_glyph(&store, face, 1, ppem as f32)
-                .unwrap();
-            assert!(atlas.bitmap_cache.len() <= MAX_CACHED_BITMAP_GLYPHS);
-            assert!(atlas.bitmap_cache_bytes <= MAX_BITMAP_CACHE_BYTES);
+    #[test]
+    fn live_bitmap_emojis_do_not_thrash_and_stale_ppem_churn_reclaims_cleanly() {
+        let mut store = HbFontStore::new();
+        let face = store.register_face(&minimal_cbdt_font(), 0).unwrap();
+        assert!(store.face_has_bitmap_strikes(face).unwrap());
+
+        let mut atlas = HbGpuAtlas::new(AtlasConfig {
+            total_texels: 4096,
+            persistent_texels: 3072,
+            reset_watermark_texels: 2048,
+            layout: AtlasLayout::Linear,
+            texel_format: AtlasTexelFormat::Rgba32I,
+        })
+        .unwrap();
+
+        // 1. Render 520 live bitmap entries on Frame 1 AND re-render the exact same 520 on Frame 2:
+        // zero stale entries -> no PendingReset thrash loop!
+        for frame_id in 1..=2u64 {
+            atlas.begin_frame(frame_id, frame_id - 1).unwrap();
+            for ppem in 1..=520u32 {
+                let blob = atlas
+                    .get_or_extract_bitmap_glyph(&store, face, 1, ppem as f32)
+                    .unwrap()
+                    .expect("bitmap glyph must extract");
+                assert_eq!((blob.width, blob.height), (1, 1));
+            }
+            assert_eq!(atlas.bitmap_cache.len(), 520);
+            let delta = atlas.drain_delta();
+            assert!(
+                !delta.full_reset,
+                "steady-state 520 live emojis must not thrash full_reset on frame {frame_id}"
+            );
+            assert_eq!(delta.epoch, 1);
         }
-        assert!(atlas.bitmap_reset_pending);
+
+        // Non-bitmap glyph_id on a bitmap-strike face must also NOT insert `None` into bitmap_cache.
+        atlas.begin_frame(3, 2).unwrap();
+        assert!(atlas.get_or_extract_bitmap_glyph(&store, face, 99, 16.0).unwrap().is_none());
+        assert_eq!(atlas.bitmap_cache.len(), 520);
+
+        // 2. Change ppem on Frame 3 so Frame 2 entries become stale -> drain_delta arms PendingReset ->
+        // Frame 4 runs full_reset cleanly and reclaims all stale ppem entries!
+        let _ = atlas.get_or_extract_bitmap_glyph(&store, face, 1, 700.0).unwrap().unwrap();
+        assert_eq!(atlas.bitmap_cache.len(), 521);
+        let d3 = atlas.drain_delta();
+        assert!(!d3.full_reset);
+
+        atlas.begin_frame(4, 3).unwrap();
+        let _ = atlas.get_or_extract_bitmap_glyph(&store, face, 1, 700.0).unwrap().unwrap();
+        let d4 = atlas.drain_delta();
+        assert!(d4.full_reset, "stale bitmap entries past cap must trigger full_reset");
+        assert_eq!(d4.epoch, 2);
+        assert_eq!(atlas.bitmap_cache.len(), 1);
+        assert_eq!(atlas.bitmap_cache_bytes, 4);
+
+        // 3. Byte cap (> 32 MiB) with stale entry triggers reset, and abort_frame rolls back bytes.
+        atlas.bitmap_cache_bytes = MAX_BITMAP_CACHE_BYTES - 2;
+        atlas.begin_frame(5, 4).unwrap();
+        let _ = atlas.get_or_extract_bitmap_glyph(&store, face, 1, 701.0).unwrap().unwrap();
+        assert_eq!(atlas.bitmap_cache_bytes, MAX_BITMAP_CACHE_BYTES + 2);
+        atlas.abort_frame();
+        assert_eq!(atlas.bitmap_cache_bytes, MAX_BITMAP_CACHE_BYTES - 2);
+        assert_eq!(atlas.bitmap_cache.len(), 1);
+
+        // Complete frame 5 -> stale entry (frame 4 < 5) + over byte cap arms PendingReset -> frame 6 resets.
+        atlas.begin_frame(5, 4).unwrap();
+        let _ = atlas.get_or_extract_bitmap_glyph(&store, face, 1, 701.0).unwrap().unwrap();
         let _ = atlas.drain_delta();
-
-        f += 1;
-        atlas.begin_frame(f, f - 1).unwrap();
-        let next_delta = atlas.drain_delta();
-        assert!(next_delta.full_reset);
+        atlas.begin_frame(6, 5).unwrap();
+        let d6 = atlas.drain_delta();
+        assert!(d6.full_reset);
+        assert_eq!(d6.epoch, 3);
         assert_eq!(atlas.bitmap_cache.len(), 0);
         assert_eq!(atlas.bitmap_cache_bytes, 0);
-
-        // 3. Byte cap (MAX_BITMAP_CACHE_BYTES = 32 MiB) triggers reset + abort_frame rollback restores bitmap_cache_bytes.
-        f += 1;
-        atlas.bitmap_cache_bytes = MAX_BITMAP_CACHE_BYTES - 2;
-        atlas.begin_frame(f, f - 1).unwrap();
-        let _ = atlas.get_or_extract_bitmap_glyph(&store, face, 1, 32.0).unwrap();
-        assert!(atlas.bitmap_reset_pending);
-        assert_eq!(atlas.bitmap_cache.len(), 0);
-        assert_eq!(atlas.bitmap_cache_bytes, MAX_BITMAP_CACHE_BYTES - 2);
-        atlas.abort_frame();
-        assert!(!atlas.bitmap_reset_pending);
-        assert_eq!(atlas.bitmap_cache_bytes, MAX_BITMAP_CACHE_BYTES - 2);
-
-        // Normal admission on abort_frame rolls back added bytes too.
-        atlas.bitmap_cache_bytes = 100;
-        atlas.begin_frame(f + 1, f - 1).unwrap();
-        let _ = atlas.get_or_extract_bitmap_glyph(&store, face, 1, 48.0).unwrap();
-        assert_eq!(atlas.bitmap_cache_bytes, 104);
-        atlas.abort_frame();
-        assert_eq!(atlas.bitmap_cache_bytes, 100);
-        assert!(atlas.bitmap_cache.is_empty());
     }
 }

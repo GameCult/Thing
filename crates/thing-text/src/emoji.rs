@@ -217,6 +217,14 @@ fn decode_png_straight_rgba(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     Some((info.width, info.height, rgba))
 }
 
+/// Whether `bytes[face_index]` contains any embedded bitmap strikes (`CBDT`/`CBLC` or `sbix`).
+pub fn has_bitmap_strikes(bytes: &[u8], face_index: u32) -> bool {
+    let Some(font) = FontRef::from_index(bytes, face_index).ok() else {
+        return false;
+    };
+    !BitmapStrikes::new(&font).is_empty()
+}
+
 /// Extract an embedded bitmap strike (`CBDT`/`CBLC` or `sbix`) for `glyph_id` near `ppem`,
 /// returning straight-alpha RGBA8 pixels. Returns `None` for missing, monochrome mask, corrupt,
 /// or oversized strikes.

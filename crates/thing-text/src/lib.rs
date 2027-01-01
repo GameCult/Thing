@@ -648,6 +648,7 @@ impl<B: FontBackend> TextEngine<B> {
             q_axes,
             axes: Vec::new(),
         });
+        self.invalidate_shaping_cache();
         id
     }
 
@@ -1741,7 +1742,8 @@ impl<B: FontBackend> TextEngine<B> {
             room,
             collect,
         );
-        if let Some(key) = cache_key {
+        if let Some(mut key) = cache_key {
+            key.cache_epoch = self.cache_epoch;
             self.shaped_cache.insert(key, Arc::new(result.clone()));
         }
         result

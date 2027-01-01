@@ -981,13 +981,8 @@ impl WebFrame {
 
 /// Pure-Rust web host (zero `JsValue`, rlib-testable).
 pub struct WebHost {
-    client: String,
-    timeout_ms: u32,
-    text_change_debounce_ms: u32,
-    stream_timeout_ms: u32,
     core: Core,
     measure: SharedMeasure,
-    theme: Theme,
     store: RecordStore,
     ids: SeqIds,
     pending: Vec<InputEvent>,
@@ -996,22 +991,15 @@ pub struct WebHost {
 
 impl WebHost {
     pub fn new(client: impl Into<String>, timeout_ms: u32) -> Self {
-        let client = client.into();
         let measure = SharedMeasure(Arc::new(Mutex::new(WebMeasure::new())));
-        let theme = Theme::std();
-        let mut config = Config::new(client.clone());
+        let mut config = Config::new(client.into());
         if timeout_ms > 0 {
             config.invocation_timeout_ms = timeout_ms;
         }
         let core = Core::new(config, Box::new(measure.clone()));
         Self {
-            client,
-            timeout_ms,
-            text_change_debounce_ms: 0,
-            stream_timeout_ms: 0,
             core,
             measure,
-            theme,
             store: RecordStore::new(),
             ids: SeqIds::default(),
             pending: Vec::new(),
@@ -1020,12 +1008,10 @@ impl WebHost {
     }
 
     pub fn set_text_change_debounce_ms(&mut self, ms: u32) {
-        self.text_change_debounce_ms = ms;
         self.core.set_text_change_debounce_ms(ms);
     }
 
     pub fn set_stream_timeout_ms(&mut self, ms: u32) {
-        self.stream_timeout_ms = ms;
         self.core.set_stream_timeout_ms(ms);
     }
 
@@ -1084,7 +1070,6 @@ impl WebHost {
     }
 
     pub fn set_theme(&mut self, theme: Theme) {
-        self.theme = theme.clone();
         self.core.set_theme(theme);
     }
 
@@ -1162,20 +1147,10 @@ impl WebHost {
         }
     }
 
-    /// Rebuild `Core` and `RecordStore` from scratch on WebSocket reconnect while retaining
-    /// loaded fonts (`SharedMeasure`) and `Theme` so `Ledger` and `RecordStore` never desync.
+    /// Reset `Core` and `RecordStore` on WebSocket reconnect while retaining loaded fonts
+    /// (`SharedMeasure`), `Theme`, and timing config so `Ledger` and `RecordStore` never desync.
     pub fn reset_store(&mut self) {
-        let mut config = Config::new(self.client.clone());
-        if self.timeout_ms > 0 {
-            config.invocation_timeout_ms = self.timeout_ms;
-        }
-        config.text_change_debounce_ms = self.text_change_debounce_ms;
-        if self.stream_timeout_ms > 0 {
-            config.stream_timeout_ms = self.stream_timeout_ms;
-        }
-        let mut core = Core::new(config, Box::new(self.measure.clone()));
-        core.set_theme(self.theme.clone());
-        self.core = core;
+        self.core.reset();
         self.store = RecordStore::new();
         self.pending.clear();
     }
@@ -2780,7 +2755,7 @@ mod tests {
 
         host.reset_store();
         assert!(host.font_upem(fid) > 0, "fonts survive reset_store");
-        assert_eq!(host.theme.scrollbar, 12.0, "theme survives reset_store");
+        assert_eq!(host.core.theme().scrollbar, 12.0, "theme survives reset_store");
         let after = host.frame(1_767_225_600_010, 320.0, 200.0, 1.0).unwrap();
         assert_eq!(after.ops_len(), 0, "old surface cleared on reset_store");
     }

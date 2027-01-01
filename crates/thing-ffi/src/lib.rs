@@ -2543,6 +2543,17 @@ pub unsafe extern "C" fn thing_host_reset_store(host: *mut ThingHost) -> i32 {
         host.effects.clear();
         host.diagnostics.clear();
         host.frame_view.0 = ThingFrameView::default();
+        host.gpu_batches.clear();
+        host.gpu_instances.clear();
+        host.gpu_clips.clear();
+        host.gpu_stops.clear();
+        host.gpu_strings.clear();
+        host.gpu_images.clear();
+        host.gpu_embeds.clear();
+        host.gpu_bitmap_uploads.clear();
+        host.gpu_bitmap_staging.clear();
+        host.gpu_chunks.clear();
+        host.gpu_frame_view.0 = ThingGpuFrameView::default();
         host.last_ir = None;
         Ok(())
     })

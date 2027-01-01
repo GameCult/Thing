@@ -837,7 +837,7 @@ fn ancestor_interactive_handlers(
     (has_pointer, has_wheel)
 }
 
-pub(super) struct ScrollbarHit {
+pub(crate) struct ScrollbarHit {
     pub(super) node: String,
     pub(super) bar: crate::render::ScrollbarBar,
     pub(super) on_thumb: bool,
@@ -875,7 +875,7 @@ pub(super) fn scrollbar_bar_for_node(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn scrollbar_hit_at(
+pub(crate) fn scrollbar_hit_at(
     rendered: &Rendered,
     laid: &LaidTree,
     tree: &BoundTree,
