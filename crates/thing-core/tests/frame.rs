@@ -772,43 +772,43 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
     // (50, 10) is inside the painted panel.
     assert_eq!(
         core.host_hints(None),
-        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: false, cursor_shape: CursorShape::Default, over_surface: true }
+        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: false, cursor_shape: CursorShape::Default, over_surface: true, dragging: false, drag_over_surface: false }
     );
     let _ = panel_rect;
 
     // Transparent root area (300, 300) passes through.
     assert_eq!(
         core.host_hints(Some((300.0, 300.0))),
-        HostHints { wants_pointer: false, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: false, cursor_shape: CursorShape::Default, over_surface: false }
+        HostHints { wants_pointer: false, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: false, cursor_shape: CursorShape::Default, over_surface: false, dragging: false, drag_over_surface: false }
     );
     // Non-selectable text over transparent root passes through.
     assert_eq!(
         core.host_hints(Some((plain_text_origin.0 + 4.0, plain_text_origin.1 + 4.0))),
-        HostHints { wants_pointer: false, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: false, cursor_shape: CursorShape::Default, over_surface: false }
+        HostHints { wants_pointer: false, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: false, cursor_shape: CursorShape::Default, over_surface: false, dragging: false, drag_over_surface: false }
     );
     // Selectable text wants pointer.
     assert_eq!(
         core.host_hints(Some((sel_text_origin.0 + 4.0, sel_text_origin.1 + 4.0))),
-        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: false, cursor_shape: CursorShape::Default, over_surface: true }
+        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: false, cursor_shape: CursorShape::Default, over_surface: true, dragging: false, drag_over_surface: false }
     );
     // Scrollable transparent box wants pointer.
     assert_eq!(
         core.host_hints(Some(scroller_pt)),
-        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: false, cursor_shape: CursorShape::Default, over_surface: true }
+        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: false, cursor_shape: CursorShape::Default, over_surface: true, dragging: false, drag_over_surface: false }
     );
     // Non-overflowing scroll box (max_scroll == (0, 0)) passes through; horizontal-only overflow wants pointer.
     assert_eq!(
         core.host_hints(Some(scroller_fit_pt)),
-        HostHints { wants_pointer: false, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: false, cursor_shape: CursorShape::Default, over_surface: false }
+        HostHints { wants_pointer: false, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: false, cursor_shape: CursorShape::Default, over_surface: false, dragging: false, drag_over_surface: false }
     );
     assert_eq!(
         core.host_hints(Some(scroller_x_pt)),
-        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: false, cursor_shape: CursorShape::Default, over_surface: true }
+        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: false, cursor_shape: CursorShape::Default, over_surface: true, dragging: false, drag_over_surface: false }
     );
     // Embed leaf wants pointer.
     assert_eq!(
         core.host_hints(Some((emb_rect.x + 4.0, emb_rect.y + 4.0))),
-        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: false, cursor_shape: CursorShape::Default, over_surface: true }
+        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: false, cursor_shape: CursorShape::Default, over_surface: true, dragging: false, drag_over_surface: false }
     );
 
     // Controls: enabled Button -> Pointer, disabled Button -> Default, TextInput -> Text, Toggle/Slider/Select -> Pointer.
@@ -821,27 +821,27 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
     let sel_pt = mid(sel_rect);
     assert_eq!(
         core.host_hints(Some(btn_ok_pt)),
-        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: false, cursor_shape: CursorShape::Pointer, over_surface: true }
+        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: false, cursor_shape: CursorShape::Pointer, over_surface: true, dragging: false, drag_over_surface: false }
     );
     assert_eq!(
         core.host_hints(Some(btn_dis_pt)),
-        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: false, cursor_shape: CursorShape::Default, over_surface: true }
+        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: false, cursor_shape: CursorShape::Default, over_surface: true, dragging: false, drag_over_surface: false }
     );
     assert_eq!(
         core.host_hints(Some(ti_pt)),
-        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: false, cursor_shape: CursorShape::Text, over_surface: true }
+        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: false, cursor_shape: CursorShape::Text, over_surface: true, dragging: false, drag_over_surface: false }
     );
     assert_eq!(
         core.host_hints(Some(tog_pt)),
-        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: false, cursor_shape: CursorShape::Pointer, over_surface: true }
+        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: false, cursor_shape: CursorShape::Pointer, over_surface: true, dragging: false, drag_over_surface: false }
     );
     assert_eq!(
         core.host_hints(Some(sld_pt)),
-        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: false, cursor_shape: CursorShape::Pointer, over_surface: true }
+        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: false, cursor_shape: CursorShape::Pointer, over_surface: true, dragging: false, drag_over_surface: false }
     );
     assert_eq!(
         core.host_hints(Some(sel_pt)),
-        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: false, cursor_shape: CursorShape::Pointer, over_surface: true }
+        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: false, cursor_shape: CursorShape::Pointer, over_surface: true, dragging: false, drag_over_surface: false }
     );
 
     // PointerDown on enabled Button sets Press::Target and focus.visible=false -> wants_keyboard stays false.
@@ -857,7 +857,7 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
     );
     assert_eq!(
         core.host_hints(Some((300.0, 300.0))),
-        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: false, cursor_shape: CursorShape::Pointer, over_surface: false }
+        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: false, cursor_shape: CursorShape::Pointer, over_surface: false, dragging: false, drag_over_surface: false }
     );
     // PointerUp activates btn-ok -> now busy! CursorShape on btn-ok becomes Default while busy.
     run(
@@ -872,7 +872,7 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
     );
     assert_eq!(
         core.host_hints(Some(btn_ok_pt)),
-        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: false, cursor_shape: CursorShape::Default, over_surface: true }
+        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: false, cursor_shape: CursorShape::Default, over_surface: true, dragging: false, drag_over_surface: false }
     );
 
     // Tab sets focus.visible=true -> wants_keyboard becomes true even on non-TextInput focus.
@@ -901,7 +901,7 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
     );
     assert_eq!(
         core.host_hints(Some((300.0, 300.0))),
-        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: true, cursor_shape: CursorShape::Text, over_surface: false }
+        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: true, cursor_shape: CursorShape::Text, over_surface: false, dragging: false, drag_over_surface: false }
     );
     run(
         &mut core,
@@ -916,7 +916,7 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
     // PointerCancel cleared tracked pointer_at -> None -> wants_pointer=false, wants_keyboard=true (TextInput focused).
     assert_eq!(
         core.host_hints(None),
-        HostHints { wants_pointer: false, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: true, cursor_shape: CursorShape::Default, over_surface: false }
+        HostHints { wants_pointer: false, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: true, cursor_shape: CursorShape::Default, over_surface: false, dragging: false, drag_over_surface: false }
     );
 
     // Active Slider drag -> (true, Pointer).
@@ -932,7 +932,7 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
     );
     assert_eq!(
         core.host_hints(Some((300.0, 300.0))),
-        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: false, cursor_shape: CursorShape::Pointer, over_surface: false }
+        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: false, cursor_shape: CursorShape::Pointer, over_surface: false, dragging: false, drag_over_surface: false }
     );
     run(
         &mut core,
@@ -971,16 +971,16 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
         .expect("highlighted session row");
     assert_eq!(
         core.host_hints(Some((row0.x + 4.0, row0.y + 4.0))),
-        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: true, cursor_shape: CursorShape::Pointer, over_surface: true }
+        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: true, cursor_shape: CursorShape::Pointer, over_surface: true, dragging: false, drag_over_surface: false }
     );
     // Hovering on the session list's 1px top border (inside session, not on a row) gives Default cursor.
     assert_eq!(
         core.host_hints(Some((row0.x + 4.0, row0.y - 0.5))),
-        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: true, cursor_shape: CursorShape::Default, over_surface: true }
+        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: true, cursor_shape: CursorShape::Default, over_surface: true, dragging: false, drag_over_surface: false }
     );
     assert_eq!(
         core.host_hints(Some((300.0, 300.0))),
-        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: true, cursor_shape: CursorShape::Default, over_surface: false }
+        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: true, cursor_shape: CursorShape::Default, over_surface: false, dragging: false, drag_over_surface: false }
     );
 
     // Modal overlay open: clear pointer_at first so point=None exercises the None branch with modal_floor > 0.
@@ -1002,15 +1002,15 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
         .expect("modal button fill");
     assert_eq!(
         core.host_hints(None),
-        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: true, cursor_shape: CursorShape::Default, over_surface: false }
+        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: true, cursor_shape: CursorShape::Default, over_surface: false, dragging: false, drag_over_surface: false }
     );
     assert_eq!(
         core.host_hints(Some((300.0, 300.0))),
-        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: true, cursor_shape: CursorShape::Default, over_surface: true }
+        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: true, cursor_shape: CursorShape::Default, over_surface: true, dragging: false, drag_over_surface: false }
     );
     assert_eq!(
         core.host_hints(Some((modal_btn.x + 4.0, modal_btn.y + 4.0))),
-        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: true, cursor_shape: CursorShape::Pointer, over_surface: true }
+        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: true, cursor_shape: CursorShape::Pointer, over_surface: true, dragging: false, drag_over_surface: false }
     );
     // Clicking modal button sets focus.visible=false on a Button; modal_floor > 0 still keeps wants_keyboard=true.
     run(
@@ -1204,13 +1204,13 @@ fn host_hints_handle_borders_media_busy_controls_and_frame_errors() {
     // Border-only Box: width 1.0 wants pointer; width 0.0 / -1.0 / NaN / >MAX_DEVICE pass through.
     assert_eq!(
         core.host_hints(Some(mid(vis_rect))),
-        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: false, cursor_shape: CursorShape::Default, over_surface: true }
+        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: false, cursor_shape: CursorShape::Default, over_surface: true, dragging: false, drag_over_surface: false }
     );
     for (idx, label) in [(1, "zero"), (2, "neg"), (3, "huge")] {
         let y = 20.0 * idx as f32 + 10.0;
         assert_eq!(
             core.host_hints(Some((20.0, y))),
-            HostHints { wants_pointer: false, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: false, cursor_shape: CursorShape::Default, over_surface: false },
+            HostHints { wants_pointer: false, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: false, cursor_shape: CursorShape::Default, over_surface: false, dragging: false, drag_over_surface: false },
             "border box {label} at y={y} must pass through"
         );
     }
@@ -1218,15 +1218,15 @@ fn host_hints_handle_borders_media_busy_controls_and_frame_errors() {
     // Individual media/placeholder arms: Image, Plot, and Use each report wants_pointer=true.
     assert_eq!(
         core.host_hints(Some(mid(img_rect))),
-        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: false, cursor_shape: CursorShape::Default, over_surface: true }
+        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: false, cursor_shape: CursorShape::Default, over_surface: true, dragging: false, drag_over_surface: false }
     );
     assert_eq!(
         core.host_hints(Some(poly_pt)),
-        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: false, cursor_shape: CursorShape::Default, over_surface: true }
+        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: false, cursor_shape: CursorShape::Default, over_surface: true, dragging: false, drag_over_surface: false }
     );
     assert_eq!(
         core.host_hints(Some(mid(use_rect))),
-        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: false, cursor_shape: CursorShape::Default, over_surface: true }
+        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: false, cursor_shape: CursorShape::Default, over_surface: true, dragging: false, drag_over_surface: false }
     );
 
     // Toggle, Slider, and Select start non-busy (Pointer) and drop to Default while busy.
@@ -1253,7 +1253,7 @@ fn host_hints_handle_borders_media_busy_controls_and_frame_errors() {
     assert_eq!(tog_act.outbound.len(), 1);
     assert_eq!(
         core.host_hints(Some(tog_pt)),
-        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: false, cursor_shape: CursorShape::Default, over_surface: true }
+        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: false, cursor_shape: CursorShape::Default, over_surface: true, dragging: false, drag_over_surface: false }
     );
 
     // Drag & release Slider -> busy.
@@ -1274,7 +1274,7 @@ fn host_hints_handle_borders_media_busy_controls_and_frame_errors() {
     assert_eq!(sld_act.outbound.len(), 1);
     assert_eq!(
         core.host_hints(Some(sld_pt)),
-        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: false, cursor_shape: CursorShape::Default, over_surface: true }
+        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: false, cursor_shape: CursorShape::Default, over_surface: true, dragging: false, drag_over_surface: false }
     );
 
     // Open Select and pick row 0 -> busy.
@@ -1317,7 +1317,7 @@ fn host_hints_handle_borders_media_busy_controls_and_frame_errors() {
     assert_eq!(sel_act.outbound.len(), 1);
     assert_eq!(
         core.host_hints(Some(sel_pt)),
-        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: false, cursor_shape: CursorShape::Default, over_surface: true }
+        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: false, cursor_shape: CursorShape::Default, over_surface: true, dragging: false, drag_over_surface: false }
     );
 }
 
@@ -1372,7 +1372,7 @@ fn host_hints_reset_on_frame_error_and_recover() {
     let btn_pt = (btn_rect.x + btn_rect.w * 0.5, btn_rect.y + btn_rect.h * 0.5);
     assert_eq!(
         core.host_hints(Some(btn_pt)),
-        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: true, cursor_shape: CursorShape::Pointer, over_surface: true }
+        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: true, cursor_shape: CursorShape::Pointer, over_surface: true, dragging: false, drag_over_surface: false }
     );
 
     // Every LayoutError::Frame case draws 0 commands and resets host_hints to default.
@@ -1388,7 +1388,7 @@ fn host_hints_reset_on_frame_error_and_recover() {
     assert_eq!(recovered.ir, first.ir);
     assert_eq!(
         core.host_hints(Some(btn_pt)),
-        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: true, cursor_shape: CursorShape::Pointer, over_surface: true }
+        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: true, cursor_shape: CursorShape::Pointer, over_surface: true, dragging: false, drag_over_surface: false }
     );
 
     // Frame error followed by LayoutOutOfRange falls back to drawing the last good frame and keeps matching hints.
@@ -1408,7 +1408,7 @@ fn host_hints_reset_on_frame_error_and_recover() {
     assert_eq!(codes(&fallback), vec![Code::LayoutOutOfRange]);
     assert_eq!(
         core.host_hints(Some(btn_pt)),
-        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: true, cursor_shape: CursorShape::Pointer, over_surface: true }
+        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: true, cursor_shape: CursorShape::Pointer, over_surface: true, dragging: false, drag_over_surface: false }
     );
 }
 
@@ -1592,14 +1592,14 @@ fn clear_focus_preserves_modal_trap_ends_compose_restores_slider_and_blocks_ghos
     assert!(row_pt.0 >= row0.x && row_pt.0 < row0.x + row0.w);
     assert_eq!(
         core.host_hints(Some(row_pt)),
-        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: true, cursor_shape: CursorShape::Pointer, over_surface: true }
+        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: true, cursor_shape: CursorShape::Pointer, over_surface: true, dragging: false, drag_over_surface: false }
     );
 
     core.clear_focus();
     // Immediately before next frame(): ghost overlay is ignored, wants_keyboard is false, and host_hints sees under-btn.
     assert_eq!(
         core.host_hints(Some(row_pt)),
-        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: false, cursor_shape: CursorShape::Pointer, over_surface: true }
+        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: false, cursor_shape: CursorShape::Pointer, over_surface: true, dragging: false, drag_over_surface: false }
     );
     // Clicking row_pt on the next frame activates "under" (not "pick"), and wheel scrolls "under-scroll" (not ghost overlay).
     let after_blur = run(

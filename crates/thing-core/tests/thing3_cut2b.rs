@@ -115,6 +115,7 @@ fn empty_states() -> InteractionStyles {
         focus: None,
         disabled: None,
         drag_over: None,
+        dragging: None,
     }
 }
 
@@ -301,6 +302,7 @@ fn interaction_styles_precedence_ladder_and_field_merge_and_opacity_composition(
             opacity: Some(Opacity::try_new(0.25).unwrap()),
             ..empty_override()
         }),
+        dragging: None,
     });
 
     let btn = Node::Button(ButtonNode {
@@ -958,6 +960,7 @@ fn all_12_cursor_icons_and_nearest_cursor_precedence() {
         hover: Some(StyleOverride { cursor: Some(CursorIcon::Grab), ..empty_override() }),
         active: Some(StyleOverride { cursor: Some(CursorIcon::Grabbing), ..empty_override() }),
         disabled: Some(StyleOverride { cursor: Some(CursorIcon::NotAllowed), ..empty_override() }),
+        dragging: None,
     });
     let mut child_common = common("child-inherit");
     child_common.tooltip = Some(lit_text("inherit"));

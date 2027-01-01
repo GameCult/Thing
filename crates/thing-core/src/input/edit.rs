@@ -921,6 +921,7 @@ mod tests {
             states: None,
             translate: None,
             z_order: None,
+            drag: None,
         };
         let doc = SurfaceDocument {
             provider_id: "p.disp".into(),
@@ -1166,6 +1167,7 @@ mod tests {
             states: None,
             translate: None,
             z_order: None,
+            drag: None,
         };
         let doc = SurfaceDocument {
             provider_id: "p.hist".into(),

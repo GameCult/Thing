@@ -47,6 +47,7 @@ fn common(id: &str) -> NodeCommon {
         states: None,
         translate: None,
         z_order: None,
+        drag: None,
     }
 }
 

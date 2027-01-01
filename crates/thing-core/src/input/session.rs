@@ -73,6 +73,7 @@ fn common(id: String) -> NodeCommon {
         states: None,
         translate: None,
         z_order: None,
+        drag: None,
     }
 }
 

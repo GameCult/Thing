@@ -691,6 +691,7 @@ fn the_expanded_root_takes_the_uses_visibility_and_label() {
                 states: None,
                 translate: None,
                 z_order: None,
+                drag: None,
             },
             composition: reference("c"),
             args,

@@ -13,4 +13,4 @@ pub mod resolve;
 pub mod theme;
 pub mod time;
 
-pub use frame::{Config, Core, CursorShape, FrameInput, FrameOutput, HostHints, Ports, TOOLTIP_DELAY_MS};
+pub use frame::{ActiveDrag, Config, Core, CursorShape, FrameInput, FrameOutput, HostHints, Ports, TOOLTIP_DELAY_MS};

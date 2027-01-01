@@ -779,6 +779,8 @@ fn cursor_left_clears_pointer_at_and_pointer_move_buttons_accepted() {
             wants_keyboard: false,
             cursor_shape: CursorShape::Pointer,
             over_surface: true,
+            dragging: false,
+            drag_over_surface: false,
         }
     );
 

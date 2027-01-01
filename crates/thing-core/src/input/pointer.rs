@@ -3,8 +3,9 @@
 //! event reaches and nothing about what a command does: every commit ends in `Commands::activate`.
 
 use thing_contract::{
-    BoolValue, ChoiceValue, CommandRef, HitMode, InputValue, KeyModifiers, Node, NumberValue,
-    PointerEventPayload, PointerPhase, SliderNode, TextInputNode,
+    BoolValue, ChoiceValue, CommandRef, DragConfig, DragEventPayload, DragPhase, HitMode,
+    InputValue, KeyModifiers, Node, NumberValue, PointerEventPayload, PointerPhase, SliderNode,
+    TextInputNode,
 };
 
 use super::chooser;
@@ -17,13 +18,15 @@ use super::keys;
 use super::session::{SessionKind, SessionOverlay};
 use crate::bind::{Bound, BoundTree, Field, common};
 use crate::command::{
-    Activation, ActivationKind, Commands, QueuedCancel, StreamKind, compute_local_coords, fin, node_on_pointer,
-    node_on_wheel, sanitize_surface_coords,
+    Activation, ActivationKind, Commands, QueuedCancel, QueuedDragCancel, StreamKind,
+    compute_local_coords, fin, node_on_pointer, node_on_wheel, sanitize_surface_coords,
 };
 use crate::diagnostic::{Code, Diagnostic};
 use crate::layout::{LaidNode, LaidTree, Measure, Rect};
 use crate::port::{IdSource, Ledger, StatePort};
-use crate::render::{FocusView, Rendered, ScrollOffsets, clamp, device_scale};
+use crate::render::{
+    DEFAULT_GHOST_OPACITY, DragGhostView, FocusView, Rendered, ScrollOffsets, clamp, device_scale,
+};
 use crate::time::Timestamp;
 
 pub(super) fn to_contract_modifiers(m: Modifiers) -> KeyModifiers {
@@ -95,10 +98,41 @@ pub(crate) struct Owners<'a> {
     pub(crate) clipboard: &'a mut Option<String>,
 }
 
+/// Snapshot of an active client-owned item drag (`Press::ItemDrag`), exposed for host 3D handoff.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ActiveDrag {
+    pub source_node: String,
+    pub payload: String,
+    pub over_surface: bool,
+    pub x: f32,
+    pub y: f32,
+}
+
 /// The one press in progress. A Slider's press also holds the draft it replaced, so a cancel can put it back.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Press {
     Target(Target),
+    PendingDrag {
+        source_node: String,
+        declared_source: String,
+        items: Vec<String>,
+        button_target: Option<Target>,
+        down_at: (f32, f32),
+        grab_offset: (f32, f32),
+        threshold_px: f64,
+        payload: String,
+        drag_cfg: DragConfig,
+    },
+    ItemDrag {
+        source_node: String,
+        declared_source: String,
+        items: Vec<String>,
+        grab_offset: (f32, f32),
+        cursor_at: (f32, f32),
+        over_surface: bool,
+        payload: String,
+        drag_cfg: DragConfig,
+    },
     Drag { node: String, prior: Option<InputValue> },
     Select { node: String, anchor: u32 },
     SessionRow(String),
@@ -122,7 +156,12 @@ impl Pointer {
     fn active_button(&self) -> Option<PointerButton> {
         match self.press.as_ref()? {
             Press::Pointer { button, .. } => Some(*button),
-            Press::Target(_) | Press::Drag { .. } | Press::Select { .. } | Press::SessionRow(_) => Some(PointerButton::Primary),
+            Press::Target(_)
+            | Press::PendingDrag { .. }
+            | Press::ItemDrag { .. }
+            | Press::Drag { .. }
+            | Press::Select { .. }
+            | Press::SessionRow(_) => Some(PointerButton::Primary),
         }
     }
 }
@@ -250,8 +289,60 @@ impl Input {
     pub(crate) fn pressed_node(&self) -> Option<&str> {
         match self.pointer.press.as_ref()? {
             Press::Target(t) => Some(t.node.as_str()),
+            Press::PendingDrag { source_node, .. } => Some(source_node.as_str()),
             Press::Drag { node, .. } | Press::Select { node, .. } | Press::Pointer { node, .. } => Some(node.as_str()),
             Press::SessionRow(row) => Some(row.as_str()),
+            Press::ItemDrag { .. } => None,
+        }
+    }
+
+    pub(crate) fn dragging_node(&self) -> Option<&str> {
+        match self.pointer.press.as_ref()? {
+            Press::ItemDrag { source_node, .. } => Some(source_node.as_str()),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn active_drag(&self) -> Option<ActiveDrag> {
+        match self.pointer.press.as_ref()? {
+            Press::ItemDrag { source_node, payload, over_surface, cursor_at, .. } => Some(ActiveDrag {
+                source_node: source_node.clone(),
+                payload: payload.clone(),
+                over_surface: *over_surface,
+                x: cursor_at.0,
+                y: cursor_at.1,
+            }),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn active_drag_ref(&self) -> Option<(&str, &str, bool, f32, f32)> {
+        match self.pointer.press.as_ref()? {
+            Press::ItemDrag { source_node, payload, over_surface, cursor_at, .. } => {
+                Some((source_node.as_str(), payload.as_str(), *over_surface, cursor_at.0, cursor_at.1))
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn drag_ghost_view(&self) -> Option<DragGhostView<'_>> {
+        match self.pointer.press.as_ref()? {
+            Press::ItemDrag {
+                source_node,
+                grab_offset,
+                cursor_at,
+                over_surface,
+                drag_cfg,
+                ..
+            } => Some(DragGhostView {
+                source_node: source_node.as_str(),
+                cursor_at: *cursor_at,
+                grab_offset: *grab_offset,
+                over_surface: *over_surface,
+                ghost_opacity: drag_cfg.ghost_opacity.map_or(DEFAULT_GHOST_OPACITY, |op| op.get() as f32),
+                hide_off_surface: drag_cfg.hide_off_surface,
+            }),
+            _ => None,
         }
     }
 
@@ -392,7 +483,7 @@ impl Input {
                     commands.drop_pending_live(surface, &node, StreamKind::SliderScrub);
                 }
             }
-            Some(Press::Select { .. } | Press::SessionRow(_)) => {
+            Some(Press::PendingDrag { .. } | Press::ItemDrag { .. } | Press::Select { .. } | Press::SessionRow(_)) => {
                 self.pointer.press = None;
             }
             _ => {}
@@ -462,7 +553,7 @@ impl Input {
                 .is_some_and(|pos| pos >= floor && !hit::in_ignored_subtree(laid, &index, pos))
         };
         self.hovered.retain(|id| is_reachable(id));
-        if !matches!(self.pointer.press, None | Some(Press::Pointer { .. })) {
+        if !matches!(self.pointer.press, None | Some(Press::Pointer { .. }) | Some(Press::ItemDrag { .. })) {
             self.drag_over.clear();
         } else {
             self.drag_over.retain(|id| {
@@ -476,6 +567,62 @@ impl Input {
                 && matches!(tree.value(&st.node, Field::Tooltip), Some(Bound::Text(s)) if !s.is_empty());
             if !valid {
                 self.tooltip = None;
+            }
+        }
+        if let Some(Press::PendingDrag { source_node, drag_cfg, .. }) = &self.pointer.press {
+            let laid_pos = laid.nodes.iter().position(|n| &n.id == source_node);
+            let still_valid = laid_pos.is_some_and(|pos| pos >= floor && !hit::in_ignored_subtree(laid, &index, pos))
+                && index
+                    .get(source_node)
+                    .copied()
+                    .and_then(common)
+                    .and_then(|c| c.drag.as_ref())
+                    == Some(drag_cfg);
+            if !still_valid {
+                self.pointer.press = None;
+            }
+        }
+        if let Some(Press::ItemDrag { source_node, drag_cfg, .. }) = &self.pointer.press {
+            let laid_pos = laid.nodes.iter().position(|n| &n.id == source_node);
+            let still_valid = laid_pos.is_some_and(|pos| pos >= floor && !hit::in_ignored_subtree(laid, &index, pos))
+                && index
+                    .get(source_node)
+                    .copied()
+                    .and_then(common)
+                    .and_then(|c| c.drag.as_ref())
+                    == Some(drag_cfg);
+            if !still_valid
+                && let Some(Press::ItemDrag {
+                    source_node,
+                    declared_source,
+                    items,
+                    cursor_at,
+                    payload,
+                    drag_cfg,
+                    ..
+                }) = self.pointer.press.take()
+            {
+                self.drag_over.clear();
+                if let Some(CommandRef::Id(cmd)) = drag_cfg.on_cancel {
+                    let (sx, sy) = sanitize_surface_coords(cursor_at);
+                    commands.queue_drag_cancel(QueuedDragCancel {
+                        surface_key: surface.clone(),
+                        surface_version: tree.resolved().document().version,
+                        laid_node: source_node,
+                        declared_source,
+                        items,
+                        command_id: cmd.id,
+                        payload: DragEventPayload {
+                            phase: DragPhase::Cancel,
+                            payload,
+                            surface_x: fin(sx),
+                            surface_y: fin(sy),
+                            over_surface: false,
+                            target: None,
+                            modifiers: KeyModifiers::NONE,
+                        },
+                    });
+                }
             }
         }
         if let Some(Press::Drag { node, .. }) = &self.pointer.press {
@@ -561,6 +708,34 @@ impl Input {
                 owners.commands.drop_pending_live(&surface, &node, StreamKind::SliderScrub);
                 Vec::new()
             }
+            Some(Press::ItemDrag { source_node, cursor_at, payload, drag_cfg, .. }) => {
+                self.drag_over.clear();
+                if let Some(CommandRef::Id(cmd)) = &drag_cfg.on_cancel {
+                    let (sx, sy) = sanitize_surface_coords(cursor_at);
+                    let drag_payload = DragEventPayload {
+                        phase: DragPhase::Cancel,
+                        payload,
+                        surface_x: fin(sx),
+                        surface_y: fin(sy),
+                        over_surface: false,
+                        target: None,
+                        modifiers: KeyModifiers::NONE,
+                    };
+                    owners.commands.activate_drag_discrete(
+                        &source_node,
+                        &cmd.id,
+                        drag_payload,
+                        seen.tree,
+                        owners.drafts,
+                        now,
+                        owners.ids,
+                        owners.port,
+                        owners.ledger,
+                    )
+                } else {
+                    Vec::new()
+                }
+            }
             Some(Press::Pointer { node, command, last_payload, .. }) => {
                 owners.commands.drop_pending_move(&surface, &node);
                 let payload = cancel_payload_of(&last_payload);
@@ -581,8 +756,8 @@ impl Input {
     }
 
     fn update_hover(&mut self, at: (f32, f32), buttons: u32, seen: &Seen<'_>, now: Timestamp) {
-        let want_drag_over =
-            (buttons & 1 != 0) && matches!(self.pointer.press, None | Some(Press::Pointer { .. }));
+        let want_drag_over = matches!(self.pointer.press, Some(Press::ItemDrag { .. }))
+            || ((buttons & 1 != 0) && matches!(self.pointer.press, None | Some(Press::Pointer { .. })));
         let (hovered, drag_over, tooltip_node) = hit::hover_state_at(
             seen.rendered,
             seen.laid,
@@ -630,14 +805,15 @@ impl Input {
             InputEvent::PointerDown { at, button, modifiers } => {
                 self.tooltip = None;
                 let said = self.down(*at, *button, *modifiers, seen, owners, now, &surface);
-                if !matches!(self.pointer.press, None | Some(Press::Pointer { .. })) {
+                if !matches!(self.pointer.press, None | Some(Press::Pointer { .. }) | Some(Press::ItemDrag { .. })) {
                     self.drag_over.clear();
                 }
                 return said;
             }
             InputEvent::PointerMove { at, buttons, modifiers } => {
+                let said = self.drag(*at, *modifiers, seen, owners, now, &surface);
                 self.update_hover(*at, *buttons, seen, now);
-                return self.drag(*at, *modifiers, seen, owners, now, &surface);
+                return said;
             }
             InputEvent::PointerUp { at, button, modifiers } => {
                 if *button == PointerButton::Primary {
@@ -647,6 +823,9 @@ impl Input {
             }
             InputEvent::CursorLeft => {
                 self.clear_visual_state();
+                if let Some(Press::ItemDrag { over_surface, .. }) = &mut self.pointer.press {
+                    *over_surface = false;
+                }
                 return Vec::new();
             }
             InputEvent::PointerCancel => {
@@ -675,6 +854,9 @@ impl Input {
                     owners,
                     now,
                 );
+                if !matches!(self.pointer.press, Some(Press::Pointer { .. }) | Some(Press::ItemDrag { .. })) {
+                    self.drag_over.clear();
+                }
                 self.drop_stale_select(seen.tree);
                 return said;
             }
@@ -745,6 +927,7 @@ impl Input {
             let ignored = self.session.is_none().then(|| seen.tree.session_ids());
             let node = match resolve_down_hit(seen.rendered, seen.laid, seen.tree, &index, ignored.as_ref(), at, button, seen.k()) {
                 Some(DownHit::Pointer { node, .. }) => Some(node),
+                Some(DownHit::Drag { node, .. }) => Some(node),
                 Some(DownHit::Control(t)) => Some(t.node),
                 None => match reach(seen.rendered, seen.laid, seen.tree, &index, ignored.as_ref(), at, seen.k()) {
                     Some(Reach::Node(i) | Reach::Scrim(i)) => Some(seen.laid.nodes[i].id.clone()),
@@ -832,6 +1015,47 @@ impl Input {
                 } else {
                     said.extend(down_said);
                 }
+                said
+            }
+            Some(DownHit::Drag { node, button_target }) => {
+                let old_focus = self.focus.node().cloned();
+                if button_target.is_some() {
+                    self.focus.set(Some(node.clone()), false);
+                } else {
+                    self.focus.set(None, false);
+                }
+                if let Some(old) = old_focus
+                    && self.focus.node() != Some(&old)
+                {
+                    owners.drafts.end_compose(surface, &old);
+                }
+                let Some(drag_cfg) = index.get(&node).copied().and_then(common).and_then(|c| c.drag.clone()) else {
+                    return said;
+                };
+                let (declared_source, items) = match seen.tree.locate(&node) {
+                    Some(located) => (located.declared, located.items),
+                    None => (node.clone(), Vec::new()),
+                };
+                let grab_offset = placed_rect(seen.rendered, &node).map_or((0.0, 0.0), |r| {
+                    let gx = if at.0.is_finite() && r.x.is_finite() { at.0 - r.x } else { 0.0 };
+                    let gy = if at.1.is_finite() && r.y.is_finite() { at.1 - r.y } else { 0.0 };
+                    (gx, gy)
+                });
+                let payload = match seen.tree.value(&node, Field::DragPayload) {
+                    Some(Bound::Text(s)) => s.clone(),
+                    _ => String::new(),
+                };
+                self.pointer.press = Some(Press::PendingDrag {
+                    source_node: node,
+                    declared_source,
+                    items,
+                    button_target,
+                    down_at: at,
+                    grab_offset,
+                    threshold_px: drag_cfg.threshold_px.get(),
+                    payload,
+                    drag_cfg,
+                });
                 said
             }
             Some(DownHit::Control(hit)) => {
@@ -960,6 +1184,70 @@ impl Input {
                     owners.ledger,
                 );
             }
+            Some(Press::PendingDrag { down_at, threshold_px, .. }) => {
+                let dist = f64::from(at.0 - down_at.0).hypot(f64::from(at.1 - down_at.1));
+                if dist < *threshold_px {
+                    return Vec::new();
+                }
+                let Some(Press::PendingDrag {
+                    source_node,
+                    declared_source,
+                    items,
+                    grab_offset,
+                    payload,
+                    drag_cfg,
+                    ..
+                }) = self.pointer.press.take()
+                else {
+                    unreachable!();
+                };
+                let payload = match seen.tree.value(&source_node, Field::DragPayload) {
+                    Some(Bound::Text(s)) => s.clone(),
+                    _ => payload,
+                };
+                let (over_surface, hit_target) =
+                    hit::pointer_hit(seen.rendered, seen.laid, seen.tree, seen.k(), at, self.session.as_ref());
+                self.pointer.press = Some(Press::ItemDrag {
+                    source_node: source_node.clone(),
+                    declared_source,
+                    items,
+                    grab_offset,
+                    cursor_at: at,
+                    over_surface,
+                    payload: payload.clone(),
+                    drag_cfg: drag_cfg.clone(),
+                });
+                if let Some(CommandRef::Id(cmd)) = &drag_cfg.on_drag_start {
+                    let (surface_x, surface_y) = sanitize_surface_coords(at);
+                    let drag_payload = DragEventPayload {
+                        phase: DragPhase::Start,
+                        payload,
+                        surface_x: fin(surface_x),
+                        surface_y: fin(surface_y),
+                        over_surface,
+                        target: hit_target,
+                        modifiers: to_contract_modifiers(modifiers),
+                    };
+                    return owners.commands.activate_drag_discrete(
+                        &source_node,
+                        &cmd.id,
+                        drag_payload,
+                        seen.tree,
+                        owners.drafts,
+                        now,
+                        owners.ids,
+                        owners.port,
+                        owners.ledger,
+                    );
+                }
+                return Vec::new();
+            }
+            Some(Press::ItemDrag { cursor_at, over_surface, .. }) => {
+                *cursor_at = at;
+                *over_surface =
+                    hit::pointer_hit(seen.rendered, seen.laid, seen.tree, seen.k(), at, self.session.as_ref()).0;
+                return Vec::new();
+            }
             Some(Press::Drag { node, .. }) => {
                 let Some(Node::Slider(slider)) = index.get(node) else { return Vec::new() };
                 if let Some(held) = owners.commands.refuses_change(seen.tree, node) {
@@ -1066,6 +1354,42 @@ impl Input {
         }
         let activation = match self.pointer.press.take() {
             None | Some(Press::Select { .. }) | Some(Press::Pointer { .. }) => return Vec::new(),
+            Some(Press::PendingDrag { button_target: Some(pressed), .. }) => {
+                let ignored = self.session.is_none().then(|| seen.tree.session_ids());
+                if target(seen.rendered, seen.laid, seen.tree, &seen.tree.index(), ignored.as_ref(), at, seen.k()).as_ref() != Some(&pressed) {
+                    return Vec::new();
+                }
+                Activation { node: pressed.node, kind: ActivationKind::Press }
+            }
+            Some(Press::PendingDrag { button_target: None, .. }) => return Vec::new(),
+            Some(Press::ItemDrag { source_node, payload, drag_cfg, .. }) => {
+                let (over_surface, drop_target) =
+                    hit::pointer_hit(seen.rendered, seen.laid, seen.tree, seen.k(), at, self.session.as_ref());
+                if let CommandRef::Id(cmd) = &drag_cfg.on_drop {
+                    let (surface_x, surface_y) = sanitize_surface_coords(at);
+                    let drag_payload = DragEventPayload {
+                        phase: DragPhase::Drop,
+                        payload,
+                        surface_x: fin(surface_x),
+                        surface_y: fin(surface_y),
+                        over_surface,
+                        target: drop_target,
+                        modifiers: to_contract_modifiers(modifiers),
+                    };
+                    return owners.commands.activate_drag_discrete(
+                        &source_node,
+                        &cmd.id,
+                        drag_payload,
+                        seen.tree,
+                        owners.drafts,
+                        now,
+                        owners.ids,
+                        owners.port,
+                        owners.ledger,
+                    );
+                }
+                return Vec::new();
+            }
             // A drag commits the draft it wrote, wherever the pointer is let go.
             Some(Press::Drag { node, .. }) => match owners.drafts.get(surface, &node) {
                 Some(value) => Activation { node, kind: ActivationKind::Change(value.clone()) },

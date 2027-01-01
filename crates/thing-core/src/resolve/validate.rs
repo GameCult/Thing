@@ -5,8 +5,8 @@
 use std::collections::{HashMap, HashSet};
 
 use thing_contract::{
-    CommandDecl, CommandRef, HitMode, KeyModifiers, Node, PointerEventPayload, ShortcutDecl,
-    ShortcutKey, WheelEventPayload,
+    CommandDecl, CommandRef, DragEventPayload, HitMode, KeyModifiers, Node, PointerEventPayload,
+    ShortcutDecl, ShortcutKey, WheelEventPayload,
 };
 
 use super::{Limits, canonical_shortcut_key};
@@ -14,7 +14,13 @@ use crate::bind::common;
 use crate::diagnostic::{Code, Diagnostic};
 
 fn is_interaction_schema(schema: &str) -> bool {
-    schema == PointerEventPayload::SCHEMA_NAME || schema == WheelEventPayload::SCHEMA_NAME
+    schema == PointerEventPayload::SCHEMA_NAME
+        || schema == WheelEventPayload::SCHEMA_NAME
+        || schema == DragEventPayload::SCHEMA_NAME
+}
+
+fn drag_allows_node(node: &Node) -> bool {
+    matches!(node, Node::Box(_) | Node::Image(_) | Node::Path(_) | Node::Button(_))
 }
 
 /// The child nodes of a node, in order.
@@ -232,6 +238,60 @@ pub(super) fn check(
                         decl.payload_schema,
                     ),
                 ));
+            }
+        }
+        if let Some(c) = common(node)
+            && let Some(drag) = &c.drag
+        {
+            if !drag_allows_node(node) {
+                found.push(fault(
+                    Code::InvalidInteraction,
+                    node_id,
+                    "drag is only allowed on Box, Image, Path, and Button".into(),
+                ));
+            }
+            if on_pointer.is_some() {
+                found.push(fault(
+                    Code::InvalidInteraction,
+                    node_id,
+                    "drag must not be combined with on_pointer on the same node".into(),
+                ));
+            }
+            if in_ignored || c.hit_mode == HitMode::Ignore {
+                found.push(fault(
+                    Code::InvalidInteraction,
+                    node_id,
+                    "drag must not be placed on or inside a HitMode::Ignore subtree".into(),
+                ));
+            }
+            for (slot, cmd_ref) in [
+                ("on_drag_start", drag.on_drag_start.as_ref()),
+                ("on_drop", Some(&drag.on_drop)),
+                ("on_cancel", drag.on_cancel.as_ref()),
+            ] {
+                if let Some(CommandRef::Id(cmd)) = cmd_ref
+                    && let Some(decl) = decls.get(cmd.id.as_str())
+                {
+                    if decl.confirm.is_some() {
+                        found.push(fault(
+                            Code::InvalidInteraction,
+                            node_id,
+                            format!("drag.{slot} command '{}' must not declare confirm", cmd.id),
+                        ));
+                    }
+                    if decl.payload_schema != DragEventPayload::SCHEMA_NAME {
+                        found.push(fault(
+                            Code::InvalidInteraction,
+                            node_id,
+                            format!(
+                                "drag.{slot} command '{}' must use payload schema '{}', got '{}'",
+                                cmd.id,
+                                DragEventPayload::SCHEMA_NAME,
+                                decl.payload_schema,
+                            ),
+                        ));
+                    }
+                }
             }
         }
         let child_ignored = in_ignored

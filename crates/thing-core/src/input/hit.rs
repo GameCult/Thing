@@ -64,6 +64,8 @@ pub struct HostHints {
     pub wants_keyboard: bool,
     pub cursor_shape: CursorShape,
     pub over_surface: bool,
+    pub dragging: bool,
+    pub drag_over_surface: bool,
 }
 
 /// What a press can activate: a control, or a modal's scrim (its dismissal).
@@ -83,11 +85,12 @@ pub(super) struct Target {
     pub(super) control: Control,
 }
 
-/// What a `PointerDown` reaches: either a semantic control/scrim (Primary only) or an
-/// interactive `on_pointer` node (Primary, Middle, or Secondary).
+/// What a `PointerDown` reaches: either a semantic control/scrim (Primary only), a client-owned
+/// `DragConfig` source (Primary only), or an interactive `on_pointer` node (Primary, Middle, or Secondary).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum DownHit {
     Control(Target),
+    Drag { node: String, button_target: Option<Target> },
     Pointer { node: String, command: String },
 }
 
@@ -142,7 +145,7 @@ pub(super) fn node_claims_surface(tree: &BoundTree, laid_node: &LaidNode, node: 
     if laid_node.max_scroll.is_some_and(|m| m.0 > 0.0 || m.1 > 0.0) {
         return true;
     }
-    if common(node).is_some_and(|c| c.hit_mode == HitMode::DropTarget || c.tooltip.is_some()) {
+    if common(node).is_some_and(|c| c.hit_mode == HitMode::DropTarget || c.tooltip.is_some() || c.drag.is_some()) {
         return true;
     }
     control_of(node).is_some()
@@ -284,10 +287,15 @@ pub(super) fn resolve_down_hit(
                 }
                 let laid_node = laid.nodes.get(idx)?;
                 if let Some(node) = index.get(&laid_node.id).copied() {
-                    if button == PointerButton::Primary
-                        && let Some(control) = control_of(node)
-                    {
-                        return Some(DownHit::Control(Target { node: laid_node.id.clone(), control }));
+                    if button == PointerButton::Primary {
+                        if common(node).is_some_and(|c| c.drag.is_some()) {
+                            let button_target = (control_of(node) == Some(Control::Button))
+                                .then(|| Target { node: laid_node.id.clone(), control: Control::Button });
+                            return Some(DownHit::Drag { node: laid_node.id.clone(), button_target });
+                        }
+                        if let Some(control) = control_of(node) {
+                            return Some(DownHit::Control(Target { node: laid_node.id.clone(), control }));
+                        }
                     }
                     if let Some(CommandRef::Id(cmd)) = node_on_pointer(node) {
                         return Some(DownHit::Pointer { node: laid_node.id.clone(), command: cmd.id.clone() });
@@ -506,6 +514,7 @@ fn nearest_cursor(
     commands: &Commands,
     hovered: &[String],
     drag_over: &[String],
+    dragging: Option<&str>,
     pressed: Option<&str>,
     focus: Option<FocusView<'_>>,
     hover_probe: bool,
@@ -529,6 +538,7 @@ fn nearest_cursor(
                 }
                 if let Some(states) = &c.states {
                     let is_drag_over = drag_over.iter().any(|d| d == id);
+                    let is_dragging = dragging.is_some_and(|d| d == id);
                     let is_active = pressed.is_some_and(|p| p == id);
                     let is_hover = hover_probe || hovered.iter().any(|h| h == id);
                     let is_focused = focus.is_some_and(|f| f.window && f.node == id);
@@ -537,6 +547,13 @@ fn nearest_cursor(
                     } else {
                         None
                     }
+                    .or_else(|| {
+                        if is_dragging {
+                            states.dragging.as_ref().and_then(|ov| ov.cursor)
+                        } else {
+                            None
+                        }
+                    })
                     .or_else(|| {
                         if is_active {
                             states.active.as_ref().and_then(|ov| ov.cursor)
@@ -668,12 +685,50 @@ pub(super) fn hints(
     let wants_pointer_handler = matches!(press, Some(Press::Pointer { .. })) || point_has_pointer_handler;
 
     let over_surface = point.is_some_and(|pt| pointer_hit(rendered, laid, tree, k, pt, session).0);
-
-    let pressed_node = press.map(|p| match p {
-        Press::Target(t) => t.node.as_str(),
-        Press::Drag { node, .. } | Press::Select { node, .. } | Press::Pointer { node, .. } => node.as_str(),
-        Press::SessionRow(row) => row.as_str(),
+    let dragging_node = press.and_then(|p| match p {
+        Press::ItemDrag { source_node, .. } => Some(source_node.as_str()),
+        _ => None,
     });
+    let dragging = dragging_node.is_some();
+    let drag_over_surface = dragging && over_surface;
+
+    let pressed_node = press.and_then(|p| match p {
+        Press::Target(t) => Some(t.node.as_str()),
+        Press::PendingDrag { source_node, .. } => Some(source_node.as_str()),
+        Press::Drag { node, .. } | Press::Select { node, .. } | Press::Pointer { node, .. } => Some(node.as_str()),
+        Press::SessionRow(row) => Some(row.as_str()),
+        Press::ItemDrag { .. } => None,
+    });
+
+    let drop_cursor_at = |point: Option<(f32, f32)>| {
+        point.and_then(|at| {
+            let Reach::Node(i) = reach(rendered, laid, tree, &index, Some(&tree.session_ids()), at, k)? else {
+                return None;
+            };
+            let mut cur = Some(i);
+            while let Some(idx) = cur {
+                if idx < floor {
+                    break;
+                }
+                let laid_node = laid.nodes.get(idx)?;
+                let id = &laid_node.id;
+                if drag_over.iter().any(|d| d == id)
+                    && let Some(c) = index.get(id).copied().and_then(common)
+                    && c.hit_mode == HitMode::DropTarget
+                {
+                    let is_disabled = tree.value(id, Field::Enabled) == Some(&Bound::Bool(false))
+                        || commands.busy(surface, id);
+                    if !is_disabled
+                        && let Some(icon) = c.states.as_ref().and_then(|s| s.drag_over.as_ref()).and_then(|ov| ov.cursor)
+                    {
+                        return Some(CursorShape::from(icon));
+                    }
+                }
+                cur = laid_node.parent.map(|p| p as usize);
+            }
+            None
+        })
+    };
 
     let (wants_pointer, cursor_shape) = if let Some(press) = press {
         let cursor = match press {
@@ -681,57 +736,48 @@ pub(super) fn hints(
             Press::SessionRow(_) => CursorShape::Pointer,
             Press::Target(t) => {
                 if let Some(pos) = laid.nodes.iter().position(|n| n.id == t.node).filter(|&pos| pos >= floor) {
-                    nearest_cursor(laid, &index, pos, floor, tree, surface, commands, hovered, drag_over, pressed_node, focus, false)
+                    nearest_cursor(laid, &index, pos, floor, tree, surface, commands, hovered, drag_over, dragging_node, pressed_node, focus, false)
                 } else {
                     control_cursor(t.control, &t.node, tree, surface, commands)
                 }
             }
+            Press::PendingDrag { source_node, button_target, .. } => {
+                if let Some(pos) = laid.nodes.iter().position(|n| &n.id == source_node).filter(|&pos| pos >= floor) {
+                    nearest_cursor(laid, &index, pos, floor, tree, surface, commands, hovered, drag_over, dragging_node, pressed_node, focus, false)
+                } else if let Some(t) = button_target {
+                    control_cursor(t.control, &t.node, tree, surface, commands)
+                } else {
+                    CursorShape::Default
+                }
+            }
+            Press::ItemDrag { source_node, .. } => {
+                if let Some(cursor) = drop_cursor_at(point) {
+                    cursor
+                } else if let Some(pos) = laid.nodes.iter().position(|n| &n.id == source_node).filter(|&pos| pos >= floor) {
+                    nearest_cursor(laid, &index, pos, floor, tree, surface, commands, hovered, drag_over, dragging_node, pressed_node, focus, false)
+                } else {
+                    CursorShape::Grabbing
+                }
+            }
             Press::Select { node, .. } => {
                 if let Some(pos) = laid.nodes.iter().position(|n| &n.id == node).filter(|&pos| pos >= floor) {
-                    nearest_cursor(laid, &index, pos, floor, tree, surface, commands, hovered, drag_over, pressed_node, focus, false)
+                    nearest_cursor(laid, &index, pos, floor, tree, surface, commands, hovered, drag_over, dragging_node, pressed_node, focus, false)
                 } else {
                     CursorShape::Text
                 }
             }
             Press::Drag { node, .. } => {
                 if let Some(pos) = laid.nodes.iter().position(|n| &n.id == node).filter(|&pos| pos >= floor) {
-                    nearest_cursor(laid, &index, pos, floor, tree, surface, commands, hovered, drag_over, pressed_node, focus, false)
+                    nearest_cursor(laid, &index, pos, floor, tree, surface, commands, hovered, drag_over, dragging_node, pressed_node, focus, false)
                 } else {
                     CursorShape::Pointer
                 }
             }
             Press::Pointer { node, .. } => {
-                let drop_cursor = point.and_then(|at| {
-                    let Reach::Node(i) = reach(rendered, laid, tree, &index, Some(&tree.session_ids()), at, k)? else {
-                        return None;
-                    };
-                    let mut cur = Some(i);
-                    while let Some(idx) = cur {
-                        if idx < floor {
-                            break;
-                        }
-                        let laid_node = laid.nodes.get(idx)?;
-                        let id = &laid_node.id;
-                        if drag_over.iter().any(|d| d == id)
-                            && let Some(c) = index.get(id).copied().and_then(common)
-                            && c.hit_mode == HitMode::DropTarget
-                        {
-                            let is_disabled = tree.value(id, Field::Enabled) == Some(&Bound::Bool(false))
-                                || commands.busy(surface, id);
-                            if !is_disabled
-                                && let Some(icon) = c.states.as_ref().and_then(|s| s.drag_over.as_ref()).and_then(|ov| ov.cursor)
-                            {
-                                return Some(CursorShape::from(icon));
-                            }
-                        }
-                        cur = laid_node.parent.map(|p| p as usize);
-                    }
-                    None
-                });
-                if let Some(cursor) = drop_cursor {
+                if let Some(cursor) = drop_cursor_at(point) {
                     cursor
                 } else if let Some(pos) = laid.nodes.iter().position(|n| &n.id == node).filter(|&pos| pos >= floor) {
-                    nearest_cursor(laid, &index, pos, floor, tree, surface, commands, hovered, drag_over, pressed_node, focus, false)
+                    nearest_cursor(laid, &index, pos, floor, tree, surface, commands, hovered, drag_over, dragging_node, pressed_node, focus, false)
                 } else {
                     CursorShape::Pointer
                 }
@@ -761,6 +807,7 @@ pub(super) fn hints(
                         commands,
                         hovered,
                         drag_over,
+                        dragging_node,
                         pressed_node,
                         focus,
                         hover_probe,
@@ -771,5 +818,14 @@ pub(super) fn hints(
         }
     };
 
-    HostHints { wants_pointer, wants_wheel, wants_pointer_handler, wants_keyboard, cursor_shape, over_surface }
+    HostHints {
+        wants_pointer,
+        wants_wheel,
+        wants_pointer_handler,
+        wants_keyboard,
+        cursor_shape,
+        over_surface,
+        dragging,
+        drag_over_surface,
+    }
 }

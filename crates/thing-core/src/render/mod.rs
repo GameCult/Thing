@@ -49,6 +49,20 @@ pub struct FocusView<'a> {
     pub window: bool,
 }
 
+/// Default opacity applied to the client-owned drag ghost when `DragConfig.ghost_opacity` is `None`.
+pub(crate) const DEFAULT_GHOST_OPACITY: f32 = 0.85;
+
+/// Snapshot of the active drag ghost passed into `render` for the dedicated post-overlay ghost pass.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DragGhostView<'a> {
+    pub source_node: &'a str,
+    pub cursor_at: (f32, f32),
+    pub grab_offset: (f32, f32),
+    pub over_surface: bool,
+    pub ghost_opacity: f32,
+    pub hide_off_surface: bool,
+}
+
 /// What the user has done that the documents and state do not say: the drafts that draw over bound
 /// values, the node states (busy, marked) commands derived, and the keyboard focus ring.
 /// `Session::EMPTY` is a surface nobody has touched; a frame drawn with it is the frame the bound tree alone gives.
@@ -59,8 +73,10 @@ pub struct Session<'a> {
     pub focus: Option<FocusView<'a>>,
     pub hovered: &'a [String],
     pub drag_over: &'a [String],
+    pub dragging: Option<&'a str>,
     pub pressed: Option<&'a str>,
     pub tooltip: Option<(&'a str, &'a str)>,
+    pub drag_ghost: Option<DragGhostView<'a>>,
 }
 
 impl Session<'static> {
@@ -70,8 +86,10 @@ impl Session<'static> {
         focus: None,
         hovered: &[],
         drag_over: &[],
+        dragging: None,
         pressed: None,
         tooltip: None,
+        drag_ghost: None,
     };
 }
 
@@ -83,8 +101,10 @@ impl<'a> Session<'a> {
             focus: None,
             hovered: &[],
             drag_over: &[],
+            dragging: None,
             pressed: None,
             tooltip: None,
+            drag_ghost: None,
         }
     }
 
@@ -103,6 +123,11 @@ impl<'a> Session<'a> {
         self
     }
 
+    pub fn with_dragging(mut self, dragging: Option<&'a str>) -> Self {
+        self.dragging = dragging;
+        self
+    }
+
     pub fn with_pressed(mut self, pressed: Option<&'a str>) -> Self {
         self.pressed = pressed;
         self
@@ -110,6 +135,11 @@ impl<'a> Session<'a> {
 
     pub fn with_tooltip(mut self, tooltip: Option<(&'a str, &'a str)>) -> Self {
         self.tooltip = tooltip;
+        self
+    }
+
+    pub fn with_drag_ghost(mut self, drag_ghost: Option<DragGhostView<'a>>) -> Self {
+        self.drag_ghost = drag_ghost;
         self
     }
 }
@@ -183,15 +213,17 @@ pub fn render(tree: &BoundTree, laid: &LaidTree, input: &RenderInput, text: &mut
         pushed: vec![(false, false, false); count],
         stack: Vec::new(),
         clips: Vec::new(),
+        ghost_mode: false,
         out: Rendered { ir: RenderIr::default(), placed: Vec::with_capacity(count), diagnostics: laid.diagnostics.clone() },
     };
     let paint_order = painter.build_paint_order();
-    for i in paint_order {
+    for &i in &paint_order {
         painter.enter(i, text);
     }
     while let Some(top) = painter.stack.pop() {
         painter.close(top);
     }
+    painter.draw_drag_ghost(&paint_order, text);
     painter.draw_tooltip(text);
     painter.out
 }
@@ -228,6 +260,7 @@ struct Painter<'a> {
     /// The open nodes, a chain of ancestors; and the scrolled padding boxes of the open clips.
     stack: Vec<usize>,
     clips: Vec<Rect>,
+    ghost_mode: bool,
     out: Rendered,
 }
 
@@ -308,12 +341,14 @@ impl<'a> Painter<'a> {
     }
 
     pub(super) fn fault(&mut self, node: &str, token: &str) -> Rgba {
-        self.out.diagnostics.push(Diagnostic {
-            code: Code::ThemeTokenUnknown,
-            surface: self.tree.resolved().document().record_key(),
-            node: Some(node.to_string()),
-            detail: token.to_string(),
-        });
+        if !self.ghost_mode {
+            self.out.diagnostics.push(Diagnostic {
+                code: Code::ThemeTokenUnknown,
+                surface: self.tree.resolved().document().record_key(),
+                node: Some(node.to_string()),
+                detail: token.to_string(),
+            });
+        }
         fallback()
     }
 
@@ -352,12 +387,14 @@ impl<'a> Painter<'a> {
     }
 
     pub(super) fn style_invalid(&mut self, node: &str, detail: &str) {
-        self.out.diagnostics.push(Diagnostic {
-            code: Code::StyleValueInvalid,
-            surface: self.tree.resolved().document().record_key(),
-            node: Some(node.to_string()),
-            detail: detail.to_string(),
-        });
+        if !self.ghost_mode {
+            self.out.diagnostics.push(Diagnostic {
+                code: Code::StyleValueInvalid,
+                surface: self.tree.resolved().document().record_key(),
+                node: Some(node.to_string()),
+                detail: detail.to_string(),
+            });
+        }
     }
 
     fn check_val_f64(&self, id: &str, val: &ValFiniteF64, negative: bool, positive_only: bool) -> ValCheck {
@@ -971,6 +1008,7 @@ impl<'a> Painter<'a> {
         let is_focused = self.input.session.focus.is_some_and(|f| f.window && f.node == id);
         let is_hovered = self.input.session.hovered.iter().any(|h| h == id);
         let is_active = self.input.session.pressed.is_some_and(|p| p == id);
+        let is_dragging = self.input.session.dragging.is_some_and(|d| d == id);
         let is_drag_over = self.input.session.drag_over.iter().any(|d| d == id);
         let is_disabled = self.tree.value(id, Field::Enabled) == Some(&Bound::Bool(false))
             || self.input.session.states.is_some_and(|s| s.get(id).busy);
@@ -1015,6 +1053,9 @@ impl<'a> Painter<'a> {
             apply(ov);
         }
         if is_active && let Some(ov) = &states.active {
+            apply(ov);
+        }
+        if is_dragging && let Some(ov) = &states.dragging {
             apply(ov);
         }
         if is_drag_over && let Some(ov) = &states.drag_over {
@@ -1373,6 +1414,146 @@ impl<'a> Painter<'a> {
         (None, 0.0)
     }
 
+    fn draw_drag_ghost(&mut self, paint_order: &[usize], text: &mut dyn Measure) {
+        let Some(ghost) = self.input.session.drag_ghost else {
+            return;
+        };
+        if ghost.hide_off_surface && !ghost.over_surface {
+            return;
+        }
+        let Some(src_idx) = self.laid.nodes.iter().position(|n| n.id == ghost.source_node) else {
+            return;
+        };
+        let ghost_opacity = if ghost.ghost_opacity.is_finite() {
+            ghost.ghost_opacity.clamp(0.0, 1.0)
+        } else {
+            DEFAULT_GHOST_OPACITY
+        };
+        if ghost_opacity == 0.0 {
+            return;
+        }
+        let src_rect = self.laid.nodes[src_idx].rect;
+        let (gx, _) = safe_shift_add((ghost.cursor_at.0 - ghost.grab_offset.0) * self.k, -src_rect.x);
+        let (gy, _) = safe_shift_add((ghost.cursor_at.1 - ghost.grab_offset.1) * self.k, -src_rect.y);
+        let delta = (
+            safe_shift_add(gx, -self.node_shift[src_idx].0).0,
+            safe_shift_add(gy, -self.node_shift[src_idx].1).0,
+        );
+
+        let count = self.laid.nodes.len();
+        let mut in_subtree = vec![false; count];
+        let mut subtree_order = Vec::new();
+        for &idx in paint_order {
+            if idx == src_idx || self.laid.nodes[idx].parent.is_some_and(|p| in_subtree[p as usize]) {
+                in_subtree[idx] = true;
+                subtree_order.push(idx);
+            }
+        }
+        if subtree_order.is_empty() {
+            return;
+        }
+
+        let diag_len = self.out.diagnostics.len();
+        self.ghost_mode = true;
+        if ghost_opacity < 1.0 {
+            self.out.ir.push_op(RenderOp::OpacityPush { alpha: ghost_opacity });
+        }
+        for &i in &subtree_order {
+            self.enter_ghost(i, src_idx, delta, text);
+        }
+        while let Some(top) = self.stack.pop() {
+            self.close_ghost(top);
+        }
+        if ghost_opacity < 1.0 {
+            self.out.ir.push_op(RenderOp::OpacityPop);
+        }
+        self.ghost_mode = false;
+        self.out.diagnostics.truncate(diag_len);
+    }
+
+    fn enter_ghost(&mut self, i: usize, src_idx: usize, delta: (f32, f32), text: &mut dyn Measure) {
+        let laid = &self.laid.nodes[i];
+        let parent = laid.parent.map(|p| p as usize);
+        while let Some(&top) = self.stack.last() {
+            if Some(top) == parent {
+                break;
+            }
+            self.stack.pop();
+            self.close_ghost(top);
+        }
+        self.pushed[i] = (false, false, false);
+        let node = self.nodes.get(&laid.id).copied();
+        let shift = (
+            safe_shift_add(self.node_shift[i].0, delta.0).0,
+            safe_shift_add(self.node_shift[i].1, delta.1).0,
+        );
+        let parent_opacity = if i == src_idx {
+            1.0
+        } else {
+            parent.map_or(1.0, |p| self.effective_opacity[p])
+        };
+        let own_opacity = node
+            .and_then(common)
+            .map_or(1.0, |c| self.resolve_own_opacity(&laid.id, &c.opacity));
+        let effective = (parent_opacity * own_opacity).clamp(0.0, 1.0);
+        self.effective_opacity[i] = effective;
+
+        let base_inherited = match (i == src_idx, parent, node) {
+            (true, _, _)
+            | (_, _, Some(Node::Overlay(_) | Node::Button(_) | Node::TextInput(_) | Node::Select(_)))
+            | (_, None, _) => None,
+            (false, Some(p), _) => self.inherited_text_color[p],
+        };
+        self.inherited_text_color[i] = base_inherited;
+
+        let rect = self.logical(laid.rect, shift);
+        let control = laid.control.map(|c| LaidControl { content: self.logical(c.content, shift) });
+        self.stack.push(i);
+        let Some(node) = node else { return };
+
+        if effective == 0.0 {
+            if let (Some(padding), Node::Box(_)) = (laid.clip, node) {
+                let clip = self.logical(padding, shift);
+                self.clips.push(clip);
+                self.pushed[i] = (false, true, false);
+            }
+            return;
+        }
+
+        let op_pushed = if own_opacity < 1.0 {
+            self.out.ir.push_op(RenderOp::OpacityPush { alpha: own_opacity });
+            true
+        } else {
+            false
+        };
+
+        let merged = MergedOverride::default();
+        let (box_radii, box_border_width) = self.paint(node, rect, control, text, &merged, base_inherited);
+        let (clip_pushed, ir_clip_pushed) = if let (Some(padding), Node::Box(_)) = (laid.clip, node) {
+            let clip = self.logical(padding, shift);
+            let radii = box_radii.unwrap_or(CornerRadii::ZERO).inset(box_border_width);
+            self.out.ir.push_op(RenderOp::ClipPush { rect: clip, radii });
+            self.clips.push(clip);
+            (true, true)
+        } else {
+            (false, false)
+        };
+        self.pushed[i] = (op_pushed, clip_pushed, ir_clip_pushed);
+    }
+
+    fn close_ghost(&mut self, i: usize) {
+        let (op_pushed, clip_pushed, ir_clip_pushed) = self.pushed[i];
+        if clip_pushed {
+            self.clips.pop();
+        }
+        if ir_clip_pushed {
+            self.out.ir.push_op(RenderOp::ClipPop);
+        }
+        if op_pushed {
+            self.out.ir.push_op(RenderOp::OpacityPop);
+        }
+    }
+
     fn draw_tooltip(&mut self, text: &mut dyn Measure) {
         let Some((anchor_id, tip_text)) = self.input.session.tooltip else {
             return;
@@ -1577,6 +1758,7 @@ mod tests {
                     states: None,
                     translate: None,
                     z_order: None,
+                    drag: None,
                 },
                 content: thing_contract::ValString::Const(thing_contract::ValStringConst { value: "x".into() }),
                 style_token: "body".into(),

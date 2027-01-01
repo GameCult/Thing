@@ -45,6 +45,7 @@ pub enum Field {
     TranslateX,
     TranslateY,
     ZOrder,
+    DragPayload,
 }
 
 impl Field {
@@ -69,6 +70,7 @@ impl Field {
             Field::TranslateX => "translate.x",
             Field::TranslateY => "translate.y",
             Field::ZOrder => "z_order",
+            Field::DragPayload => "drag.payload",
         }
     }
 

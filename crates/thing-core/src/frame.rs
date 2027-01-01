@@ -11,7 +11,7 @@ use crate::bind::{Binder, BoundTree};
 use crate::command::{Activation, Commands, Confirming, HostEffect, Resume, StreamKind};
 use crate::diagnostic::{Code, Diagnostic};
 use crate::input::{Drafts, ImeRequest, Input, InputEvent, Owners, PointerButton, Seen, SessionOverlay, edit, hit};
-pub use crate::input::{CursorShape, HostHints, TOOLTIP_DELAY_MS};
+pub use crate::input::{ActiveDrag, CursorShape, HostHints, TOOLTIP_DELAY_MS};
 use crate::layout::{LaidTree, LayoutError, LayoutFrame, Measure, layout};
 use crate::port::{Address, Change, IdSource, Interest, Ledger, Lookup, StatePort};
 use crate::render::{RenderInput, RenderIr, Rendered, ScrollOffsets, Session, device_scale, render};
@@ -186,6 +186,16 @@ impl Core {
     /// Whether an interactive `on_pointer` press (`Press::Pointer`) is currently active.
     pub fn has_active_pointer_press(&self) -> bool {
         self.input.has_active_pointer_press()
+    }
+
+    /// Snapshot of the currently active client-owned item drag (`Press::ItemDrag`), if any.
+    pub fn active_drag(&self) -> Option<ActiveDrag> {
+        self.input.active_drag()
+    }
+
+    /// Borrowed view of the active item drag (`(source_node, payload, over_surface, x, y)`) for zero-copy FFI.
+    pub fn active_drag_ref(&self) -> Option<(&str, &str, bool, f32, f32)> {
+        self.input.active_drag_ref()
     }
 
     /// Whether `PointerDown(at, button)` against the last drawn frame would enter `Press::Pointer`
@@ -648,8 +658,10 @@ impl Core {
             .with_focus(self.input.focus_view())
             .with_hovered(self.input.hovered_nodes())
             .with_drag_over(self.input.drag_over_nodes())
+            .with_dragging(self.input.dragging_node())
             .with_pressed(self.input.pressed_node())
-            .with_tooltip(tooltip);
+            .with_tooltip(tooltip)
+            .with_drag_ghost(self.input.drag_ghost_view());
         let input = RenderInput { scale, viewport, scroll: &self.scroll, theme: &self.theme, session };
         let mut rendered = render(active, &laid, &input, self.measure.as_mut());
         if &self.scroll != scroll_before && self.input.pointer_at().is_some() {
@@ -660,8 +672,10 @@ impl Core {
                     .with_focus(self.input.focus_view())
                     .with_hovered(self.input.hovered_nodes())
                     .with_drag_over(self.input.drag_over_nodes())
+                    .with_dragging(self.input.dragging_node())
                     .with_pressed(self.input.pressed_node())
-                    .with_tooltip(tooltip);
+                    .with_tooltip(tooltip)
+                    .with_drag_ghost(self.input.drag_ghost_view());
                 let input = RenderInput { scale, viewport, scroll: &self.scroll, theme: &self.theme, session };
                 rendered = render(active, &laid, &input, self.measure.as_mut());
             }
@@ -679,8 +693,10 @@ impl Core {
                 .with_focus(self.input.focus_view())
                 .with_hovered(self.input.hovered_nodes())
                 .with_drag_over(self.input.drag_over_nodes())
+                .with_dragging(self.input.dragging_node())
                 .with_pressed(self.input.pressed_node())
-                .with_tooltip(tooltip);
+                .with_tooltip(tooltip)
+                .with_drag_ghost(self.input.drag_ghost_view());
             let input = RenderInput { scale, viewport, scroll: &self.scroll, theme: &self.theme, session };
             rendered = render(active, &laid, &input, self.measure.as_mut());
         }
@@ -827,6 +843,7 @@ mod tests {
                 states: None,
                 translate: None,
                 z_order: None,
+                drag: None,
             },
             options: OptionList::Literal(LiteralOptions {
                 options: vec![
@@ -985,6 +1002,7 @@ mod tests {
                 states: None,
                 translate: None,
                 z_order: None,
+                drag: None,
             },
             anchor: Anchor::Viewport,
             modal: true,
@@ -1058,6 +1076,7 @@ mod tests {
                 states: None,
                 translate: None,
                 z_order: None,
+                drag: None,
             },
             anchor: Anchor::Viewport,
             modal: true,

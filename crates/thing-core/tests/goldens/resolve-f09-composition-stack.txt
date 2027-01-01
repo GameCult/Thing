@@ -30,6 +30,7 @@ SurfaceDocument {
                 states: None,
                 translate: None,
                 z_order: None,
+                drag: None,
             },
             style: BoxStyle {
                 display: Flex,
@@ -244,6 +245,7 @@ SurfaceDocument {
                             states: None,
                             translate: None,
                             z_order: None,
+                            drag: None,
                         },
                         style: BoxStyle {
                             display: Flex,
@@ -488,6 +490,7 @@ SurfaceDocument {
                                         states: None,
                                         translate: None,
                                         z_order: None,
+                                        drag: None,
                                     },
                                     content: Const(
                                         ValStringConst {
@@ -526,6 +529,7 @@ SurfaceDocument {
                                         states: None,
                                         translate: None,
                                         z_order: None,
+                                        drag: None,
                                     },
                                     content: Bind(
                                         Bind {
@@ -587,6 +591,7 @@ SurfaceDocument {
                             states: None,
                             translate: None,
                             z_order: None,
+                            drag: None,
                         },
                         style: BoxStyle {
                             display: Flex,
@@ -801,6 +806,7 @@ SurfaceDocument {
                                         states: None,
                                         translate: None,
                                         z_order: None,
+                                        drag: None,
                                     },
                                     content: Const(
                                         ValStringConst {
@@ -839,6 +845,7 @@ SurfaceDocument {
                                         states: None,
                                         translate: None,
                                         z_order: None,
+                                        drag: None,
                                     },
                                     collection: Records(
                                         RecordsSource {
@@ -881,6 +888,7 @@ SurfaceDocument {
                                                 states: None,
                                                 translate: None,
                                                 z_order: None,
+                                                drag: None,
                                             },
                                             content: Bind(
                                                 Bind {
@@ -931,6 +939,7 @@ SurfaceDocument {
                                         states: None,
                                         translate: None,
                                         z_order: None,
+                                        drag: None,
                                     },
                                     content: [
                                         Text(
@@ -956,6 +965,7 @@ SurfaceDocument {
                                                     states: None,
                                                     translate: None,
                                                     z_order: None,
+                                                    drag: None,
                                                 },
                                                 content: Const(
                                                     ValStringConst {
@@ -1008,6 +1018,7 @@ SurfaceDocument {
                                         states: None,
                                         translate: None,
                                         z_order: None,
+                                        drag: None,
                                     },
                                     style: BoxStyle {
                                         display: Flex,
@@ -1222,6 +1233,7 @@ SurfaceDocument {
                                                     states: None,
                                                     translate: None,
                                                     z_order: None,
+                                                    drag: None,
                                                 },
                                                 content: Const(
                                                     ValStringConst {
@@ -1260,6 +1272,7 @@ SurfaceDocument {
                                                     states: None,
                                                     translate: None,
                                                     z_order: None,
+                                                    drag: None,
                                                 },
                                                 collection: Records(
                                                     RecordsSource {
@@ -1302,6 +1315,7 @@ SurfaceDocument {
                                                             states: None,
                                                             translate: None,
                                                             z_order: None,
+                                                            drag: None,
                                                         },
                                                         content: Bind(
                                                             Bind {
@@ -1352,6 +1366,7 @@ SurfaceDocument {
                                                     states: None,
                                                     translate: None,
                                                     z_order: None,
+                                                    drag: None,
                                                 },
                                                 content: [
                                                     Text(
@@ -1377,6 +1392,7 @@ SurfaceDocument {
                                                                 states: None,
                                                                 translate: None,
                                                                 z_order: None,
+                                                                drag: None,
                                                             },
                                                             content: Const(
                                                                 ValStringConst {
@@ -1429,6 +1445,7 @@ SurfaceDocument {
                                                     states: None,
                                                     translate: None,
                                                     z_order: None,
+                                                    drag: None,
                                                 },
                                                 content: Const(
                                                     ValStringConst {

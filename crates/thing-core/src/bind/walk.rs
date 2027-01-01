@@ -257,6 +257,9 @@ fn sites(node: &Node) -> Vec<(Field, Site<'_>)> {
     if let Some(z) = &common.z_order {
         found.push((Field::ZOrder, Site::Number(z)));
     }
+    if let Some(drag) = &common.drag {
+        found.push((Field::DragPayload, Site::Text(&drag.payload)));
+    }
     match node {
         Node::Text(n) => found.push((Field::Content, Site::Text(&n.content))),
         Node::Image(n) => {

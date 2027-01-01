@@ -2,7 +2,10 @@
 //! confirmation gating, session chooser, modal Escape dismissal, Tab traversal, TextInput editing,
 //! surface-level keyboard shortcuts, focused control activation, Slider stepping, and key scrolling.
 
-use thing_contract::{CharKey, FunctionKey, FunctionKeyNumber, InputValue, Node, NumberValue, ShortcutKey, ShortcutKeyChar, TextInputNode};
+use thing_contract::{
+    CharKey, CommandRef, DragEventPayload, DragPhase, FunctionKey, FunctionKeyNumber, InputValue,
+    Node, NumberValue, ShortcutKey, ShortcutKeyChar, TextInputNode,
+};
 
 use super::chooser;
 use super::drafts::current;
@@ -10,10 +13,13 @@ use super::edit::{self, Dir, Op, Unit, VisualMove};
 use super::event::{Key, Modifiers};
 use super::focus::Focus;
 use super::hit;
-use super::pointer::{Owners, Press, ScrollMove, Seen, line_px, notify_text_change, scroll_along, snap_slider, to_contract_modifiers, toggle_activation};
+use super::pointer::{
+    Owners, Press, ScrollMove, Seen, line_px, notify_text_change, scroll_along, snap_slider,
+    to_contract_modifiers, toggle_activation,
+};
 use super::session::SessionOverlay;
 use crate::bind::{Bound, Field};
-use crate::command::{Activation, ActivationKind, StreamKind, fin};
+use crate::command::{Activation, ActivationKind, StreamKind, fin, sanitize_surface_coords};
 use crate::diagnostic::Diagnostic;
 use crate::resolve::canonical_shortcut_key;
 use crate::time::Timestamp;
@@ -182,16 +188,58 @@ pub(super) fn key(
     let has_cmd_mod = modifiers.ctrl || modifiers.alt || modifiers.meta;
     let floor = hit::modal_floor(seen.laid, &index);
 
-    // 2b. Escape while Slider Press::Drag is active -> cancel drag, restore prior draft,
-    // and drop pending/ready SliderScrub before dismissing session overlays or modals.
-    if !has_cmd_mod && key == Key::Escape && matches!(*press, Some(Press::Drag { .. })) {
-        if !repeat
-            && let Some(Press::Drag { node, prior }) = press.take()
-        {
-            owners.drafts.restore(&surface, &node, prior);
-            owners.commands.drop_pending_live(&surface, &node, StreamKind::SliderScrub);
+    // 2b. Escape while Slider Press::Drag, Press::PendingDrag, or Press::ItemDrag is active -> cancel
+    // drag before dismissing session overlays or modals.
+    if !has_cmd_mod && key == Key::Escape {
+        match press.as_ref() {
+            Some(Press::Drag { .. }) => {
+                if !repeat
+                    && let Some(Press::Drag { node, prior }) = press.take()
+                {
+                    owners.drafts.restore(&surface, &node, prior);
+                    owners.commands.drop_pending_live(&surface, &node, StreamKind::SliderScrub);
+                }
+                return Vec::new();
+            }
+            Some(Press::PendingDrag { .. }) => {
+                if !repeat {
+                    *press = None;
+                }
+                return Vec::new();
+            }
+            Some(Press::ItemDrag { .. }) => {
+                if repeat {
+                    return Vec::new();
+                }
+                if let Some(Press::ItemDrag { source_node, cursor_at, payload, drag_cfg, .. }) = press.take()
+                    && let Some(CommandRef::Id(cmd)) = &drag_cfg.on_cancel
+                {
+                    let (sx, sy) = sanitize_surface_coords(cursor_at);
+                    let drag_payload = DragEventPayload {
+                        phase: DragPhase::Cancel,
+                        payload,
+                        surface_x: fin(sx),
+                        surface_y: fin(sy),
+                        over_surface: false,
+                        target: None,
+                        modifiers: to_contract_modifiers(modifiers),
+                    };
+                    return owners.commands.activate_drag_discrete(
+                        &source_node,
+                        &cmd.id,
+                        drag_payload,
+                        seen.tree,
+                        owners.drafts,
+                        now,
+                        owners.ids,
+                        owners.port,
+                        owners.ledger,
+                    );
+                }
+                return Vec::new();
+            }
+            _ => {}
         }
-        return Vec::new();
     }
 
     // 3. Open SessionOverlay -> chooser scope (Escape/Tab close chooser, other keys to chooser::key).

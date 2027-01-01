@@ -1268,6 +1268,8 @@ fn host_hints_wants_wheel_pointer_handler_transparent_nodes_shortcuts_and_neares
             wants_keyboard: false,
             cursor_shape: CursorShape::Pointer,
             over_surface: true,
+            dragging: false,
+            drag_over_surface: false,
         },
         "transparent Box with on_pointer"
     );
@@ -1280,6 +1282,8 @@ fn host_hints_wants_wheel_pointer_handler_transparent_nodes_shortcuts_and_neares
             wants_keyboard: false,
             cursor_shape: CursorShape::Default,
             over_surface: true,
+            dragging: false,
+            drag_over_surface: false,
         },
         "transparent Box with on_wheel"
     );
@@ -1292,6 +1296,8 @@ fn host_hints_wants_wheel_pointer_handler_transparent_nodes_shortcuts_and_neares
             wants_keyboard: false,
             cursor_shape: CursorShape::Default,
             over_surface: true,
+            dragging: false,
+            drag_over_surface: false,
         },
         "plain Overflow::Scroll must have wants_wheel == false"
     );
@@ -1304,6 +1310,8 @@ fn host_hints_wants_wheel_pointer_handler_transparent_nodes_shortcuts_and_neares
             wants_keyboard: false,
             cursor_shape: CursorShape::Pointer,
             over_surface: true,
+            dragging: false,
+            drag_over_surface: false,
         },
         "transparent Path with on_pointer"
     );
@@ -1316,6 +1324,8 @@ fn host_hints_wants_wheel_pointer_handler_transparent_nodes_shortcuts_and_neares
             wants_keyboard: false,
             cursor_shape: CursorShape::Default,
             over_surface: true,
+            dragging: false,
+            drag_over_surface: false,
         },
         "transparent Path with on_wheel"
     );
@@ -1337,6 +1347,8 @@ fn host_hints_wants_wheel_pointer_handler_transparent_nodes_shortcuts_and_neares
             wants_keyboard: false,
             cursor_shape: CursorShape::Text,
             over_surface: true,
+            dragging: false,
+            drag_over_surface: false,
         },
         "TextInput inside on_pointer Box keeps Text cursor"
     );
@@ -1349,6 +1361,8 @@ fn host_hints_wants_wheel_pointer_handler_transparent_nodes_shortcuts_and_neares
             wants_keyboard: false,
             cursor_shape: CursorShape::Default,
             over_surface: true,
+            dragging: false,
+            drag_over_surface: false,
         },
         "disabled Button inside on_pointer Box keeps Default cursor"
     );
@@ -1361,6 +1375,8 @@ fn host_hints_wants_wheel_pointer_handler_transparent_nodes_shortcuts_and_neares
             wants_keyboard: false,
             cursor_shape: CursorShape::Pointer,
             over_surface: true,
+            dragging: false,
+            drag_over_surface: false,
         },
         "on_pointer Box inside disabled Button gives Pointer cursor"
     );
@@ -1376,6 +1392,8 @@ fn host_hints_wants_wheel_pointer_handler_transparent_nodes_shortcuts_and_neares
             wants_keyboard: false,
             cursor_shape: CursorShape::Pointer,
             over_surface: false,
+            dragging: false,
+            drag_over_surface: false,
         },
         "active Press::Pointer over empty background"
     );
@@ -1393,6 +1411,8 @@ fn host_hints_wants_wheel_pointer_handler_transparent_nodes_shortcuts_and_neares
             wants_keyboard: true,
             cursor_shape: CursorShape::Default,
             over_surface: true,
+            dragging: false,
+            drag_over_surface: false,
         },
         "modal floor blocks background wants_wheel/wants_pointer_handler"
     );
@@ -1421,6 +1441,8 @@ fn host_hints_wants_wheel_pointer_handler_transparent_nodes_shortcuts_and_neares
             wants_keyboard: true,
             cursor_shape: CursorShape::Default,
             over_surface: false,
+            dragging: false,
+            drag_over_surface: false,
         },
         "document.shortcuts sets wants_keyboard = true"
     );
@@ -1860,6 +1882,8 @@ fn dnd_passive_drop_target_never_steals_down_yet_reports_target_on_cross_panel_m
             wants_keyboard: false,
             cursor_shape: CursorShape::Default,
             over_surface: true,
+            dragging: false,
+            drag_over_surface: false,
         }
     );
 

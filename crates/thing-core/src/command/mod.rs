@@ -15,9 +15,10 @@ mod validate;
 use std::collections::HashMap;
 
 use thing_contract::{
-    CapturedInput, CommandDecl, CommandInvocation, CommandRef, CommandResult, DatabaseEntry, FiniteF64,
-    InputValue, KeyModifiers, Node, PointerButton, PointerEventPayload, PointerHitTarget, PointerPhase,
-    RecordPayload, Seq, Version, WheelEventPayload, WheelUnit, wire,
+    CapturedInput, CommandDecl, CommandInvocation, CommandRef, CommandResult, DatabaseEntry,
+    DragEventPayload, DragPhase, FiniteF64, InputValue, KeyModifiers, Node, PointerButton,
+    PointerEventPayload, PointerHitTarget, PointerPhase, RecordPayload, Seq, Version,
+    WheelEventPayload, WheelUnit, wire,
 };
 
 use crate::bind::{Bound, BoundTree, Field, Located};
@@ -92,6 +93,18 @@ pub(crate) struct QueuedCancel {
     pub items: Vec<String>,
     pub command_id: String,
     pub payload: PointerEventPayload,
+}
+
+/// A deferred drag-cancel invocation queued during reconcile/modal-trap/vanish and drained on post-draw flush.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct QueuedDragCancel {
+    pub surface_key: String,
+    pub surface_version: Version,
+    pub laid_node: String,
+    pub declared_source: String,
+    pub items: Vec<String>,
+    pub command_id: String,
+    pub payload: DragEventPayload,
 }
 
 pub(crate) fn fin(v: f64) -> FiniteF64 {
@@ -295,6 +308,7 @@ pub struct Commands {
     pending_streams: HashMap<StreamKey, PendingStream>,
     ready_streams: Vec<StreamKey>,
     queued_cancels: Vec<QueuedCancel>,
+    queued_drag_cancels: Vec<QueuedDragCancel>,
 }
 
 fn fault(surface: &str, node: Option<&str>, code: Code, detail: impl Into<String>) -> Diagnostic {
@@ -384,7 +398,9 @@ fn root_node_id(node: &Node) -> String {
 }
 
 fn is_interaction_schema(schema: &str) -> bool {
-    schema == PointerEventPayload::SCHEMA_NAME || schema == WheelEventPayload::SCHEMA_NAME
+    schema == PointerEventPayload::SCHEMA_NAME
+        || schema == WheelEventPayload::SCHEMA_NAME
+        || schema == DragEventPayload::SCHEMA_NAME
 }
 
 /// Where a command is fired from: the declared id of its source, and the instances around it.
@@ -409,6 +425,7 @@ impl Commands {
             pending_streams: HashMap::new(),
             ready_streams: Vec::new(),
             queued_cancels: Vec::new(),
+            queued_drag_cancels: Vec::new(),
         }
     }
 
@@ -599,6 +616,7 @@ impl Commands {
         self.pending_streams.retain(|(held, _, _), _| held != surface);
         self.ready_streams.retain(|(held, _, _)| held != surface);
         self.queued_cancels.retain(|cancel| cancel.surface_key != surface);
+        self.queued_drag_cancels.retain(|cancel| cancel.surface_key != surface);
         if self.confirming.as_ref().is_some_and(|confirming| confirming.surface == surface) {
             self.confirming = None;
         }
@@ -750,12 +768,75 @@ impl Commands {
         self.queued_cancels.push(cancel);
     }
 
-    /// Drop deferred modal-trap pointer cancels for `surface`, or across all surfaces when `None`.
+    /// Queue a deferred `DragPhase::Cancel` (e.g. when reconcile cancels an active `ItemDrag`).
+    pub(crate) fn queue_drag_cancel(&mut self, cancel: QueuedDragCancel) {
+        self.queued_drag_cancels.push(cancel);
+    }
+
+    /// Drop deferred modal-trap pointer and drag cancels for `surface`, or across all surfaces when `None`.
     pub(crate) fn drop_queued_cancels(&mut self, surface: Option<&str>) {
         match surface {
-            Some(surface) => self.queued_cancels.retain(|cancel| cancel.surface_key != surface),
-            None => self.queued_cancels.clear(),
+            Some(surface) => {
+                self.queued_cancels.retain(|cancel| cancel.surface_key != surface);
+                self.queued_drag_cancels.retain(|cancel| cancel.surface_key != surface);
+            }
+            None => {
+                self.queued_cancels.clear();
+                self.queued_drag_cancels.clear();
+            }
         }
+    }
+
+    /// Discrete drag lifecycle event (`Start`, `Drop`, `Cancel`). Never blocks on `busy`, and blocks
+    /// on `confirming` only for `Start` (`Drop`/`Cancel` bypass `confirming` so drag cleanup never deadlocks).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn activate_drag_discrete(
+        &mut self,
+        laid_node: &str,
+        command_id: &str,
+        payload: DragEventPayload,
+        tree: &BoundTree,
+        drafts: &Drafts,
+        now: Timestamp,
+        ids: &mut dyn IdSource,
+        port: &mut dyn StatePort,
+        ledger: &mut Ledger,
+    ) -> Vec<Diagnostic> {
+        let document = tree.resolved().document();
+        let surface = document.record_key();
+        if matches!(payload.phase, DragPhase::Start)
+            && let Some(waiting) = self.confirming_refusal(&surface, laid_node)
+        {
+            return vec![waiting];
+        }
+        let Some(located) = tree.locate(laid_node) else {
+            return vec![refused(&surface, laid_node, "the node is not in the surface")];
+        };
+        let Some(decl) = document.commands.iter().find(|decl| decl.id == command_id) else {
+            return vec![fault(&surface, Some(laid_node), Code::UndeclaredCommand, "the command is not declared")];
+        };
+        if decl.confirm.is_some() || decl.payload_schema != DragEventPayload::SCHEMA_NAME {
+            return vec![refused(&surface, laid_node, "command is not a valid drag lifecycle handler")];
+        }
+        let encoded = match wire::encode_drag_event(&payload) {
+            Ok(encoded) => encoded,
+            Err(_) => return vec![refused(&surface, laid_node, "failed to encode drag event payload")],
+        };
+        let prepared = match Self::prepare_interaction(
+            tree,
+            drafts,
+            laid_node,
+            decl,
+            located,
+            encoded,
+            Lane::PointerDiscrete,
+            None,
+        ) {
+            Ok(prepared) => prepared,
+            Err(diag) => return vec![diag],
+        };
+        self.mint(prepared, now, ids, port, ledger);
+        Vec::new()
     }
 
     /// Discrete pointer lifecycle event (`Down`, `Up`, `Cancel`). Drops any pending `Move` for the
@@ -1072,6 +1153,58 @@ impl Commands {
         for cancel in cancels {
             self.drop_pending_move(&cancel.surface_key, &cancel.laid_node);
             let Ok(encoded) = wire::encode_pointer_event(&cancel.payload) else {
+                continue;
+            };
+            let (captured, held, scope) = match (
+                shown_tree.locate(&cancel.laid_node),
+                document.commands.iter().find(|d| d.id == cancel.command_id),
+            ) {
+                (Some(located), Some(decl)) => match capture::capture(shown_tree, drafts, &cancel.surface_key, &located.prefixes, decl) {
+                    Ok(cap) => (cap.inputs, cap.held, located.prefixes),
+                    Err(node) => {
+                        diagnostics.push(fault(
+                            &cancel.surface_key,
+                            Some(&node),
+                            Code::CaptureUnavailable,
+                            "the captured input has no value to send",
+                        ));
+                        continue;
+                    }
+                },
+                _ => (Vec::new(), Vec::new(), Vec::new()),
+            };
+            let prepared = Prepared {
+                surface: cancel.surface_key,
+                provider: document.provider_id.clone(),
+                version: cancel.surface_version,
+                command: cancel.command_id,
+                payload: encoded,
+                captured,
+                held,
+                source: cancel.declared_source,
+                items: cancel.items,
+                lane: Lane::PointerDiscrete,
+                stream_key: None,
+                diag_node: Some(cancel.laid_node),
+                issuing: None,
+                scope,
+            };
+            self.mint(prepared, now, ids, port, ledger);
+        }
+
+        let mut drag_cancels = Vec::new();
+        let mut other_drag_cancels = Vec::new();
+        for cancel in std::mem::take(&mut self.queued_drag_cancels) {
+            if cancel.surface_key == surface {
+                drag_cancels.push(cancel);
+            } else {
+                other_drag_cancels.push(cancel);
+            }
+        }
+        self.queued_drag_cancels = other_drag_cancels;
+
+        for cancel in drag_cancels {
+            let Ok(encoded) = wire::encode_drag_event(&cancel.payload) else {
                 continue;
             };
             let (captured, held, scope) = match (

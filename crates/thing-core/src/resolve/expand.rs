@@ -49,6 +49,7 @@ struct Scope {
     use_states: Option<InteractionStyles>,
     use_translate: Option<TranslateVal>,
     use_z_order: Option<ValFiniteF64>,
+    use_drag: Option<DragConfig>,
     args: HashMap<String, ArgValue>,
 }
 
@@ -442,6 +443,22 @@ impl<'a> Expander<'a> {
         Ok(found)
     }
 
+    fn drag_config(&mut self, drag: &DragConfig, scope: Option<&Scope>) -> Res<DragConfig> {
+        let payload = self.val_string(&drag.payload, scope)?;
+        let on_drop = self.command(&drag.on_drop, scope)?;
+        let on_drag_start = drag.on_drag_start.as_ref().map(|c| self.command(c, scope)).transpose()?;
+        let on_cancel = drag.on_cancel.as_ref().map(|c| self.command(c, scope)).transpose()?;
+        Ok(DragConfig {
+            payload,
+            hide_off_surface: drag.hide_off_surface,
+            threshold_px: drag.threshold_px,
+            on_drop,
+            ghost_opacity: drag.ghost_opacity,
+            on_drag_start,
+            on_cancel,
+        })
+    }
+
     fn common(&mut self, common: &NodeCommon, scope: Option<&Scope>, root: bool) -> Res<NodeCommon> {
         let id = self.id(&common.id, scope);
         self.current = Some(id.clone());
@@ -491,6 +508,11 @@ impl<'a> Expander<'a> {
                     (None, Some(z)) => Some(self.val_f64(z, Some(scope))?),
                     (None, None) => None,
                 };
+                let drag = match (&scope.use_drag, &common.drag) {
+                    (Some(d), _) => Some(d.clone()),
+                    (None, Some(d)) => Some(self.drag_config(d, Some(scope))?),
+                    (None, None) => None,
+                };
                 Ok(NodeCommon {
                     id,
                     visible: scope.use_visible.clone(),
@@ -502,6 +524,7 @@ impl<'a> Expander<'a> {
                     states,
                     translate,
                     z_order,
+                    drag,
                 })
             }
             _ => {
@@ -520,6 +543,7 @@ impl<'a> Expander<'a> {
                     })
                     .transpose()?;
                 let z_order = common.z_order.as_ref().map(|z| self.val_f64(z, scope)).transpose()?;
+                let drag = common.drag.as_ref().map(|d| self.drag_config(d, scope)).transpose()?;
                 Ok(NodeCommon {
                     id,
                     visible,
@@ -531,6 +555,7 @@ impl<'a> Expander<'a> {
                     states: common.states.clone(),
                     translate,
                     z_order,
+                    drag,
                 })
             }
         }
@@ -855,6 +880,7 @@ impl<'a> Expander<'a> {
             use_states: common.states.clone(),
             use_translate: common.translate.clone(),
             use_z_order: common.z_order.clone(),
+            use_drag: common.drag.clone(),
             args,
         };
         self.stack.push(reference.clone());
