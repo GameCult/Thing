@@ -51,6 +51,7 @@ fn font_metrics_from_harfrust(font: &Font) -> FontMetrics {
 
 struct FaceEntry {
     bytes: Arc<Vec<u8>>,
+    face_index: u32,
     base_font: Font,
     upem: u16,
 }
@@ -77,7 +78,7 @@ impl Default for HarfRustBackend {
 }
 
 impl HarfRustBackend {
-    fn register_face(&mut self, bytes: Vec<u8>) -> Result<FaceId, FontError> {
+    fn register_face(&mut self, bytes: Vec<u8>, face_index: u32) -> Result<FaceId, FontError> {
         if bytes.is_empty() {
             return Err(FontError::InvalidFont);
         }
@@ -85,13 +86,21 @@ impl HarfRustBackend {
             .faces
             .iter()
             .enumerate()
-            .find(|(_, f)| f.bytes.as_slice() == bytes.as_slice())
+            .find(|(_, f)| f.face_index == face_index && f.bytes.as_slice() == bytes.as_slice())
         {
             return Ok(FaceId(idx as u32));
         }
         let arc: Arc<Vec<u8>> = Arc::new(bytes);
         let blob: Arc<dyn AsRef<[u8]> + Send + Sync> = arc.clone();
-        let font = Font::new(Blob::Shared(blob), 0).ok_or(FontError::InvalidFont)?;
+        let font = match Font::new(Blob::Shared(blob.clone()), face_index) {
+            Some(f) => f,
+            None => {
+                if face_index > 0 && Font::new(Blob::Shared(blob), 0).is_some() {
+                    return Err(FontError::InvalidFaceIndex);
+                }
+                return Err(FontError::InvalidFont);
+            }
+        };
         let raw_upem = font.metrics().raw_units_per_em;
         if raw_upem == 0 {
             return Err(FontError::InvalidFont);
@@ -100,14 +109,17 @@ impl HarfRustBackend {
         let id = FaceId(self.faces.len() as u32);
         self.faces.push(FaceEntry {
             bytes: arc,
+            face_index,
             base_font: font,
             upem,
         });
         Ok(id)
     }
 
-    fn face_bytes(&self, face: FaceId) -> Option<&[u8]> {
-        self.faces.get(face.0 as usize).map(|f| f.bytes.as_slice())
+    fn face_bytes(&self, face: FaceId) -> Option<(&[u8], u32)> {
+        self.faces
+            .get(face.0 as usize)
+            .map(|f| (f.bytes.as_slice(), f.face_index))
     }
 
     fn get_or_build(&mut self, face: FaceId, axes: &[FontAxis]) -> Result<&VariedEntry, FontError> {
@@ -140,6 +152,14 @@ impl FontBackend for HarfRustBackend {
             .get(face.0 as usize)
             .map(|f| f.upem)
             .ok_or(FontError::UnknownFace(face))
+    }
+
+    fn has_axis(&self, face: FaceId, tag: FontTag) -> Result<bool, FontError> {
+        let entry = self
+            .faces
+            .get(face.0 as usize)
+            .ok_or(FontError::UnknownFace(face))?;
+        Ok(thing_text::emoji::has_axis(&entry.bytes, entry.face_index, tag))
     }
 
     fn font_metrics(&mut self, face: FaceId, axes: &[FontAxis]) -> Result<FontMetrics, FontError> {
@@ -269,14 +289,42 @@ impl WebMeasure {
         axes: &[FontAxis],
     ) -> Result<FontId, FontError> {
         let _ = QuantizedAxes::from_axes(axes)?;
-        let face = self.0.backend_mut().register_face(bytes)?;
+        let face = self.0.backend_mut().register_face(bytes, 0)?;
         self.0.register_face_axes(face, axes)
     }
 
-    pub fn font_data(&self, id: FontId) -> Option<(&[u8], &[FontAxis])> {
+    pub fn register_face_font(
+        &mut self,
+        bytes: Vec<u8>,
+        face_index: u32,
+    ) -> Result<(FaceId, FontId), FontError> {
+        let face = self.0.backend_mut().register_face(bytes, face_index)?;
+        let id = self.0.intern_default_font_id(face);
+        Ok((face, id))
+    }
+
+    pub fn register_font_variant(
+        &mut self,
+        base_font_id: FontId,
+        bold: bool,
+        italic: bool,
+        bytes: Vec<u8>,
+        face_index: u32,
+    ) -> Result<FaceId, FontError> {
+        let (base_face, _) = self
+            .0
+            .font_face(base_font_id)
+            .ok_or(FontError::UnknownFace(FaceId(base_font_id.0)))?;
+        let variant_face = self.0.backend_mut().register_face(bytes, face_index)?;
+        self.0
+            .register_face_variant(base_face, bold, italic, variant_face)?;
+        Ok(variant_face)
+    }
+
+    pub fn font_data(&self, id: FontId) -> Option<(&[u8], u32, &[FontAxis])> {
         let (face, axes) = self.0.font_axes(id)?;
-        let bytes = self.0.backend().face_bytes(face)?;
-        Some((bytes, axes))
+        let (bytes, face_index) = self.0.backend().face_bytes(face)?;
+        Some((bytes, face_index, axes))
     }
 
     pub fn font_face(&self, id: FontId) -> Option<(FaceId, &QuantizedAxes)> {

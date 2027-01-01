@@ -23,10 +23,10 @@ fn finite_merged_qaxes(base: &[FontAxis], overrides: &[FontAxis]) -> QuantizedAx
     QuantizedAxes::from_axes(&finite).unwrap_or_default()
 }
 
-/// Validate that `bytes` parses as an OpenType/TrueType font with a non-zero `units_per_em`,
-/// returning its `units_per_em`.
-pub fn parse_upem(bytes: &[u8]) -> Option<u16> {
-    let font = FontRef::new(bytes).ok()?;
+/// Validate that `bytes[face_index]` parses as an OpenType/TrueType font with a non-zero
+/// `units_per_em`, returning its `units_per_em`.
+pub fn parse_upem(bytes: &[u8], face_index: u32) -> Option<u16> {
+    let font = FontRef::from_index(bytes, face_index).ok()?;
     let upem = font.head().ok()?.units_per_em();
     (upem > 0).then_some(upem)
 }
@@ -36,10 +36,11 @@ pub fn parse_upem(bytes: &[u8]) -> Option<u16> {
 /// (color/bitmap) glyphs, or empty outlines (e.g. whitespace).
 pub fn extract_svg_outline(
     bytes: &[u8],
+    face_index: u32,
     axes: &[FontAxis],
     glyph_id: u32,
 ) -> Option<String> {
-    let font = FontRef::new(bytes).ok()?;
+    let font = FontRef::from_index(bytes, face_index).ok()?;
     let upem = font.head().ok()?.units_per_em();
     if upem == 0 {
         return None;
@@ -143,15 +144,15 @@ impl GlyphCache {
     pub fn font_upem<'a>(
         &mut self,
         font_id: u32,
-        lookup: impl FnOnce(u32) -> Option<(&'a [u8], &'a [FontAxis])>,
+        lookup: impl FnOnce(u32) -> Option<(&'a [u8], u32, &'a [FontAxis])>,
     ) -> u16 {
         if let Some(&upem) = self.upems.get(&font_id) {
             return upem;
         }
-        let Some((bytes, base)) = lookup(font_id) else {
+        let Some((bytes, face_index, base)) = lookup(font_id) else {
             return 0;
         };
-        let Some(upem) = parse_upem(bytes) else {
+        let Some(upem) = parse_upem(bytes, face_index) else {
             return 0;
         };
         self.upems.insert(font_id, upem);
@@ -164,7 +165,7 @@ impl GlyphCache {
         font_id: u32,
         glyph_id: u32,
         run_axes: &[FontAxis],
-        lookup: impl FnOnce(u32) -> Option<(&'a [u8], &'a [FontAxis])>,
+        lookup: impl FnOnce(u32) -> Option<(&'a [u8], u32, &'a [FontAxis])>,
     ) -> Option<String> {
         if let Some(base) = self.base_axes.get(&font_id) {
             let key = finite_merged_qaxes(base, run_axes);
@@ -172,10 +173,10 @@ impl GlyphCache {
                 return cached.clone();
             }
         }
-        let Some((bytes, base)) = lookup(font_id) else {
+        let Some((bytes, face_index, base)) = lookup(font_id) else {
             return None;
         };
-        let Some(upem) = parse_upem(bytes) else {
+        let Some(upem) = parse_upem(bytes, face_index) else {
             return None;
         };
         self.upems.entry(font_id).or_insert(upem);
@@ -186,7 +187,7 @@ impl GlyphCache {
             return cached.clone();
         }
         let merged = key.to_font_axes();
-        let extracted = extract_svg_outline(bytes, &merged, glyph_id);
+        let extracted = extract_svg_outline(bytes, face_index, &merged, glyph_id);
         self.outlines.insert((font_id, key, glyph_id), extracted.clone());
         extracted
     }
@@ -219,7 +220,7 @@ mod tests {
         assert!(cache.outlines.is_empty());
 
         // Invalid font bytes with zero/missing upem also must not poison cache.
-        assert_eq!(cache.font_upem(1, |_| Some((&[][..], &base[..]))), 0);
+        assert_eq!(cache.font_upem(1, |_| Some((&[][..], 0, &base[..]))), 0);
         assert!(!cache.upems.contains_key(&1));
 
         // Once registered, font_upem and outline succeed and subsequent hits use the cache.
@@ -227,7 +228,7 @@ mod tests {
         assert_eq!(
             cache.font_upem(0, |_| {
                 upem_lookups += 1;
-                Some((&font_bytes[..], &base[..]))
+                Some((&font_bytes[..], 0, &base[..]))
             }),
             1000
         );
@@ -244,7 +245,7 @@ mod tests {
         let first_a = cache
             .outline(0, gid_a, &[], |_| {
                 outline_lookups += 1;
-                Some((&font_bytes[..], &base[..]))
+                Some((&font_bytes[..], 0, &base[..]))
             })
             .expect("glyph A outline");
         assert!(first_a.starts_with('M'));
@@ -262,7 +263,7 @@ mod tests {
         let bold_a = cache
             .outline(0, gid_a, &bold_override, |_| {
                 outline_lookups += 1;
-                Some((&font_bytes[..], &base[..]))
+                Some((&font_bytes[..], 0, &base[..]))
             })
             .expect("bold glyph A outline");
         assert_ne!(bold_a, first_a);
@@ -281,14 +282,14 @@ mod tests {
         assert_eq!(
             cache.outline(0, gid_space, &[], |_| {
                 space_lookups += 1;
-                Some((&font_bytes[..], &base[..]))
+                Some((&font_bytes[..], 0, &base[..]))
             }),
             None
         );
         assert_eq!(
             cache.outline(0, gid_space, &[], |_| {
                 space_lookups += 1;
-                Some((&font_bytes[..], &base[..]))
+                Some((&font_bytes[..], 0, &base[..]))
             }),
             None
         );
@@ -309,7 +310,7 @@ mod tests {
         let total = MAX_OUTLINE_ENTRIES + 512;
         for i in 0..total {
             let axes = [FontAxis { tag: FontTag::WGHT, value: 100.0 + (i as f32) * 0.125 }];
-            let _ = cache.outline(0, gid_a, &axes, |_| Some((&font_bytes[..], &base[..])));
+            let _ = cache.outline(0, gid_a, &axes, |_| Some((&font_bytes[..], 0, &base[..])));
             assert!(
                 cache.outlines.len() <= MAX_OUTLINE_ENTRIES,
                 "outlines cache exceeded bound: {} > {}",

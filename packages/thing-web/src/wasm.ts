@@ -1,4 +1,4 @@
-export const RENDER_IR_VERSION = 2;
+export const RENDER_IR_VERSION = 3;
 
 export const OP_FILL_RECT = 0;
 export const OP_STROKE_RECT = 1;
@@ -95,6 +95,24 @@ export const KEY_F = 15;
 export const STYLE_FLAG_BOLD = 1;
 export const STYLE_FLAG_ITALIC = 2;
 export const STYLE_FLAG_UNDERLINE = 4;
+
+export const SYNTH_BOLD = 1;
+export const SYNTH_ITALIC = 2;
+
+export const COLR_CMD_PUSH_TRANSFORM = 0;
+export const COLR_CMD_POP_TRANSFORM = 1;
+export const COLR_CMD_PUSH_CLIP_GLYPH = 2;
+export const COLR_CMD_PUSH_CLIP_BOX = 3;
+export const COLR_CMD_POP_CLIP = 4;
+export const COLR_CMD_FILL = 5;
+export const COLR_CMD_FILL_GLYPH = 6;
+export const COLR_CMD_PUSH_LAYER = 7;
+export const COLR_CMD_POP_LAYER = 8;
+
+export const COLR_BRUSH_SOLID = 0;
+export const COLR_BRUSH_LINEAR = 1;
+export const COLR_BRUSH_RADIAL = 2;
+export const COLR_BRUSH_SWEEP = 3;
 
 export const TRANSFORM_HAS_TRANSLATE = 1;
 export const TRANSFORM_HAS_Z_ORDER = 2;
@@ -282,6 +300,7 @@ export interface WebFrameLike {
   op_kinds(): Uint32Array;
   op_data(): Uint32Array;
   op_floats(): Float32Array;
+  text_meta?(): Uint32Array;
   glyph_ids(): Uint32Array;
   glyph_xy(): Float32Array;
   points_xy(): Float32Array;
@@ -333,6 +352,35 @@ export interface WebFrameLike {
   free?(): void;
 }
 
+export interface WebBitmapGlyphLike {
+  width(): number;
+  height(): number;
+  rgba(): Uint8Array;
+  bearing_x(): number;
+  bearing_y(): number;
+  inner_bearing_x(): number;
+  inner_bearing_y(): number;
+  ppem_x(): number;
+  ppem_y(): number;
+  upem(): number;
+  origin_bottom_left(): boolean;
+  free?(): void;
+}
+
+export interface WebColorGlyphLike {
+  upem(): number;
+  cmd_kinds(): Uint32Array;
+  cmd_u32(): Uint32Array;
+  cmd_floats(): Float32Array;
+  brush_kinds(): Uint32Array;
+  brush_data(): Uint32Array;
+  brush_floats(): Float32Array;
+  stop_offsets(): Float32Array;
+  stop_colors(): Uint32Array;
+  strings(): Uint8Array;
+  free?(): void;
+}
+
 export interface GlyphSource {
   font_upem(font_id: number): number;
   glyph_outline(font_id: number, glyph_id: number): string | undefined;
@@ -342,10 +390,27 @@ export interface GlyphSource {
     axis_tags: Uint32Array,
     axis_values: Float32Array,
   ): string | undefined;
+  bitmap_glyph?(font_id: number, glyph_id: number, ppem: number): WebBitmapGlyphLike | undefined;
+  color_glyph?(
+    font_id: number,
+    glyph_id: number,
+    palette: number,
+    fg_rgba: number,
+    axis_tags: Uint32Array,
+    axis_values: Float32Array,
+  ): WebColorGlyphLike | undefined;
 }
 
 export interface ThingWebLike extends GlyphSource {
   register_font(bytes: Uint8Array, wght: number, wdth: number, slnt: number): number;
+  register_face?(bytes: Uint8Array, face_index: number): number;
+  register_font_variant?(
+    base_font_id: number,
+    bold: boolean,
+    italic: boolean,
+    bytes: Uint8Array,
+    face_index: number,
+  ): number;
   set_font_fallback?(font_ids: Uint32Array, inherit_axes: boolean): void;
   set_text_change_debounce_ms?(ms: number): void;
   set_stream_timeout_ms?(ms: number): void;

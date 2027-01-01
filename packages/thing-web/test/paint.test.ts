@@ -7,6 +7,14 @@ import {
   CAP_BUTT,
   CAP_ROUND,
   CAP_SQUARE,
+  COLR_BRUSH_SOLID,
+  COLR_BRUSH_SWEEP,
+  COLR_CMD_FILL,
+  COLR_CMD_FILL_GLYPH,
+  COLR_CMD_POP_CLIP,
+  COLR_CMD_POP_TRANSFORM,
+  COLR_CMD_PUSH_CLIP_BOX,
+  COLR_CMD_PUSH_TRANSFORM,
   decodeWsFrame,
   GRADIENT_LINEAR,
   GRADIENT_RADIAL,
@@ -46,6 +54,8 @@ import {
   PATH_RECT,
   PATH_ROUNDED_RECT,
   RENDER_IR_VERSION,
+  SYNTH_BOLD,
+  SYNTH_ITALIC,
   TAG_COMMAND_INVOCATION,
   type Canvas2DContextLike,
   type CanvasGradientLike,
@@ -56,6 +66,8 @@ import {
   PainterResources,
   paintFrame,
   resizeCanvasForDpr,
+  type WebBitmapGlyphLike,
+  type WebColorGlyphLike,
   type WebFrameLike,
 } from "../src/index.js";
 
@@ -70,7 +82,7 @@ class FakePath2D implements Path2DLike {
 class FakeGradient implements CanvasGradientLike {
   readonly stops: Array<[number, string]> = [];
   constructor(
-    readonly kind: "linear" | "radial",
+    readonly kind: "linear" | "radial" | "conic",
     readonly args: number[],
   ) {}
   addColorStop(offset: number, color: string): void {
@@ -130,6 +142,7 @@ function buildFrame(opts: {
   shadows?: ShadowBuilder[];
   axisTags?: number[];
   axisValues?: number[];
+  textMeta?: number[];
   bytes?: Uint8Array;
   version?: number;
 }): WebFrameLike {
@@ -196,6 +209,7 @@ function buildFrame(opts: {
   const stopColors = new Uint32Array(opts.stopColors ?? []);
   const axisTags = new Uint32Array(opts.axisTags ?? []);
   const axisValues = new Float32Array(opts.axisValues ?? []);
+  const textMeta = new Uint32Array(opts.textMeta ?? []);
   const bytes = opts.bytes ?? new Uint8Array(0);
   const emptyU32 = new Uint32Array(0);
 
@@ -205,6 +219,7 @@ function buildFrame(opts: {
     op_kinds: () => opKinds,
     op_data: () => opData,
     op_floats: () => opFloats,
+    text_meta: () => textMeta,
     glyph_ids: () => gIds,
     glyph_xy: () => gXy,
     points_xy: () => pXy,
@@ -321,10 +336,10 @@ class RecordingContext implements Canvas2DContextLike<FakeImage> {
       args: [this.fillStyle, path ?? null, this.shadowOffsetX, this.shadowOffsetY, this.shadowBlur, this.shadowColor, this.globalAlpha],
     });
   }
-  stroke(): void {
+  stroke(path?: Path2DLike): void {
     this.log.push({
       op: "stroke",
-      args: [this.strokeStyle, this.lineWidth, this.lineCap, this.lineJoin, this.miterLimit, this.shadowBlur],
+      args: [this.strokeStyle, this.lineWidth, this.lineCap, this.lineJoin, this.miterLimit, this.shadowBlur, path ?? null],
     });
   }
   save(): void {
@@ -352,8 +367,8 @@ class RecordingContext implements Canvas2DContextLike<FakeImage> {
     }
     this.log.push({ op: "restore", args: [] });
   }
-  clip(): void {
-    this.log.push({ op: "clip", args: [] });
+  clip(path?: Path2DLike): void {
+    this.log.push({ op: "clip", args: [path ?? null] });
   }
   transform(a: number, b: number, c: number, d: number, e: number, f: number): void {
     this.log.push({ op: "transform", args: [a, b, c, d, e, f] });
@@ -372,6 +387,11 @@ class RecordingContext implements Canvas2DContextLike<FakeImage> {
   createRadialGradient(x0: number, y0: number, r0: number, x1: number, y1: number, r1: number): CanvasGradientLike {
     const g = new FakeGradient("radial", [x0, y0, r0, x1, y1, r1]);
     this.log.push({ op: "createRadialGradient", args: [x0, y0, r0, x1, y1, r1] });
+    return g;
+  }
+  createConicGradient(startAngle: number, x: number, y: number): CanvasGradientLike {
+    const g = new FakeGradient("conic", [startAngle, x, y]);
+    this.log.push({ op: "createConicGradient", args: [startAngle, x, y] });
     return g;
   }
   fillText(): void {
@@ -716,6 +736,7 @@ interface RealWebFrameFixture {
   opKinds: number[];
   opData: number[];
   opFloats: number[];
+  textMeta?: number[];
   glyphIds: number[];
   glyphXy: number[];
   pointsXy: number[];
@@ -746,6 +767,7 @@ test("real Rust-emitted RenderIr v2 WebFrame paints gradients/radii/shadows/path
   const opKinds = new Uint32Array(raw.opKinds);
   const opData = new Uint32Array(raw.opData);
   const opFloats = new Float32Array(raw.opFloats);
+  const textMeta = new Uint32Array(raw.textMeta ?? []);
   const glyphIds = new Uint32Array(raw.glyphIds);
   const glyphXy = new Float32Array(raw.glyphXy);
   const pointsXy = new Float32Array(raw.pointsXy);
@@ -771,6 +793,7 @@ test("real Rust-emitted RenderIr v2 WebFrame paints gradients/radii/shadows/path
     op_kinds: () => opKinds,
     op_data: () => opData,
     op_floats: () => opFloats,
+    text_meta: () => textMeta,
     glyph_ids: () => glyphIds,
     glyph_xy: () => glyphXy,
     points_xy: () => pointsXy,
@@ -1569,4 +1592,168 @@ test("paintFrame skips unreferenced side-table getters when ops_len is 0 or op k
   const ctx = new RecordingContext();
   paintFrame(ctx, solidRectOnly, glyphs, resources, { dpr: 1, cssWidth: 100, cssHeight: 100 });
   assert.equal(ctx.log.filter((e) => e.op === "fillRect").length, 1);
+});
+
+test("H8e: COLR replay, bitmap emoji straight RGBA & shadow skip, and synth bold/italic parity", () => {
+  const resources = new PainterResources<FakeImage>();
+
+  // 1. Version 2 rejected by v3 painter
+  const oldFrame = buildFrame({ ops: [], version: 2 });
+  assert.throws(
+    () => paintFrame(new RecordingContext(), oldFrame, { font_upem: () => 1000, glyph_outline: () => "" }, resources, { dpr: 1, cssWidth: 100, cssHeight: 100 }),
+    /unsupported RenderIr version 2, expected 3/,
+  );
+
+  // 2. COLR -> Bitmap -> Outline priority + default palette 0 + axis forwarding + bitmap shadow skip
+  let colrFreed = false;
+  let bmpFreed = false;
+  let seenPalette = -1;
+  let seenTags: number[] = [];
+  let seenVals: number[] = [];
+  const colrGlyph: WebColorGlyphLike = {
+    upem: () => 1000,
+    cmd_kinds: () => new Uint32Array([COLR_CMD_PUSH_CLIP_BOX, COLR_CMD_PUSH_TRANSFORM, COLR_CMD_FILL_GLYPH, COLR_CMD_POP_TRANSFORM, COLR_CMD_FILL, COLR_CMD_POP_CLIP]),
+    cmd_u32: () => new Uint32Array([0, 9, 0, 0, 1]),
+    cmd_floats: () => new Float32Array([0, 0, 500, 500, 1, 0, 0, 1, 10, 20]),
+    brush_kinds: () => new Uint32Array([COLR_BRUSH_SWEEP, COLR_BRUSH_SOLID]),
+    brush_data: () => new Uint32Array([0, 0, 2, 0, packRgba(10, 20, 30, 255), 0, 0, 0]),
+    brush_floats: () => new Float32Array([250, 250, 0, 180, 0, 0, 0, 0, 0, 0, 0, 0]),
+    stop_offsets: () => new Float32Array([0, 1]),
+    stop_colors: () => new Uint32Array([packRgba(255, 0, 0, 255), packRgba(0, 0, 255, 255)]),
+    strings: () => new TextEncoder().encode("M0,0L10,10Z"),
+    free: () => { colrFreed = true; },
+  };
+  const bmpGlyph: WebBitmapGlyphLike = {
+    width: () => 2,
+    height: () => 2,
+    rgba: () => new Uint8Array([0, 0, 128, 128, 255, 0, 0, 255, 0, 255, 0, 255, 255, 255, 255, 255]),
+    bearing_x: () => 0,
+    bearing_y: () => 0,
+    inner_bearing_x: () => 2,
+    inner_bearing_y: () => -4,
+    ppem_x: () => 32,
+    ppem_y: () => 32,
+    upem: () => 1000,
+    origin_bottom_left: () => true,
+    free: () => { bmpFreed = true; },
+  };
+
+  interface MockOffCtx {
+    fillStyle: string;
+    strokeStyle?: string;
+    lineJoin?: CanvasLineJoin;
+    lineWidth?: number;
+    transforms: number[][];
+    fills: unknown[];
+    strokes: Array<{ path: unknown; strokeStyle: unknown; lineJoin: unknown; lineWidth: unknown }>;
+    putImages: Array<{ data: Uint8ClampedArray; w: number; h: number }>;
+    setTransform(a: number, b: number, c: number, d: number, e: number, f: number): void;
+    fill(path?: Path2DLike): void;
+    stroke(path?: Path2DLike): void;
+    createImageData(w: number, h: number): ImageData;
+    putImageData(img: ImageData, dx: number, dy: number): void;
+  }
+  const offContexts: MockOffCtx[] = [];
+  const prevOffscreen = (globalThis as unknown as { OffscreenCanvas?: unknown }).OffscreenCanvas;
+  class MockOffscreenCanvas {
+    width: number;
+    height: number;
+    ctx: MockOffCtx;
+    constructor(w: number, h: number) {
+      this.width = w;
+      this.height = h;
+      this.ctx = {
+        fillStyle: "#000",
+        transforms: [],
+        fills: [],
+        strokes: [],
+        putImages: [],
+        setTransform: (a, b, c, d, e, f) => this.ctx.transforms.push([a, b, c, d, e, f]),
+        fill: (p) => this.ctx.fills.push({ path: p, fillStyle: this.ctx.fillStyle }),
+        stroke: (p) => this.ctx.strokes.push({ path: p, strokeStyle: this.ctx.strokeStyle, lineJoin: this.ctx.lineJoin, lineWidth: this.ctx.lineWidth }),
+        createImageData: (iw, ih) => ({ width: iw, height: ih, data: new Uint8ClampedArray(iw * ih * 4), colorSpace: "srgb" } as unknown as ImageData),
+        putImageData: (img) => this.ctx.putImages.push({ data: img.data, w: img.width, h: img.height }),
+      };
+      offContexts.push(this.ctx);
+    }
+    getContext(): MockOffCtx { return this.ctx; }
+  }
+  (globalThis as unknown as { OffscreenCanvas: unknown }).OffscreenCanvas = MockOffscreenCanvas;
+
+  try {
+    const glyphs: GlyphSource = {
+      font_upem: () => 1000,
+      glyph_outline: (_fid, gid) => (gid === 3 ? "M0,0 L100,0 L100,500 L0,500 Z" : undefined),
+      color_glyph: (_fid, gid, pal, _fg, tags, vals) => {
+        if (gid !== 1) return undefined;
+        seenPalette = pal;
+        seenTags = Array.from(tags);
+        seenVals = Array.from(vals);
+        return colrGlyph;
+      },
+      bitmap_glyph: (_fid, gid) => (gid === 2 ? bmpGlyph : undefined),
+    };
+
+    const frame = buildFrame({
+      ops: [
+        // Op 0: COLR + Bitmap glyphs with palette=NO_INDEX (defaults to 0) and shadowIdx=0
+        { kind: OP_TEXT, paintKind: PAINT_SOLID, paintData: packRgba(20, 40, 60, 255), shadowIdx: 0, a0: 0, a1: 2, a2: 0, a3: 0, a4: 1, floats: [10, 50, 32] },
+        // Op 1: Translucent outline glyph with SYNTH_BOLD | SYNTH_ITALIC
+        { kind: OP_TEXT, paintKind: PAINT_SOLID, paintData: packRgba(200, 100, 50, 128), a0: 2, a1: 1, a2: 0, a3: 0, a4: 0, floats: [20, 60, 20] },
+        // Op 2: Direct-path fallback under OP_TRANSFORM_PUSH with SYNTH_BOLD | SYNTH_ITALIC
+        { kind: OP_TRANSFORM_PUSH, paintKind: PAINT_NONE, paintData: 0, a0: 0, a1: 0, a2: 0, a3: 0, a4: 0, floats: [1, 0, 0, 1, 5, 5] },
+        { kind: OP_TEXT, paintKind: PAINT_SOLID, paintData: packRgba(10, 20, 30, 255), a0: 2, a1: 1, a2: 0, a3: 0, a4: 0, floats: [30, 70, 20] },
+        { kind: OP_TRANSFORM_POP, paintKind: PAINT_NONE, paintData: 0, a0: 0, a1: 0, a2: 0, a3: 0, a4: 0 },
+      ],
+      glyphIds: [1, 2, 3],
+      glyphXy: [0, 0, 32, 0, 0, 0],
+      axisTags: [0x77676874],
+      axisValues: [650],
+      shadows: [{ ox: 2, oy: 3, blur: 4, color: packRgba(0, 0, 0, 180) }],
+      textMeta: [NO_INDEX, 0, NO_INDEX, SYNTH_BOLD | SYNTH_ITALIC, NO_INDEX, SYNTH_BOLD | SYNTH_ITALIC],
+    });
+
+    const ctx = new RecordingContext();
+    const drawnCalls: Array<{ dx: number; dy: number; dw: number; dh: number; alpha: number; shadowBlur: number }> = [];
+    ctx.drawImage = (_img, dx, dy, dw, dh) => {
+      drawnCalls.push({ dx, dy, dw, dh, alpha: ctx.globalAlpha, shadowBlur: ctx.shadowBlur });
+    };
+    paintFrame(ctx, frame, glyphs, resources, {
+      dpr: 1,
+      cssWidth: 200,
+      cssHeight: 200,
+      createPath2D: (d) => new FakePath2D(d),
+    });
+
+    assert.equal(seenPalette, 0, "palette=NO_INDEX must default to palette 0 for COLR");
+    assert.deepEqual(seenTags, [0x77676874]);
+    assert.deepEqual(seenVals, [650]);
+    assert.ok(colrFreed && bmpFreed, "COLR and Bitmap handles must be freed");
+    assert.equal(ctx.log.some((e) => e.op === "createConicGradient"), true, "COLR sweep gradient must invoke createConicGradient");
+
+    // Bitmap emoji drawImage must have shadowBlur === 0 and bottom-left originY = 50 - (-4)*1 - 2*1 = 52
+    assert.equal(drawnCalls.length, 2, "expected 1 bitmap emoji drawImage + 1 synth outline drawImage");
+    assert.equal(drawnCalls[0].shadowBlur, 0, "bitmap emoji must skip drop shadow");
+    assert.equal(drawnCalls[0].dy, 52, "sbix origin_bottom_left must place top at y - innerY - h");
+    assert.deepEqual(offContexts[0].putImages[0].data.slice(0, 4), new Uint8ClampedArray([0, 0, 128, 128]));
+
+    // Synth bold+italic offscreen ctx must use opaque alpha=1, round join, 0.035*upem stroke, +0.2125 shear, and alpha blit
+    const synthOff = offContexts[1];
+    assert.ok(Math.abs(synthOff.transforms[0][2] - 0.2125 * (20 / 1000)) < 1e-6, "SYNTH_ITALIC offscreen must use +0.2125 shear");
+    assert.equal(synthOff.strokes[0].lineJoin, "round");
+    assert.equal(synthOff.strokes[0].lineWidth, 35);
+    assert.equal(synthOff.strokes[0].strokeStyle, "rgb(200, 100, 50)", "offscreen faux-bold must draw opaque alpha=1");
+    assert.ok(Math.abs(drawnCalls[1].alpha - 128 / 255) < 1e-4, "translucent faux-bold must blit with globalAlpha");
+    assert.equal(ctx.globalAlpha, 1, "globalAlpha must not leak after translucent faux-bold blit");
+
+    // Direct-path fallback under OP_TRANSFORM_PUSH must also apply +0.2125 shear and round stroke
+    const txDirect = ctx.log.filter((e) => e.op === "transform");
+    const lastTextTx = txDirect[txDirect.length - 1].args;
+    assert.ok(Math.abs((lastTextTx[2] as number) - 0.2125 * (20 / 1000)) < 1e-6, "direct-path SYNTH_ITALIC must use +0.2125 shear");
+    const directStrokes = ctx.log.filter((e) => e.op === "stroke");
+    assert.equal(directStrokes[0].args[3], "round");
+    assert.equal(directStrokes[0].args[1], 35);
+  } finally {
+    (globalThis as unknown as { OffscreenCanvas?: unknown }).OffscreenCanvas = prevOffscreen;
+  }
 });

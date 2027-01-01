@@ -33,7 +33,26 @@ use wasm_bindgen::prelude::*;
 use glyphs::GlyphCache;
 pub use measure::WebMeasure;
 
-pub const RENDER_IR_VERSION: u32 = 2;
+pub const RENDER_IR_VERSION: u32 = 3;
+
+pub const COLR_CMD_PUSH_TRANSFORM: u32 = 0;
+pub const COLR_CMD_POP_TRANSFORM: u32 = 1;
+pub const COLR_CMD_PUSH_CLIP_GLYPH: u32 = 2;
+pub const COLR_CMD_PUSH_CLIP_BOX: u32 = 3;
+pub const COLR_CMD_POP_CLIP: u32 = 4;
+pub const COLR_CMD_FILL: u32 = 5;
+pub const COLR_CMD_FILL_GLYPH: u32 = 6;
+pub const COLR_CMD_PUSH_LAYER: u32 = 7;
+pub const COLR_CMD_POP_LAYER: u32 = 8;
+
+pub const COLR_BRUSH_SOLID: u32 = 0;
+pub const COLR_BRUSH_LINEAR: u32 = 1;
+pub const COLR_BRUSH_RADIAL: u32 = 2;
+pub const COLR_BRUSH_SWEEP: u32 = 3;
+
+pub const COLR_EXTEND_PAD: u32 = 0;
+pub const COLR_EXTEND_REPEAT: u32 = 1;
+pub const COLR_EXTEND_REFLECT: u32 = 2;
 
 pub const OP_FILL_RECT: u32 = 0;
 pub const OP_STROKE_RECT: u32 = 1;
@@ -575,27 +594,19 @@ fn build_theme(
             None
         };
         let flags = style_flags[i];
-        let mut axes = Vec::new();
-        if (flags & STYLE_FLAG_BOLD) != 0 {
-            axes.push(FontAxis { tag: FontTag::WGHT, value: 700.0 });
-        }
-        if (flags & STYLE_FLAG_ITALIC) != 0 {
-            axes.push(FontAxis { tag: FontTag(*b"ital"), value: 1.0 });
-            axes.push(FontAxis { tag: FontTag::SLNT, value: -10.0 });
-        }
         theme.text.insert(
             s_names[i].to_owned(),
             TextStyle {
                 color: unpack_rgba(style_rgba[i]),
                 font,
                 size,
-                axes,
+                axes: Vec::new(),
                 features: Vec::new(),
                 palette: None,
                 shadow: None,
                 underline: (flags & STYLE_FLAG_UNDERLINE) != 0,
-                bold: false,
-                italic: false,
+                bold: (flags & STYLE_FLAG_BOLD) != 0,
+                italic: (flags & STYLE_FLAG_ITALIC) != 0,
             },
         );
     }
@@ -690,7 +701,7 @@ impl WebHostHints {
     }
 }
 
-/// Owned, packed `RenderIr` v2 frame snapshot returned to JS. Every getter copies out owned
+/// Owned, packed `RenderIr` v3 frame snapshot returned to JS. Every getter copies out owned
 /// `Vec<T>` arrays so mid-draw `glyph_outline()` calls never detach a linear-memory view.
 #[wasm_bindgen]
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -698,6 +709,7 @@ pub struct WebFrame {
     op_kinds: Vec<u32>,
     op_data: Vec<u32>,
     op_floats: Vec<f32>,
+    text_meta: Vec<u32>,
     glyph_ids: Vec<u32>,
     glyph_xy: Vec<f32>,
     points_xy: Vec<f32>,
@@ -768,6 +780,10 @@ impl WebFrame {
 
     pub fn op_floats(&self) -> Vec<f32> {
         self.op_floats.clone()
+    }
+
+    pub fn text_meta(&self) -> Vec<u32> {
+        self.text_meta.clone()
     }
 
     pub fn glyph_ids(&self) -> Vec<u32> {
@@ -1020,7 +1036,7 @@ impl WebHost {
         wdth: f32,
         slnt: f32,
     ) -> Result<u32, String> {
-        if glyphs::parse_upem(&bytes).is_none() {
+        if glyphs::parse_upem(&bytes, 0).is_none() {
             return Err("invalid font bytes or zero units_per_em".into());
         }
         let axes = [
@@ -1033,6 +1049,29 @@ impl WebHost {
             .register_font_with_axes(bytes, &axes)
             .map_err(|e| e.to_string())?;
         Ok(id.0)
+    }
+
+    pub fn register_face(&mut self, bytes: Vec<u8>, face_index: u32) -> Result<u32, String> {
+        let mut guard = self.measure.0.lock().unwrap_or_else(|e| e.into_inner());
+        let (_, id) = guard
+            .register_face_font(bytes, face_index)
+            .map_err(|e| e.to_string())?;
+        Ok(id.0)
+    }
+
+    pub fn register_font_variant(
+        &mut self,
+        base_font_id: u32,
+        bold: bool,
+        italic: bool,
+        bytes: Vec<u8>,
+        face_index: u32,
+    ) -> Result<u32, String> {
+        let mut guard = self.measure.0.lock().unwrap_or_else(|e| e.into_inner());
+        let face_id = guard
+            .register_font_variant(FontId(base_font_id), bold, italic, bytes, face_index)
+            .map_err(|e| e.to_string())?;
+        Ok(face_id.0)
     }
 
     pub fn set_font_fallback(&mut self, font_ids: &[u32], inherit_axes: bool) -> Result<(), String> {
@@ -1595,7 +1634,7 @@ impl WebHost {
                     }
                 }
                 RenderOp::Text { origin, run, color, shadow } => match run {
-                    TextRunRef::Glyphs { font, size, glyphs, axes, palette: _, synth: _ } => {
+                    TextRunRef::Glyphs { font, size, glyphs, axes, palette, synth } => {
                         let sh = shadow.map_or(NO_INDEX, |s| s.index);
                         frame.op_kinds.push(OP_TEXT);
                         frame.op_data.extend_from_slice(&[
@@ -1610,6 +1649,10 @@ impl WebHost {
                         ]);
                         frame.op_floats.extend_from_slice(&[
                             origin.0, origin.1, size, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                        ]);
+                        frame.text_meta.extend_from_slice(&[
+                            palette.unwrap_or(NO_INDEX),
+                            u32::from(synth),
                         ]);
                     }
                 },
@@ -1792,6 +1835,374 @@ impl WebHost {
         self.glyphs
             .outline(font_id, glyph_id, axes, |id| guard.font_data(FontId(id)))
     }
+
+    pub fn bitmap_glyph(
+        &self,
+        font_id: u32,
+        glyph_id: u32,
+        ppem: f32,
+    ) -> Option<WebBitmapGlyph> {
+        let guard = self.measure.0.lock().unwrap_or_else(|e| e.into_inner());
+        let (bytes, face_index, _) = guard.font_data(FontId(font_id))?;
+        let bmp = thing_text::emoji::extract_bitmap_glyph(bytes, face_index, glyph_id, ppem)?;
+        Some(WebBitmapGlyph {
+            width: bmp.width,
+            height: bmp.height,
+            rgba: bmp.rgba,
+            bearing_x: bmp.bearing_x,
+            bearing_y: bmp.bearing_y,
+            inner_bearing_x: bmp.inner_bearing_x,
+            inner_bearing_y: bmp.inner_bearing_y,
+            ppem_x: bmp.ppem_x,
+            ppem_y: bmp.ppem_y,
+            upem: bmp.upem,
+            origin_bottom_left: bmp.origin_bottom_left,
+        })
+    }
+
+    pub fn color_glyph(
+        &self,
+        font_id: u32,
+        glyph_id: u32,
+        palette: u32,
+        fg_rgba: u32,
+        axis_tags: &[u32],
+        axis_values: &[f32],
+    ) -> Result<Option<WebColorGlyph>, String> {
+        if axis_tags.len() != axis_values.len() {
+            return Err("axis_tags and axis_values lengths differ".into());
+        }
+        let mut run_axes = Vec::with_capacity(axis_tags.len());
+        for (&tag, &val) in axis_tags.iter().zip(axis_values.iter()) {
+            if !val.is_finite() {
+                return Err("axis value must be finite".into());
+            }
+            run_axes.push(FontAxis {
+                tag: FontTag(tag.to_be_bytes()),
+                value: val,
+            });
+        }
+        let guard = self.measure.0.lock().unwrap_or_else(|e| e.into_inner());
+        let Some((bytes, face_index, base_axes)) = guard.font_data(FontId(font_id)) else {
+            return Ok(None);
+        };
+        let merged = thing_text::merge_axes(base_axes, &run_axes).map_err(|e| e.to_string())?;
+        let fg = [
+            (fg_rgba >> 24) as u8,
+            (fg_rgba >> 16) as u8,
+            (fg_rgba >> 8) as u8,
+            fg_rgba as u8,
+        ];
+        let Some(layers) = thing_text::emoji::extract_colr_glyph(
+            bytes,
+            face_index,
+            glyph_id,
+            &merged,
+            palette,
+            fg,
+        ) else {
+            return Ok(None);
+        };
+        Ok(Some(pack_web_color_glyph(layers)))
+    }
+}
+
+#[wasm_bindgen]
+#[derive(Clone, Debug, PartialEq)]
+pub struct WebBitmapGlyph {
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+    bearing_x: f32,
+    bearing_y: f32,
+    inner_bearing_x: f32,
+    inner_bearing_y: f32,
+    ppem_x: f32,
+    ppem_y: f32,
+    upem: u16,
+    origin_bottom_left: bool,
+}
+
+#[wasm_bindgen]
+impl WebBitmapGlyph {
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+    pub fn height(&self) -> u32 {
+        self.height
+    }
+    pub fn rgba(&self) -> Vec<u8> {
+        self.rgba.clone()
+    }
+    pub fn bearing_x(&self) -> f32 {
+        self.bearing_x
+    }
+    pub fn bearing_y(&self) -> f32 {
+        self.bearing_y
+    }
+    pub fn inner_bearing_x(&self) -> f32 {
+        self.inner_bearing_x
+    }
+    pub fn inner_bearing_y(&self) -> f32 {
+        self.inner_bearing_y
+    }
+    pub fn ppem_x(&self) -> f32 {
+        self.ppem_x
+    }
+    pub fn ppem_y(&self) -> f32 {
+        self.ppem_y
+    }
+    pub fn upem(&self) -> u16 {
+        self.upem
+    }
+    pub fn origin_bottom_left(&self) -> bool {
+        self.origin_bottom_left
+    }
+}
+
+#[wasm_bindgen]
+#[derive(Clone, Debug, PartialEq)]
+pub struct WebColorGlyph {
+    upem: u16,
+    cmd_kinds: Vec<u32>,
+    cmd_u32: Vec<u32>,
+    cmd_floats: Vec<f32>,
+    brush_kinds: Vec<u32>,
+    brush_data: Vec<u32>,
+    brush_floats: Vec<f32>,
+    stop_offsets: Vec<f32>,
+    stop_colors: Vec<u32>,
+    strings: Vec<u8>,
+}
+
+#[wasm_bindgen]
+impl WebColorGlyph {
+    pub fn upem(&self) -> u16 {
+        self.upem
+    }
+    pub fn cmd_kinds(&self) -> Vec<u32> {
+        self.cmd_kinds.clone()
+    }
+    pub fn cmd_u32(&self) -> Vec<u32> {
+        self.cmd_u32.clone()
+    }
+    pub fn cmd_floats(&self) -> Vec<f32> {
+        self.cmd_floats.clone()
+    }
+    pub fn brush_kinds(&self) -> Vec<u32> {
+        self.brush_kinds.clone()
+    }
+    pub fn brush_data(&self) -> Vec<u32> {
+        self.brush_data.clone()
+    }
+    pub fn brush_floats(&self) -> Vec<f32> {
+        self.brush_floats.clone()
+    }
+    pub fn stop_offsets(&self) -> Vec<f32> {
+        self.stop_offsets.clone()
+    }
+    pub fn stop_colors(&self) -> Vec<u32> {
+        self.stop_colors.clone()
+    }
+    pub fn strings(&self) -> Vec<u8> {
+        self.strings.clone()
+    }
+}
+
+fn encode_colr_extend(ext: thing_text::emoji::ColrExtend) -> u32 {
+    match ext {
+        thing_text::emoji::ColrExtend::Pad => COLR_EXTEND_PAD,
+        thing_text::emoji::ColrExtend::Repeat => COLR_EXTEND_REPEAT,
+        thing_text::emoji::ColrExtend::Reflect => COLR_EXTEND_REFLECT,
+    }
+}
+
+fn encode_composite_mode(mode: skrifa::color::CompositeMode) -> u32 {
+    use skrifa::color::CompositeMode as M;
+    match mode {
+        M::Clear => 0,
+        M::Src => 1,
+        M::Dest => 2,
+        M::SrcOver => 3,
+        M::DestOver => 4,
+        M::SrcIn => 5,
+        M::DestIn => 6,
+        M::SrcOut => 7,
+        M::DestOut => 8,
+        M::SrcAtop => 9,
+        M::DestAtop => 10,
+        M::Xor => 11,
+        M::Plus => 12,
+        M::Screen => 13,
+        M::Overlay => 14,
+        M::Darken => 15,
+        M::Lighten => 16,
+        M::ColorDodge => 17,
+        M::ColorBurn => 18,
+        M::HardLight => 19,
+        M::SoftLight => 20,
+        M::Difference => 21,
+        M::Exclusion => 22,
+        M::Multiply => 23,
+        M::HslHue => 24,
+        M::HslSaturation => 25,
+        M::HslColor => 26,
+        M::HslLuminosity => 27,
+        _ => 3,
+    }
+}
+
+fn pack_rgba_bytes(c: [u8; 4]) -> u32 {
+    (u32::from(c[0]) << 24) | (u32::from(c[1]) << 16) | (u32::from(c[2]) << 8) | u32::from(c[3])
+}
+
+fn pack_web_color_glyph(layers: thing_text::emoji::ColorGlyphLayers) -> WebColorGlyph {
+    use thing_text::emoji::{ColrBrush, ColrCommand};
+    let mut out = WebColorGlyph {
+        upem: layers.upem,
+        cmd_kinds: Vec::with_capacity(layers.commands.len()),
+        cmd_u32: Vec::new(),
+        cmd_floats: Vec::new(),
+        brush_kinds: Vec::new(),
+        brush_data: Vec::new(),
+        brush_floats: Vec::new(),
+        stop_offsets: Vec::new(),
+        stop_colors: Vec::new(),
+        strings: Vec::new(),
+    };
+
+    let push_brush = |out: &mut WebColorGlyph, brush: ColrBrush| -> u32 {
+        let idx = out.brush_kinds.len() as u32;
+        match brush {
+            ColrBrush::Solid { rgba } => {
+                out.brush_kinds.push(COLR_BRUSH_SOLID);
+                out.brush_data.extend_from_slice(&[pack_rgba_bytes(rgba), 0, 0, 0]);
+                out.brush_floats.extend_from_slice(&[0.0; 6]);
+            }
+            ColrBrush::Linear {
+                x0,
+                y0,
+                x1,
+                y1,
+                extend,
+                stops,
+            } => {
+                let off = out.stop_offsets.len() as u32;
+                let len = stops.len() as u32;
+                for s in stops {
+                    out.stop_offsets.push(s.offset);
+                    out.stop_colors.push(pack_rgba_bytes(s.rgba));
+                }
+                out.brush_kinds.push(COLR_BRUSH_LINEAR);
+                out.brush_data
+                    .extend_from_slice(&[encode_colr_extend(extend), off, len, 0]);
+                out.brush_floats.extend_from_slice(&[x0, y0, x1, y1, 0.0, 0.0]);
+            }
+            ColrBrush::Radial {
+                x0,
+                y0,
+                r0,
+                x1,
+                y1,
+                r1,
+                extend,
+                stops,
+            } => {
+                let off = out.stop_offsets.len() as u32;
+                let len = stops.len() as u32;
+                for s in stops {
+                    out.stop_offsets.push(s.offset);
+                    out.stop_colors.push(pack_rgba_bytes(s.rgba));
+                }
+                out.brush_kinds.push(COLR_BRUSH_RADIAL);
+                out.brush_data
+                    .extend_from_slice(&[encode_colr_extend(extend), off, len, 0]);
+                out.brush_floats.extend_from_slice(&[x0, y0, r0, x1, y1, r1]);
+            }
+            ColrBrush::Sweep {
+                cx,
+                cy,
+                start_angle_deg,
+                end_angle_deg,
+                extend,
+                stops,
+            } => {
+                let off = out.stop_offsets.len() as u32;
+                let len = stops.len() as u32;
+                for s in stops {
+                    out.stop_offsets.push(s.offset);
+                    out.stop_colors.push(pack_rgba_bytes(s.rgba));
+                }
+                out.brush_kinds.push(COLR_BRUSH_SWEEP);
+                out.brush_data
+                    .extend_from_slice(&[encode_colr_extend(extend), off, len, 0]);
+                out.brush_floats
+                    .extend_from_slice(&[cx, cy, start_angle_deg, end_angle_deg, 0.0, 0.0]);
+            }
+        }
+        idx
+    };
+
+    for cmd in layers.commands {
+        match cmd {
+            ColrCommand::PushTransform(m) => {
+                out.cmd_kinds.push(COLR_CMD_PUSH_TRANSFORM);
+                out.cmd_floats.extend_from_slice(&m);
+            }
+            ColrCommand::PopTransform => {
+                out.cmd_kinds.push(COLR_CMD_POP_TRANSFORM);
+            }
+            ColrCommand::PushClipGlyph(svg) => {
+                let off = out.strings.len() as u32;
+                let len = svg.len() as u32;
+                out.strings.extend_from_slice(svg.as_bytes());
+                out.cmd_kinds.push(COLR_CMD_PUSH_CLIP_GLYPH);
+                out.cmd_u32.extend_from_slice(&[off, len]);
+            }
+            ColrCommand::PushClipBox {
+                x_min,
+                y_min,
+                x_max,
+                y_max,
+            } => {
+                out.cmd_kinds.push(COLR_CMD_PUSH_CLIP_BOX);
+                out.cmd_floats.extend_from_slice(&[x_min, y_min, x_max, y_max]);
+            }
+            ColrCommand::PopClip => {
+                out.cmd_kinds.push(COLR_CMD_POP_CLIP);
+            }
+            ColrCommand::Fill(brush) => {
+                let b_idx = push_brush(&mut out, brush);
+                out.cmd_kinds.push(COLR_CMD_FILL);
+                out.cmd_u32.push(b_idx);
+            }
+            ColrCommand::FillGlyph {
+                svg_path,
+                brush_transform,
+                brush,
+            } => {
+                let off = out.strings.len() as u32;
+                let len = svg_path.len() as u32;
+                out.strings.extend_from_slice(svg_path.as_bytes());
+                let b_idx = push_brush(&mut out, brush);
+                let has_xform = u32::from(brush_transform.is_some());
+                if let Some(m) = brush_transform {
+                    out.cmd_floats.extend_from_slice(&m);
+                }
+                out.cmd_kinds.push(COLR_CMD_FILL_GLYPH);
+                out.cmd_u32.extend_from_slice(&[off, len, has_xform, b_idx]);
+            }
+            ColrCommand::PushLayer(mode) => {
+                out.cmd_kinds.push(COLR_CMD_PUSH_LAYER);
+                out.cmd_u32.push(encode_composite_mode(mode));
+            }
+            ColrCommand::PopLayer(mode) => {
+                out.cmd_kinds.push(COLR_CMD_POP_LAYER);
+                out.cmd_u32.push(encode_composite_mode(mode));
+            }
+        }
+    }
+    out
 }
 
 /// Thin `#[wasm_bindgen]` wrapper over [`WebHost`].
@@ -1814,6 +2225,25 @@ impl ThingWeb {
     ) -> Result<u32, JsError> {
         self.0
             .register_font(bytes.to_vec(), wght, wdth, slnt)
+            .map_err(|e| JsError::new(&e))
+    }
+
+    pub fn register_face(&mut self, bytes: &[u8], face_index: u32) -> Result<u32, JsError> {
+        self.0
+            .register_face(bytes.to_vec(), face_index)
+            .map_err(|e| JsError::new(&e))
+    }
+
+    pub fn register_font_variant(
+        &mut self,
+        base_font_id: u32,
+        bold: bool,
+        italic: bool,
+        bytes: &[u8],
+        face_index: u32,
+    ) -> Result<u32, JsError> {
+        self.0
+            .register_font_variant(base_font_id, bold, italic, bytes.to_vec(), face_index)
             .map_err(|e| JsError::new(&e))
     }
 
@@ -2068,6 +2498,29 @@ impl ThingWeb {
             });
         }
         Ok(self.0.glyph_outline_with_axes(font_id, glyph_id, &axes))
+    }
+
+    pub fn bitmap_glyph(
+        &self,
+        font_id: u32,
+        glyph_id: u32,
+        ppem: f32,
+    ) -> Option<WebBitmapGlyph> {
+        self.0.bitmap_glyph(font_id, glyph_id, ppem)
+    }
+
+    pub fn color_glyph(
+        &self,
+        font_id: u32,
+        glyph_id: u32,
+        palette: u32,
+        fg_rgba: u32,
+        axis_tags: &[u32],
+        axis_values: &[f32],
+    ) -> Result<Option<WebColorGlyph>, JsError> {
+        self.0
+            .color_glyph(font_id, glyph_id, palette, fg_rgba, axis_tags, axis_values)
+            .map_err(|e| JsError::new(&e))
     }
 }
 
@@ -2438,8 +2891,8 @@ mod tests {
     #[test]
     fn color_key_modifier_and_button_decoders_round_trip() {
         let font_bytes = ubuntu_sans();
-        assert_eq!(glyphs::parse_upem(&font_bytes), Some(1000));
-        assert_eq!(glyphs::parse_upem(&[]), None);
+        assert_eq!(glyphs::parse_upem(&font_bytes, 0), Some(1000));
+        assert_eq!(glyphs::parse_upem(&[], 0), None);
 
         let rgba = build::rgba_u8(0x12, 0x34, 0x56, 0x78);
         assert_eq!(unpack_rgba(pack_rgba(rgba.clone())), rgba);
@@ -2721,6 +3174,8 @@ mod tests {
         push_u32s(&mut out, &frame.op_data);
         out.push_str(",\n  \"opFloats\": ");
         push_f32s(&mut out, &frame.op_floats);
+        out.push_str(",\n  \"textMeta\": ");
+        push_u32s(&mut out, &frame.text_meta);
         out.push_str(",\n  \"glyphIds\": ");
         push_u32s(&mut out, &frame.glyph_ids);
         out.push_str(",\n  \"glyphXy\": ");
@@ -3975,17 +4430,12 @@ mod tests {
         .expect("build_theme succeeds");
         let fancy = theme.text.get("fancy").expect("fancy style");
         assert!(fancy.underline);
-        assert_eq!(
-            fancy.axes,
-            vec![
-                FontAxis { tag: FontTag::WGHT, value: 700.0 },
-                FontAxis { tag: FontTag(*b"ital"), value: 1.0 },
-                FontAxis { tag: FontTag::SLNT, value: -10.0 },
-            ]
-        );
+        assert!(fancy.bold);
+        assert!(fancy.italic);
+        assert!(fancy.axes.is_empty());
 
         let mut host = WebHost::new("renderer.web", 15_000);
-        let fid = host.register_font(font_bytes, 400.0, 100.0, 0.0).unwrap();
+        let fid = host.register_face(font_bytes, 0).unwrap();
         assert_eq!(fid, 0);
         host.set_theme(theme);
         host.set_text_change_debounce_ms(125);
@@ -4061,9 +4511,17 @@ mod tests {
         let frame = host.frame(1000, 400.0, 200.0, 1.0).unwrap();
         assert!(frame.op_kinds.contains(&OP_TEXT));
         assert!(
-            frame.axis_tags.contains(&FontTag::WGHT.to_be_u32())
-                && frame.axis_tags.contains(&FontTag::SLNT.to_be_u32()),
-            "bold + italic style flags must emit wght & slnt axes in WebFrame"
+            frame.axis_tags.contains(&FontTag::WGHT.to_be_u32()),
+            "bold on variable wght font must resolve wght=700 axis in WebFrame"
+        );
+        assert!(
+            !frame.axis_tags.contains(&FontTag::SLNT.to_be_u32()),
+            "UbuntuSans[wdth,wght] lacks slnt/ital axis so it must NOT inject slnt"
+        );
+        assert_eq!(
+            frame.text_meta,
+            vec![NO_INDEX, u32::from(thing_core::layout::SYNTH_ITALIC), NO_INDEX, 0],
+            "missing italic axis must fall back to SYNTH_ITALIC in text_meta for lbl and 0 for TextInput"
         );
         // Verify underline 1px FillRect with 0x112233ff was emitted.
         assert!(
@@ -4218,5 +4676,114 @@ mod tests {
         host.clear_node_transforms(Some(&key), Some("marker")).unwrap();
         let frame3 = host.frame(400, 300.0, 200.0, 1.0).unwrap();
         assert!((0..frame3.op_kinds.len()).any(|i| frame3.op_kinds[i] == OP_FILL_RECT && frame3.op_data[i * 8 + 1] == 0xdc32_32ff));
+    }
+
+    #[test]
+    fn register_face_variant_and_emoji_extractors_work() {
+        let mut host = WebHost::new("renderer.web", 15_000);
+        let font = ubuntu_sans();
+        let base_id = host.register_face(font.clone(), 0).unwrap();
+        assert_eq!(base_id, 0);
+        assert!(host.register_face(font.clone(), 99).is_err());
+
+        // Register a static variant on base_id
+        let var_face = host
+            .register_font_variant(base_id, true, true, font.clone(), 0)
+            .unwrap();
+        assert_eq!(var_face, 0);
+        assert!(host.register_font_variant(999, true, false, font, 0).is_err());
+
+        // Synthetic COLR v0 + CPAL font for color_glyph with 0xFFFF fg and axis support
+        let be16 = |v: u16| v.to_be_bytes();
+        let be32 = |v: u32| v.to_be_bytes();
+        let build_sfnt = |tables: &[(&[u8; 4], Vec<u8>)]| -> Vec<u8> {
+            let header_len = 12 + tables.len() * 16;
+            let mut out = Vec::with_capacity(header_len);
+            out.extend_from_slice(&be32(0x0001_0000));
+            out.extend_from_slice(&be16(tables.len() as u16));
+            out.extend_from_slice(&be16(0));
+            out.extend_from_slice(&be16(0));
+            out.extend_from_slice(&be16(0));
+            let mut off = header_len;
+            let mut padded = Vec::new();
+            for (tag, data) in tables {
+                let mut p = data.clone();
+                while !p.len().is_multiple_of(4) {
+                    p.push(0);
+                }
+                out.extend_from_slice(*tag);
+                out.extend_from_slice(&be32(0));
+                out.extend_from_slice(&be32(off as u32));
+                out.extend_from_slice(&be32(data.len() as u32));
+                off += p.len();
+                padded.extend_from_slice(&p);
+            }
+            out.extend_from_slice(&padded);
+            out
+        };
+        let mut head = vec![0u8; 54];
+        head[0..4].copy_from_slice(&be32(0x0001_0000));
+        head[18..20].copy_from_slice(&be16(1000));
+        let mut maxp = Vec::new();
+        maxp.extend_from_slice(&be32(0x0000_5000));
+        maxp.extend_from_slice(&be16(2));
+        let mut hhea = vec![0u8; 36];
+        hhea[0..4].copy_from_slice(&be32(0x0001_0000));
+        hhea[34..36].copy_from_slice(&be16(2));
+        let hmtx = vec![0u8; 8];
+        let mut g1 = Vec::new();
+        g1.extend_from_slice(&1i16.to_be_bytes());
+        g1.extend_from_slice(&0i16.to_be_bytes());
+        g1.extend_from_slice(&0i16.to_be_bytes());
+        g1.extend_from_slice(&100i16.to_be_bytes());
+        g1.extend_from_slice(&100i16.to_be_bytes());
+        g1.extend_from_slice(&be16(2));
+        g1.extend_from_slice(&be16(0));
+        g1.extend_from_slice(&[0x37, 0x37, 0x37, 0, 100, 0, 0, 0, 100]);
+        if !g1.len().is_multiple_of(2) {
+            g1.push(0);
+        }
+        let mut loca = Vec::new();
+        loca.extend_from_slice(&be16(0));
+        loca.extend_from_slice(&be16(0));
+        loca.extend_from_slice(&be16((g1.len() / 2) as u16));
+        let mut colr = Vec::new();
+        colr.extend_from_slice(&be16(0));
+        colr.extend_from_slice(&be16(1));
+        colr.extend_from_slice(&be32(14));
+        colr.extend_from_slice(&be32(20));
+        colr.extend_from_slice(&be16(1));
+        colr.extend_from_slice(&be16(1));
+        colr.extend_from_slice(&be16(0));
+        colr.extend_from_slice(&be16(1));
+        colr.extend_from_slice(&be16(1));
+        colr.extend_from_slice(&be16(0xFFFF));
+        let mut cpal = Vec::new();
+        cpal.extend_from_slice(&be16(0));
+        cpal.extend_from_slice(&be16(1));
+        cpal.extend_from_slice(&be16(1));
+        cpal.extend_from_slice(&be16(1));
+        cpal.extend_from_slice(&be32(14));
+        cpal.extend_from_slice(&be16(0));
+        cpal.extend_from_slice(&[0, 0, 0, 255]);
+        let colr_font = build_sfnt(&[
+            (b"COLR", colr),
+            (b"CPAL", cpal),
+            (b"glyf", g1),
+            (b"head", head),
+            (b"hhea", hhea),
+            (b"hmtx", hmtx),
+            (b"loca", loca),
+            (b"maxp", maxp),
+        ]);
+        let colr_fid = host.register_face(colr_font, 0).unwrap();
+        let colr_glyph = host
+            .color_glyph(colr_fid, 1, 0, 0x1122_3344, &[], &[])
+            .unwrap()
+            .expect("expected WebColorGlyph");
+        assert_eq!(colr_glyph.upem(), 1000);
+        assert_eq!(colr_glyph.cmd_kinds(), vec![COLR_CMD_FILL_GLYPH]);
+        assert_eq!(colr_glyph.brush_data()[0], 0x1122_3344);
+        assert!(host.bitmap_glyph(colr_fid, 1, 32.0).is_none());
     }
 }
