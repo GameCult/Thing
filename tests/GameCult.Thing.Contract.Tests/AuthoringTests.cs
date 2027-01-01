@@ -1211,6 +1211,232 @@ public sealed class AuthoringTests
         Assert.That(hex, Is.EqualTo(expectedH3dParityHex));
     }
 
+    [MessagePackObject]
+    public sealed class BigBlobTelemetry
+    {
+        [Key(0)]
+        public byte[] Data { get; set; } = Array.Empty<byte>();
+    }
+
+    [Test]
+    public async Task ThingProviderOversizedEmitDoesNotPoisonCache()
+    {
+        var surface = Ui.Surface("ygg.atomic", "card", 1, "Atomic", ui => ui.Col(c => c.Text("ok")));
+        var blobRef = StateRef.Of<BigBlobTelemetry>("ygg.atomic", "blob:1", "ygg.blob.v1");
+        var hostRef = StateRef.Of<HostTelemetry>("ygg.atomic", "host:1");
+        var initialHost = new HostTelemetry { CpuPct = 10.0, BarHex = "#38bdf8", StatusLabel = "init" };
+
+        var provider = new ThingProvider("ygg.atomic", "Atomic")
+            .AddSurface(surface)
+            .AddState(hostRef, initialHost);
+
+        // Oversized emit on existing key throws ThingWsFrameException without poisoning _statePayloads
+        var oversizedHost = new HostTelemetry
+        {
+            CpuPct = 99.0,
+            BarHex = "#38bdf8",
+            StatusLabel = new string('x', ThingWsFrame.MaxFrameBytes),
+        };
+        Assert.ThrowsAsync<ThingWsFrameException>(async () =>
+            await provider.EmitAsync(hostRef, oversizedHost));
+
+        // Re-emitting initialHost still returns false (cache intact)
+        Assert.That(await provider.EmitAsync(hostRef, initialHost), Is.False);
+
+        // Oversized emit on brand-new schema throws ThingWsFrameException without poisoning _stateSchemas or _statePayloads
+        var oversizedBlob = new BigBlobTelemetry { Data = new byte[ThingWsFrame.MaxFrameBytes] };
+        Assert.ThrowsAsync<ThingWsFrameException>(async () =>
+            await provider.EmitAsync(blobRef, oversizedBlob));
+
+        var port = AllocateLoopbackPort();
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var serverTask = provider.ServeAsync($"http://127.0.0.1:{port}/ws/", cts.Token);
+
+        using var client = new ClientWebSocket();
+        await client.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/ws/"), cts.Token);
+        // Initial burst: manifest catalog + host catalog + surface contract + manifest state + host state = 5 frames (zero BigBlob leaked!)
+        for (var i = 0; i < 5; i++)
+        {
+            var f = ThingWsFrame.Decode(await ReceiveBinaryAsync(client, cts.Token));
+            if (f is SchemaCatalogWsFrame cat)
+            {
+                Assert.That(cat.SchemaName, Is.Not.EqualTo("ygg.blob.v1"));
+            }
+        }
+
+        // Subsequent small emit for blobRef must emit 0x01 SchemaCatalog + 0x03 AdmitState
+        Assert.That(
+            await provider.EmitAsync(blobRef, new BigBlobTelemetry { Data = new byte[] { 1, 2, 3 } }, cts.Token),
+            Is.True);
+        var blobCat = (SchemaCatalogWsFrame)ThingWsFrame.Decode(await ReceiveBinaryAsync(client, cts.Token));
+        Assert.That(blobCat.SchemaName, Is.EqualTo("ygg.blob.v1"));
+        var blobState = (AdmitStateWsFrame)ThingWsFrame.Decode(await ReceiveBinaryAsync(client, cts.Token));
+        Assert.That(blobState.SchemaName, Is.EqualTo("ygg.blob.v1"));
+        Assert.That(blobState.RecordKey, Is.EqualTo("blob:1"));
+
+        await client.CloseAsync(WebSocketCloseStatus.NormalClosure, "done", cts.Token);
+        cts.Cancel();
+        await serverTask;
+    }
+
+    [Test]
+    public async Task ThingProviderEmptySurfacesDeniesAllInvocations()
+    {
+        var handlerCalls = 0;
+        var provider = new ThingProvider("ygg.empty", "Empty")
+            .OnCommand(inv =>
+            {
+                Interlocked.Increment(ref handlerCalls);
+                return CommandResult.Completed(inv, 1, 1, false, null);
+            });
+
+        var port = AllocateLoopbackPort();
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var serverTask = provider.ServeAsync($"http://127.0.0.1:{port}/ws/", cts.Token);
+
+        using var client = new ClientWebSocket();
+        await client.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/ws/"), cts.Token);
+        // Manifest catalog + manifest state = 2 frames
+        for (var i = 0; i < 2; i++)
+        {
+            await ReceiveBinaryAsync(client, cts.Token);
+        }
+
+        var invReg = CultDocumentRegistry.ForTypes(new[] { typeof(CommandInvocation), typeof(CommandResult) });
+        var inv = new CommandInvocation(
+            "inv-empty-1", "thing:surface:ygg.empty.any", 1, "act",
+            new RecordPayload(ThingKeys.EmptyPayloadSchema, new byte[] { 0x90 }),
+            ImmutableArray<CapturedInput>.Empty, "c", "2026-12-31T19:30:00Z", null, "btn", ImmutableArray<string>.Empty);
+        await client.SendAsync(
+            new ArraySegment<byte>(ThingWsFrame.Encode(new CommandInvocationWsFrame(
+                "ygg.empty",
+                CultDocumentMessagePackSerialization.SerializeUntyped(inv, typeof(CommandInvocation), invReg)))),
+            WebSocketMessageType.Binary, true, cts.Token);
+
+        var reply = (AdmitContractWsFrame)ThingWsFrame.Decode(await ReceiveBinaryAsync(client, cts.Token));
+        var decodedResult = (CommandResult)CultDocumentMessagePackSerialization.DeserializeUntyped(
+            typeof(CommandResult), reply.Payload.ToArray(), invReg);
+        Assert.That(decodedResult.InvocationId, Is.EqualTo("inv-empty-1"));
+        Assert.That(decodedResult.Outcome, Is.InstanceOf<DeniedOutcome>());
+        Assert.That(Volatile.Read(ref handlerCalls), Is.EqualTo(0));
+
+        await client.CloseAsync(WebSocketCloseStatus.NormalClosure, "done", cts.Token);
+        cts.Cancel();
+        await serverTask;
+    }
+
+    [Test]
+    public async Task ThingProviderConcurrentEmitAndRemoveStatePreserveWireAndSnapshotOrder()
+    {
+        var hostRef = StateRef.Of<HostTelemetry>("ygg.order", "host:main");
+        var surface = Ui.Surface("ygg.order", "card", 1, "Order", ui => ui.Col(c => c.Text(hostRef.Bind(x => x.StatusLabel))));
+        var provider = new ThingProvider("ygg.order", "Order")
+            .AddSurface(surface)
+            .RegisterStateSchema<HostTelemetry>();
+
+        var port = AllocateLoopbackPort();
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var serverTask = provider.ServeAsync($"http://127.0.0.1:{port}/ws/", cts.Token);
+
+        using var liveClient = new ClientWebSocket();
+        await liveClient.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/ws/"), cts.Token);
+        // manifest catalog + host catalog + surface contract + manifest state = 4 initial frames
+        for (var i = 0; i < 4; i++)
+        {
+            await ReceiveBinaryAsync(liveClient, cts.Token);
+        }
+
+        // Track live wire state as frames arrive
+        var sentinelRef = StateRef.Of<HostTelemetry>("ygg.order", "host:sentinel");
+        byte[]? wireLatestPayload = null;
+        var readerDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var readerTask = Task.Run(async () =>
+        {
+            try
+            {
+                while (!cts.Token.IsCancellationRequested)
+                {
+                    var bytes = await ReceiveBinaryAsync(liveClient, cts.Token);
+                    var frame = ThingWsFrame.Decode(bytes);
+                    if (frame is AdmitStateWsFrame admit)
+                    {
+                        if (admit.RecordKey == "host:sentinel")
+                        {
+                            break;
+                        }
+                        if (admit.RecordKey == "host:main")
+                        {
+                            wireLatestPayload = admit.Payload.ToArray();
+                        }
+                    }
+                    else if (frame is RemoveRecordWsFrame rem && rem.RecordKey == "host:main")
+                    {
+                        wireLatestPayload = null;
+                    }
+                }
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            finally
+            {
+                readerDone.TrySetResult();
+            }
+        }, cts.Token);
+
+        for (var i = 0; i < 40; i++)
+        {
+            var label = $"v-{i}";
+            var emitTask = Task.Run(() => provider.EmitAsync(
+                hostRef,
+                new HostTelemetry { CpuPct = i, BarHex = "#38bdf8", StatusLabel = label },
+                cts.Token), cts.Token);
+            var removeTask = Task.Run(() => provider.RemoveStateAsync("ygg.host.v1", "host:main", cts.Token), cts.Token);
+            await Task.WhenAll(emitTask, removeTask);
+        }
+
+        // Flush readerTask deterministically via sentinel emit before snapshotting
+        await provider.EmitAsync(sentinelRef, new HostTelemetry { StatusLabel = "done" }, cts.Token);
+        await readerDone.Task;
+
+        // Connect a second client to read the authoritative snapshot from _statePayloads
+        using var snapshotClient = new ClientWebSocket();
+        await snapshotClient.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/ws/"), cts.Token);
+        var snapshotFrames = new List<ThingWsFrame>();
+        // 5 fixed frames: 2 catalogs + 1 surface + 1 manifest + 1 sentinel; optional host:main state
+        for (var i = 0; i < 5; i++)
+        {
+            snapshotFrames.Add(ThingWsFrame.Decode(await ReceiveBinaryAsync(snapshotClient, cts.Token)));
+        }
+        using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(cts.Token);
+        probeCts.CancelAfter(100);
+        try
+        {
+            snapshotFrames.Add(ThingWsFrame.Decode(await ReceiveBinaryAsync(snapshotClient, probeCts.Token)));
+        }
+        catch (OperationCanceledException)
+        {
+        }
+
+        var snapshotHost = snapshotFrames.OfType<AdmitStateWsFrame>().FirstOrDefault(f => f.RecordKey == "host:main");
+        if (snapshotHost is null)
+        {
+            Assert.That(wireLatestPayload, Is.Null, "wire stream must agree with snapshot absence");
+        }
+        else
+        {
+            Assert.That(wireLatestPayload, Is.EqualTo(snapshotHost.Payload.ToArray()), "wire stream must match final snapshot payload");
+        }
+
+        if (snapshotClient.State == WebSocketState.Open)
+        {
+            await snapshotClient.CloseAsync(WebSocketCloseStatus.NormalClosure, "done", cts.Token);
+        }
+        await liveClient.CloseAsync(WebSocketCloseStatus.NormalClosure, "done", cts.Token);
+        cts.Cancel();
+        await serverTask;
+    }
+
     private static async Task<byte[]> ReceiveBinaryAsync(ClientWebSocket ws, CancellationToken ct)
     {
         var buffer = new byte[16 * 1024];

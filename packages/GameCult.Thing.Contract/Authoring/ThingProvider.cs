@@ -33,7 +33,7 @@ namespace GameCult.Thing.Contract.Authoring
         private readonly CultDocumentRegistry _stateRegistry = CultDocumentRegistry.ForTypes(Array.Empty<Type>());
 
         private WidgetManifest? _manifest;
-        private Func<CommandInvocation, CancellationToken, Task<CommandResult>>? _commandHandler;
+        private volatile Func<CommandInvocation, CancellationToken, Task<CommandResult>>? _commandHandler;
         private int _maxClients = 64;
 
         public ThingProvider(string providerId, string? displayName = null)
@@ -252,19 +252,32 @@ namespace GameCult.Thing.Contract.Authoring
             try
             {
                 SchemaCatalogWsFrame? newCatalog = null;
-                ThingProviderSession[] sessions;
+                var key = (stateRef.SchemaName, stateRef.RecordKey);
                 lock (_gate)
                 {
                     if (!_stateSchemas.ContainsKey(stateRef.SchemaName))
                     {
                         newCatalog = BuildSchemaCatalog(typeof(TState), stateRef.SchemaName);
-                        _stateSchemas[stateRef.SchemaName] = newCatalog;
                     }
 
-                    var key = (stateRef.SchemaName, stateRef.RecordKey);
                     if (newCatalog is null && _statePayloads.TryGetValue(key, out var prev) && prev.AsSpan().SequenceEqual(bytes))
                     {
                         return false;
+                    }
+                }
+
+                // Encode all outbound frames BEFORE mutating _stateSchemas / _statePayloads so an
+                // oversized (>16 MiB) or invalid frame throws cleanly without poisoning caches.
+                var encodedFrame = ThingWsFrame.Encode(
+                    new AdmitStateWsFrame(ProviderId, stateRef.SchemaName, stateRef.RecordKey, bytes));
+                var catalogBytes = newCatalog is not null ? ThingWsFrame.Encode(newCatalog) : null;
+
+                ThingProviderSession[] sessions;
+                lock (_gate)
+                {
+                    if (newCatalog is not null)
+                    {
+                        _stateSchemas[stateRef.SchemaName] = newCatalog;
                     }
 
                     _statePayloads[key] = bytes;
@@ -273,22 +286,19 @@ namespace GameCult.Thing.Contract.Authoring
 
                 if (sessions.Length > 0)
                 {
-                    var encodedFrame = ThingWsFrame.Encode(
-                        new AdmitStateWsFrame(ProviderId, stateRef.SchemaName, stateRef.RecordKey, bytes));
-                    if (newCatalog is not null)
+                    if (catalogBytes is not null)
                     {
-                        var catalogBytes = ThingWsFrame.Encode(newCatalog);
-                        foreach (var session in sessions)
-                        {
-                            await session.SendEncodedPairAsync(catalogBytes, encodedFrame, ct).ConfigureAwait(false);
-                        }
+                        await BroadcastSessionsAsync(
+                            sessions,
+                            (session, token) => session.SendEncodedPairAsync(catalogBytes, encodedFrame, token),
+                            ct).ConfigureAwait(false);
                     }
                     else
                     {
-                        foreach (var session in sessions)
-                        {
-                            await session.SendEncodedAsync(encodedFrame, ct).ConfigureAwait(false);
-                        }
+                        await BroadcastSessionsAsync(
+                            sessions,
+                            (session, token) => session.SendEncodedAsync(encodedFrame, token),
+                            ct).ConfigureAwait(false);
                     }
                 }
 
@@ -305,21 +315,49 @@ namespace GameCult.Thing.Contract.Authoring
             if (string.IsNullOrWhiteSpace(schemaName)) throw new ArgumentException("SchemaName required.", nameof(schemaName));
             if (string.IsNullOrWhiteSpace(recordKey)) throw new ArgumentException("RecordKey required.", nameof(recordKey));
 
-            ThingProviderSession[] sessions;
-            lock (_gate)
+            var encoded = ThingWsFrame.Encode(new RemoveRecordWsFrame(ProviderId, schemaName, recordKey));
+            await _broadcastLock.WaitAsync(ct).ConfigureAwait(false);
+            try
             {
-                _statePayloads.Remove((schemaName, recordKey));
-                sessions = _sessions.ToArray();
-            }
-
-            if (sessions.Length > 0)
-            {
-                var encoded = ThingWsFrame.Encode(new RemoveRecordWsFrame(ProviderId, schemaName, recordKey));
-                foreach (var session in sessions)
+                ThingProviderSession[] sessions;
+                lock (_gate)
                 {
-                    await session.SendEncodedAsync(encoded, ct).ConfigureAwait(false);
+                    _statePayloads.Remove((schemaName, recordKey));
+                    sessions = _sessions.ToArray();
+                }
+
+                if (sessions.Length > 0)
+                {
+                    await BroadcastSessionsAsync(
+                        sessions,
+                        (session, token) => session.SendEncodedAsync(encoded, token),
+                        ct).ConfigureAwait(false);
                 }
             }
+            finally
+            {
+                _broadcastLock.Release();
+            }
+        }
+
+        private static async Task BroadcastSessionsAsync(
+            ThingProviderSession[] sessions,
+            Func<ThingProviderSession, CancellationToken, Task> send,
+            CancellationToken ct)
+        {
+            if (sessions.Length == 1)
+            {
+                await send(sessions[0], ct).ConfigureAwait(false);
+                return;
+            }
+
+            var tasks = new Task[sessions.Length];
+            for (var i = 0; i < sessions.Length; i++)
+            {
+                tasks[i] = send(sessions[i], ct);
+            }
+
+            await Task.WhenAll(tasks).ConfigureAwait(false);
         }
 
         public Task ServeAsync(WebSocket ws, CancellationToken ct = default) =>
@@ -500,7 +538,7 @@ namespace GameCult.Thing.Contract.Authoring
             lock (_gate)
             {
                 ownsSurface = string.Equals(ProviderOfSurfaceKey(invocation.SurfaceKey), ProviderId, StringComparison.Ordinal)
-                    && (_surfacePayloads.Count == 0 || _surfacePayloads.ContainsKey(invocation.SurfaceKey));
+                    && _surfacePayloads.ContainsKey(invocation.SurfaceKey);
             }
             if (!ownsSurface)
             {
@@ -886,6 +924,7 @@ namespace GameCult.Thing.Contract.Authoring
     /// <summary>One live WebSocket connection bound to a <see cref="ThingProvider"/>.</summary>
     public sealed class ThingProviderSession
     {
+        private const int BroadcastSendTimeoutMs = 5000;
         private readonly ThingProvider _provider;
         private readonly SemaphoreSlim _sendLock = new(1, 1);
         private WebSocket? _ws;
@@ -943,40 +982,82 @@ namespace GameCult.Thing.Contract.Authoring
 
         internal async Task SendEncodedAsync(byte[] frameBytes, CancellationToken ct)
         {
-            await _sendLock.WaitAsync(ct).ConfigureAwait(false);
+            using var sendCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            sendCts.CancelAfter(BroadcastSendTimeoutMs);
+            var lockAcquired = false;
             try
             {
-                await SendRawLockedAsync(frameBytes, ct).ConfigureAwait(false);
+                await _sendLock.WaitAsync(sendCts.Token).ConfigureAwait(false);
+                lockAcquired = true;
+                await SendRawLockedAsync(frameBytes, sendCts.Token).ConfigureAwait(false);
             }
-            catch (WebSocketException)
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
+                DetachAndAbort();
+                throw;
             }
-            catch (ObjectDisposedException)
+            catch (Exception ex) when (ex is WebSocketException or OperationCanceledException or ObjectDisposedException)
             {
+                DetachAndAbort();
             }
             finally
             {
-                _sendLock.Release();
+                if (lockAcquired)
+                {
+                    _sendLock.Release();
+                }
             }
         }
 
         internal async Task SendEncodedPairAsync(byte[] firstBytes, byte[] secondBytes, CancellationToken ct)
         {
-            await _sendLock.WaitAsync(ct).ConfigureAwait(false);
+            using var sendCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            sendCts.CancelAfter(BroadcastSendTimeoutMs);
+            var lockAcquired = false;
             try
             {
-                await SendRawLockedAsync(firstBytes, ct).ConfigureAwait(false);
-                await SendRawLockedAsync(secondBytes, ct).ConfigureAwait(false);
+                await _sendLock.WaitAsync(sendCts.Token).ConfigureAwait(false);
+                lockAcquired = true;
+                await SendRawLockedAsync(firstBytes, sendCts.Token).ConfigureAwait(false);
+                await SendRawLockedAsync(secondBytes, sendCts.Token).ConfigureAwait(false);
             }
-            catch (WebSocketException)
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
+                DetachAndAbort();
+                throw;
             }
-            catch (ObjectDisposedException)
+            catch (Exception ex) when (ex is WebSocketException or OperationCanceledException or ObjectDisposedException)
             {
+                DetachAndAbort();
             }
             finally
             {
-                _sendLock.Release();
+                if (lockAcquired)
+                {
+                    _sendLock.Release();
+                }
+            }
+        }
+
+        private void DetachAndAbort()
+        {
+            _provider.DetachSession(this);
+            var ws = _ws;
+            if (ws is not null)
+            {
+                try
+                {
+                    ws.Abort();
+                }
+                catch (ObjectDisposedException)
+                {
+                }
+                catch (WebSocketException)
+                {
+                }
+                catch (InvalidOperationException)
+                {
+                }
             }
         }
 
