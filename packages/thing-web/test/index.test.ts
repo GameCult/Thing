@@ -982,3 +982,155 @@ test("readHostHintsAt and WebFrameLike report dragging, drag_over_surface, and a
   assert.equal(frame.drag_over_surface?.(), true);
   assert.equal(frame.active_drag_payload?.(), "item:sword");
 });
+
+test("mountThingWeb skips setPointerCapture and wheel preventDefault when host_hints_at says background/WebGL owns event", () => {
+  const prevRO = (globalThis as unknown as { ResizeObserver?: unknown }).ResizeObserver;
+  (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = class {
+    observe(): void {}
+    disconnect(): void {}
+  };
+
+  try {
+    const win = new FakeWindow();
+    const doc = new FakeDomDocument();
+    doc.defaultView = win;
+    const container = doc.createElement("div");
+
+    let hintsState = {
+      wants_pointer: false,
+      wants_wheel: false,
+      wants_pointer_handler: false,
+      over_surface: false,
+      wants_keyboard: false,
+      cursor_shape: CURSOR_DEFAULT,
+    };
+
+    const wheelCalls: Array<[number, number, number, number]> = [];
+    const downCalls: Array<[number, number, number]> = [];
+    const host: ThingWebLike = {
+      font_upem: () => 1000,
+      glyph_outline: () => undefined,
+      register_font: () => 0,
+      set_theme: () => {},
+      apply_ws_frame: () => false,
+      reset_store: () => {},
+      show_surface_key: () => {},
+      clear_surface: () => {},
+      push_key: () => {},
+      push_text: () => {},
+      push_compose: () => {},
+      push_pointer_down: (x, y, b) => downCalls.push([x, y, b]),
+      push_pointer_move: () => {},
+      push_pointer_up: () => {},
+      push_pointer_cancel: () => {},
+      push_cursor_left: () => {},
+      push_wheel: (x, y, dx, dy) => wheelCalls.push([x, y, dx, dy]),
+      push_focus: () => {},
+      host_hints_at: (): WebHostHintsLike => ({ ...hintsState }),
+      confirm: () => {},
+      confirming: () => undefined,
+      resume: () => {},
+      frame: () => emptyFrame(),
+    };
+
+    const mounted = mountThingWeb({
+      container: container as unknown as HTMLElement,
+      host,
+    });
+    const canvas = mounted.canvas as unknown as FakeDomElement;
+    win.flushRaf();
+
+    // 1. Over empty WebGL background: pointerdown must NOT capture pointer or steal focus,
+    //    and wheel must NOT call preventDefault(), push_wheel, or schedule a rAF.
+    canvas.dispatch(
+      "pointerdown",
+      { pointerId: 11, button: 0, clientX: 5, clientY: 5, shiftKey: false, ctrlKey: false, altKey: false, metaKey: false },
+      false,
+    );
+    assert.deepEqual(canvas.setCaptureCalls, []);
+    assert.notEqual(doc.activeElement, canvas);
+    assert.deepEqual(downCalls, [[5, 5, 0]]);
+    win.flushRaf();
+    assert.equal(win.rafs.size, 0);
+
+    let bgWheelPrevented = false;
+    canvas.dispatch(
+      "wheel",
+      {
+        clientX: 5,
+        clientY: 5,
+        deltaX: 0,
+        deltaY: 120,
+        deltaMode: 0,
+        shiftKey: false,
+        ctrlKey: false,
+        altKey: false,
+        metaKey: false,
+        preventDefault: () => {
+          bgWheelPrevented = true;
+        },
+      },
+      false,
+    );
+    assert.equal(bgWheelPrevented, false);
+    assert.deepEqual(wheelCalls, [], "wantsWheel === false must NOT push_wheel to host");
+    assert.equal(win.rafs.size, 0, "wantsWheel === false must NOT schedule wasted rAF");
+
+    // Non-finite coords in readHostHintsAt return idle default hints without calling host_hints_at.
+    const nanHints = readHostHintsAt(host, Number.NaN, Number.POSITIVE_INFINITY);
+    assert.deepEqual(nanHints, {
+      wantsPointer: false,
+      wantsWheel: false,
+      wantsPointerHandler: false,
+      overSurface: false,
+      wantsKeyboard: false,
+      cursorShape: CURSOR_DEFAULT,
+      dragging: false,
+      dragOverSurface: false,
+    });
+
+    // 2. Over interactive Thing UI / scrollable container: pointerdown captures + focuses,
+    //    and wheel calls push_wheel + preventDefault().
+    hintsState = {
+      wants_pointer: true,
+      wants_wheel: true,
+      wants_pointer_handler: false,
+      over_surface: true,
+      wants_keyboard: false,
+      cursor_shape: CURSOR_POINTER,
+    };
+    canvas.dispatch(
+      "pointerdown",
+      { pointerId: 12, button: 0, clientX: 40, clientY: 30, shiftKey: false, ctrlKey: false, altKey: false, metaKey: false },
+      false,
+    );
+    assert.deepEqual(canvas.setCaptureCalls, [12]);
+    assert.equal(doc.activeElement, canvas);
+
+    let uiWheelPrevented = false;
+    canvas.dispatch(
+      "wheel",
+      {
+        clientX: 40,
+        clientY: 30,
+        deltaX: 0,
+        deltaY: -60,
+        deltaMode: 0,
+        shiftKey: false,
+        ctrlKey: false,
+        altKey: false,
+        metaKey: false,
+        preventDefault: () => {
+          uiWheelPrevented = true;
+        },
+      },
+      false,
+    );
+    assert.equal(uiWheelPrevented, true);
+    assert.deepEqual(wheelCalls, [[40, 30, 0, -60]]);
+
+    mounted.dispose();
+  } finally {
+    (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = prevRO;
+  }
+});

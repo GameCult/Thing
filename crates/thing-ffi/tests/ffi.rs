@@ -48,6 +48,8 @@ fn host_cfg(client: &str, timeout_ms: u32, atlas: ThingAtlasConfig) -> ThingHost
         client_len: client.len() as u32,
         timeout_ms,
         atlas,
+        text_change_debounce_ms: 0,
+        stream_timeout_ms: 0,
     }
 }
 
@@ -347,12 +349,14 @@ fn abi_layout_and_c99_header_parity() {
     assert_eq!(offset_of!(ThingAtlasConfig, tex2d_width), 16);
     assert_eq!(offset_of!(ThingAtlasConfig, texel_format), 20);
 
-    assert_eq!(size_of::<ThingHostConfig>(), 40);
+    assert_eq!(size_of::<ThingHostConfig>(), 48);
     assert_eq!(align_of::<ThingHostConfig>(), 8);
     assert_eq!(offset_of!(ThingHostConfig, client_ptr), 0);
     assert_eq!(offset_of!(ThingHostConfig, client_len), 8);
     assert_eq!(offset_of!(ThingHostConfig, timeout_ms), 12);
     assert_eq!(offset_of!(ThingHostConfig, atlas), 16);
+    assert_eq!(offset_of!(ThingHostConfig, text_change_debounce_ms), 40);
+    assert_eq!(offset_of!(ThingHostConfig, stream_timeout_ms), 44);
 
     assert_eq!(size_of::<ThingRect>(), 16);
     assert_eq!(align_of::<ThingRect>(), 4);
@@ -595,8 +599,9 @@ CHECK_ABI(state_member, sizeof(ThingStateMember) == 16 && offsetof(ThingStateMem
 CHECK_ABI(atlas_cfg, sizeof(ThingAtlasConfig) == 24 && offsetof(ThingAtlasConfig, total_texels) == 0 && offsetof(ThingAtlasConfig, persistent_texels) == 4 &&
       offsetof(ThingAtlasConfig, reset_watermark_texels) == 8 && offsetof(ThingAtlasConfig, layout) == 12 && offsetof(ThingAtlasConfig, tex2d_width) == 16 &&
       offsetof(ThingAtlasConfig, texel_format) == 20);
-CHECK_ABI(host_cfg, sizeof(ThingHostConfig) == 40 && offsetof(ThingHostConfig, client_ptr) == 0 && offsetof(ThingHostConfig, client_len) == 8 &&
-      offsetof(ThingHostConfig, timeout_ms) == 12 && offsetof(ThingHostConfig, atlas) == 16);
+CHECK_ABI(host_cfg, sizeof(ThingHostConfig) == 48 && offsetof(ThingHostConfig, client_ptr) == 0 && offsetof(ThingHostConfig, client_len) == 8 &&
+      offsetof(ThingHostConfig, timeout_ms) == 12 && offsetof(ThingHostConfig, atlas) == 16 &&
+      offsetof(ThingHostConfig, text_change_debounce_ms) == 40 && offsetof(ThingHostConfig, stream_timeout_ms) == 44);
 CHECK_ABI(rect, sizeof(ThingRect) == 16 && offsetof(ThingRect, x) == 0 && offsetof(ThingRect, y) == 4 && offsetof(ThingRect, w) == 8 && offsetof(ThingRect, h) == 12);
 CHECK_ABI(radii, sizeof(ThingRadii) == 16 && offsetof(ThingRadii, tl) == 0 && offsetof(ThingRadii, tr) == 4 && offsetof(ThingRadii, br) == 8 && offsetof(ThingRadii, bl) == 12);
 CHECK_ABI(affine2d, sizeof(ThingAffine2D) == 24 && offsetof(ThingAffine2D, a) == 0 && offsetof(ThingAffine2D, b) == 4 && offsetof(ThingAffine2D, c) == 8 &&
@@ -845,6 +850,8 @@ fn null_and_error_boundary_safety() {
             client_len: 2,
             timeout_ms: 0,
             atlas: valid_atlas,
+            text_change_debounce_ms: 0,
+            stream_timeout_ms: 0,
         };
         assert_eq!(thing_host_create(&bad_utf8_cfg, &mut host), THING_ERR_INVALID_UTF8);
         assert!(host.is_null());
@@ -3427,6 +3434,223 @@ fn abi_v5_live_drag_active_drag_and_hints() {
 
         assert_eq!(thing_host_active_drag(host, &mut drag_probe), THING_OK);
         assert_eq!(drag_probe.active, 0);
+
+        thing_host_destroy(host);
+    }
+}
+
+#[test]
+fn host_config_debounce_stream_timeout_and_theme_bold_italic_underline() {
+    use thing_contract::PointerEventPayload;
+
+    unsafe {
+        let mut cfg = host_cfg("renderer.ffi.h5a", 15_000, default_atlas_cfg());
+        cfg.text_change_debounce_ms = 120;
+        cfg.stream_timeout_ms = 200;
+
+        let mut host = ptr::null_mut();
+        assert_eq!(thing_host_create(&cfg, &mut host), THING_OK);
+        assert!(!host.is_null());
+
+        let font = font_bytes("UbuntuSans[wdth,wght].ttf");
+        let mut face_id = 0u32;
+        let mut font_id = 0u32;
+        assert_eq!(
+            thing_host_register_face(host, font.as_ptr(), font.len() as u32, 0, &mut face_id, &mut font_id),
+            THING_OK
+        );
+
+        let underline_color = ThingRgba { r: 250, g: 180, b: 60, a: 255 };
+        let style_name = b"fancy";
+        let theme_style = ThingThemeStyle {
+            name_ptr: style_name.as_ptr(),
+            name_len: style_name.len() as u32,
+            color: underline_color,
+            has_font: 1,
+            font_id,
+            size: 18.0,
+            bold: 1,
+            italic: 1,
+            underline: 1,
+            ..ThingThemeStyle::default()
+        };
+        assert_eq!(thing_host_set_theme(host, ptr::null(), 0, &theme_style, 1, 6.0), THING_OK);
+
+        let ti_node = Node::TextInput(TextInputNode {
+            common: common("ti"),
+            input_kind: InputKind::Text,
+            placeholder: lit_text(""),
+            initial: lit_text("hi"),
+            multiline: false,
+            submit: command("submit"),
+            on_change: Some(command("changed")),
+        });
+        let mut pad_style = style();
+        pad_style.size = Size2 { width: px(200.0), height: px(60.0) };
+        let ptr_box = Node::Box(BoxNode {
+            common: common("pad"),
+            style: pad_style,
+            paint: Paint {
+                background: Some(solid(ColorVal::Rgba(rgba_u8(30, 30, 40, 255)))),
+                border: None,
+                radii: CornerRadii { tl: val_f64(0.0), tr: val_f64(0.0), br: val_f64(0.0), bl: val_f64(0.0) },
+                shadow: None,
+            },
+            role: Role::Region,
+            children: vec![Node::Text(TextNode {
+                common: common("lbl"),
+                content: lit_text("Underlined Bold Italic"),
+                style_token: "fancy".into(),
+                wrap: false,
+                max_lines: None,
+                selectable: false,
+                axes: vec![],
+                features: vec![],
+                palette: None,
+                ellipsis: None,
+            })],
+            on_pointer: Some(command("ptr")),
+            on_wheel: None,
+            tooltip_node: None,
+        });
+        let mut root_style = style();
+        root_style.direction = thing_contract::Direction::Column;
+        root_style.size = Size2 { width: px(400.0), height: px(300.0) };
+        root_style.gap = size2(px(0.0), px(0.0));
+        let doc = SurfaceDocument {
+            provider_id: PROVIDER.into(),
+            label: seg("h5a_ffi"),
+            version: ver(1),
+            title: "H5a FFI".into(),
+            root: Node::Box(BoxNode {
+                common: common("root"),
+                style: root_style,
+                paint: plain_paint(),
+                role: Role::Region,
+                children: vec![ti_node, ptr_box],
+                on_pointer: None,
+                on_wheel: None,
+                tooltip_node: None,
+            }),
+            commands: vec![
+                CommandDecl { id: "submit".into(), payload_schema: "gamecult.thing3.test.submit.v1".into(), captures: vec![nid("ti")], confirm: None },
+                CommandDecl { id: "changed".into(), payload_schema: "gamecult.thing3.test.changed.v1".into(), captures: vec![nid("ti")], confirm: None },
+                CommandDecl { id: "ptr".into(), payload_schema: PointerEventPayload::SCHEMA_NAME.into(), captures: vec![], confirm: None },
+            ],
+            shortcuts: vec![],
+            styles: None,
+        };
+        let doc_key = doc.record_key();
+        let doc_bytes = payload(&doc);
+        let stored_at = PINNED_CLOCK.as_bytes();
+        let schema = SurfaceDocument::SCHEMA_NAME.as_bytes();
+        assert_eq!(
+            thing_host_admit_contract(
+                host,
+                PROVIDER.as_ptr(),
+                PROVIDER.len() as u32,
+                schema.as_ptr(),
+                schema.len() as u32,
+                doc_key.as_ptr(),
+                doc_key.len() as u32,
+                doc_bytes.as_ptr(),
+                doc_bytes.len() as u32,
+                stored_at.as_ptr(),
+                stored_at.len() as u32,
+            ),
+            THING_OK
+        );
+        assert_eq!(
+            thing_host_show_surface(
+                host,
+                PROVIDER.as_ptr(),
+                PROVIDER.len() as u32,
+                doc_key.as_ptr(),
+                doc_key.len() as u32
+            ),
+            THING_OK
+        );
+
+        let mut fv = ptr::null();
+        assert_eq!(thing_host_step(host, 1000, 400.0, 300.0, 1.0, &mut fv), THING_OK);
+
+        // Compile GPU frame and verify the 1px underline SolidRect with `underline_color` was emitted!
+        let mut gpu = ptr::null();
+        assert_eq!(thing_host_compile_gpu(host, 1, 0, &mut gpu, ptr::null_mut()), THING_OK);
+        assert!((*gpu).instances_len > 0, "expected compiled GPU instances");
+        let insts = slice::from_raw_parts((*gpu).instances_ptr, (*gpu).instances_len as usize);
+        let exp_r = f32::from(underline_color.r) / 255.0;
+        let exp_g = f32::from(underline_color.g) / 255.0;
+        let exp_b = f32::from(underline_color.b) / 255.0;
+        assert!(
+            insts.iter().any(|inst| {
+                let h = inst.bounds[3] - inst.bounds[1];
+                let w = inst.bounds[2] - inst.bounds[0];
+                (h - 1.0).abs() < 1e-3
+                    && w > 10.0
+                    && (inst.color[0] - exp_r).abs() < 1e-2
+                    && (inst.color[1] - exp_g).abs() < 1e-2
+                    && (inst.color[2] - exp_b).abs() < 1e-2
+            }),
+            "bold+italic+underline theme style must emit a 1px underline SolidRect"
+        );
+
+        let pad_bounds = insts
+            .iter()
+            .find(|inst| {
+                (inst.color[0] - 30.0 / 255.0).abs() < 1e-2
+                    && (inst.color[1] - 30.0 / 255.0).abs() < 1e-2
+                    && (inst.color[2] - 40.0 / 255.0).abs() < 1e-2
+            })
+            .expect("expected pad SolidRect")
+            .bounds;
+
+        // Live test 1: text_change_debounce_ms = 120 holds `changed` until t=1120!
+        let mut down = make_input(THING_INPUT_POINTER_DOWN);
+        down.x = 10.0;
+        down.y = 10.0;
+        down.button = THING_BUTTON_PRIMARY;
+        let mut up = make_input(THING_INPUT_POINTER_UP);
+        up.x = 10.0;
+        up.y = 10.0;
+        up.button = THING_BUTTON_PRIMARY;
+        let mut txt = make_input(THING_INPUT_TEXT);
+        txt.text_ptr = b"!".as_ptr();
+        txt.text_len = 1;
+        for ev in [down, up, txt] {
+            assert_eq!(thing_host_push_input(host, &ev), THING_OK);
+        }
+        assert_eq!(thing_host_step(host, 1000, 400.0, 300.0, 1.0, &mut fv), THING_OK);
+        assert_eq!((*fv).outbound_len, 0, "text_change_debounce_ms=120 must debounce at t=1000");
+        assert_eq!((*fv).has_next_wake, 1);
+        assert_eq!((*fv).next_wake_ms, 1120);
+
+        assert_eq!(thing_host_step(host, 1120, 400.0, 300.0, 1.0, &mut fv), THING_OK);
+        assert_eq!((*fv).outbound_len, 1, "debounced changed callback must fire at t=1120");
+
+        // Live test 2: stream_timeout_ms = 200 unblocks pending PointerMove after 200ms!
+        let mut pdown = make_input(THING_INPUT_POINTER_DOWN);
+        pdown.x = pad_bounds[0] + 10.0;
+        pdown.y = pad_bounds[1] + 10.0;
+        pdown.button = THING_BUTTON_PRIMARY;
+        let mut pmove1 = make_input(THING_INPUT_POINTER_MOVE);
+        pmove1.x = pad_bounds[0] + 20.0;
+        pmove1.y = pad_bounds[1] + 10.0;
+        pmove1.buttons = THING_BUTTON_MASK_PRIMARY;
+        let mut pmove2 = make_input(THING_INPUT_POINTER_MOVE);
+        pmove2.x = pad_bounds[0] + 30.0;
+        pmove2.y = pad_bounds[1] + 10.0;
+        pmove2.buttons = THING_BUTTON_MASK_PRIMARY;
+        assert_eq!(thing_host_push_input(host, &pdown), THING_OK);
+        assert_eq!(thing_host_push_input(host, &pmove1), THING_OK);
+        assert_eq!(thing_host_step(host, 2000, 400.0, 300.0, 1.0, &mut fv), THING_OK);
+        assert_eq!((*fv).outbound_len, 2, "Down + first Move should mint");
+        // Queue a second move while first Move is still in-flight (no result returned).
+        assert_eq!(thing_host_push_input(host, &pmove2), THING_OK);
+        assert_eq!(thing_host_step(host, 2100, 400.0, 300.0, 1.0, &mut fv), THING_OK);
+        assert_eq!((*fv).outbound_len, 0, "second Move coalesces while stream_timeout_ms=200 has not elapsed");
+        assert_eq!(thing_host_step(host, 2200, 400.0, 300.0, 1.0, &mut fv), THING_OK);
+        assert_eq!((*fv).outbound_len, 1, "pending Move must flush once stream_timeout_ms=200 expires");
 
         thing_host_destroy(host);
     }

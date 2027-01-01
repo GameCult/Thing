@@ -100,11 +100,69 @@ export interface EmbedCommand {
 }
 
 export const MAX_CACHED_PATHS = 4096;
+export const MAX_CACHED_GLYPH_BITMAPS = 2048;
+
+export interface GlyphBBox {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+}
+
+export interface OffscreenCanvasLike {
+  width: number;
+  height: number;
+  getContext(contextId: "2d"): {
+    fillStyle: string | CanvasGradientLike | CanvasPattern;
+    setTransform(a: number, b: number, c: number, d: number, e: number, f: number): void;
+    fill(path?: Path2DLike): void;
+  } | null;
+}
+
+export type OffscreenCanvasConstructor = new (width: number, height: number) => OffscreenCanvasLike;
+
+export interface GlyphBitmapEntry {
+  canvas: OffscreenCanvasLike;
+  offsetX: number;
+  offsetY: number;
+  logicalW: number;
+  logicalH: number;
+}
 
 export interface FontGlyphCache {
   upem: number;
   paths: Map<number, Path2DLike | null>;
   variedPaths: Map<string, Path2DLike | null>;
+  pathBboxes?: Map<number, GlyphBBox | null>;
+  variedPathBboxes?: Map<string, GlyphBBox | null>;
+}
+
+function parseSvgOutlineBBox(d: string): GlyphBBox | null {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let count = 0;
+  let expectX = true;
+  let curX = 0;
+  const re = /[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(d)) !== null) {
+    const val = Number(m[0]);
+    if (!Number.isFinite(val)) continue;
+    if (expectX) {
+      curX = val;
+      expectX = false;
+    } else {
+      if (curX < minX) minX = curX;
+      if (curX > maxX) maxX = curX;
+      if (val < minY) minY = val;
+      if (val > maxY) maxY = val;
+      count += 1;
+      expectX = true;
+    }
+  }
+  return count > 0 ? { minX, minY, maxX, maxY } : null;
 }
 
 function cacheGet<K, V>(map: Map<K, V>, key: K): V | undefined {
@@ -143,7 +201,9 @@ export interface PaintOptions<TImage extends ImageLike = HTMLImageElement> {
 
 export class PainterResources<TImage extends ImageLike = HTMLImageElement> {
   readonly glyphCache = new Map<number, FontGlyphCache>();
+  readonly glyphBitmapCache = new Map<string, GlyphBitmapEntry>();
   readonly imageCache = new Map<string, ImageCacheEntry<TImage>>();
+  offscreen2dSupported = true;
   private readonly decoder = new TextDecoder("utf-8");
 
   decodeString(bytes: Uint8Array, off: number, len: number): string {
@@ -153,6 +213,8 @@ export class PainterResources<TImage extends ImageLike = HTMLImageElement> {
 
   clear(): void {
     this.glyphCache.clear();
+    this.glyphBitmapCache.clear();
+    this.offscreen2dSupported = true;
     for (const entry of this.imageCache.values()) {
       entry.img.onload = null;
       entry.img.onerror = null;
@@ -670,6 +732,8 @@ export function paintFrame<TImage extends ImageLike = HTMLImageElement>(
   const axisValues = frame.axis_values();
   const bytes = frame.bytes();
 
+  let transformDepth = 0;
+
   for (let i = 0; i < count; i++) {
     const kind = opKinds[i];
     const dBase = i * 8;
@@ -849,9 +913,17 @@ export function paintFrame<TImage extends ImageLike = HTMLImageElement>(
         if (!fontEntry) {
           const upem = glyphs.font_upem(fontId);
           if (!(upem > 0)) break;
-          fontEntry = { upem, paths: new Map(), variedPaths: new Map() };
+          fontEntry = {
+            upem,
+            paths: new Map(),
+            variedPaths: new Map(),
+            pathBboxes: new Map(),
+            variedPathBboxes: new Map(),
+          };
           resources.glyphCache.set(fontId, fontEntry);
         }
+        const pathBboxes = fontEntry.pathBboxes ?? (fontEntry.pathBboxes = new Map());
+        const variedPathBboxes = fontEntry.variedPathBboxes ?? (fontEntry.variedPathBboxes = new Map());
 
         const ox = opFloats[fBase];
         const oy = opFloats[fBase + 1];
@@ -863,33 +935,94 @@ export function paintFrame<TImage extends ImageLike = HTMLImageElement>(
         const varKey = runTags && runVals ? axesCacheKey(runTags, runVals) : "";
 
         const hasShadow = applyShadow(ctx, shadowIdx, shadowFloats, shadowColors, dpr);
-        ctx.fillStyle = rgbaCss(paintData);
+        const colorCss = rgbaCss(paintData);
+        ctx.fillStyle = colorCss;
+
+        const offscreenCtor = (globalThis as unknown as { OffscreenCanvas?: OffscreenCanvasConstructor }).OffscreenCanvas ?? null;
+        const canUseBitmaps =
+          transformDepth === 0 &&
+          resources.offscreen2dSupported &&
+          typeof offscreenCtor === "function" &&
+          typeof ctx.drawImage === "function" &&
+          Number.isFinite(fontSize) &&
+          fontSize > 0 &&
+          Number.isFinite(dpr) &&
+          dpr > 0;
+        const colorHex = (paintData >>> 0).toString(16).padStart(8, "0");
 
         for (let g = 0; g < gLen; g++) {
           const idx = gOff + g;
           const glyphId = glyphIds[idx];
           let path: Path2DLike | null | undefined;
+          let bbox: GlyphBBox | null | undefined;
           if (axLen === 0) {
             path = cacheGet(fontEntry.paths, glyphId);
+            bbox = cacheGet(pathBboxes, glyphId);
             if (path === undefined) {
               const d = glyphs.glyph_outline(fontId, glyphId);
               path = d && d.length > 0 ? makePath(d) : null;
+              bbox = d && d.length > 0 ? parseSvgOutlineBBox(d) : null;
               cacheSet(fontEntry.paths, glyphId, path);
+              cacheSet(pathBboxes, glyphId, bbox);
             }
           } else {
             const cacheKey = `${varKey}:${glyphId}`;
             path = cacheGet(fontEntry.variedPaths, cacheKey);
+            bbox = cacheGet(variedPathBboxes, cacheKey);
             if (path === undefined) {
               const d = glyphs.glyph_outline_varied
                 ? glyphs.glyph_outline_varied(fontId, glyphId, runTags!, runVals!)
                 : glyphs.glyph_outline(fontId, glyphId);
               path = d && d.length > 0 ? makePath(d) : null;
+              bbox = d && d.length > 0 ? parseSvgOutlineBBox(d) : null;
               cacheSet(fontEntry.variedPaths, cacheKey, path);
+              cacheSet(variedPathBboxes, cacheKey, bbox);
             }
           }
           if (path !== null && path !== undefined) {
             const gx = glyphXy[idx * 2];
             const gy = glyphXy[idx * 2 + 1];
+            if (canUseBitmaps && resources.offscreen2dSupported && bbox !== null && bbox !== undefined) {
+              const bmpKey = `${fontId}:${varKey}:${glyphId}:${fontSize}:${colorHex}:${dpr}`;
+              let bmp = cacheGet(resources.glyphBitmapCache, bmpKey);
+              if (bmp === undefined) {
+                const devLeft = Math.floor(bbox.minX * scale * dpr) - 1;
+                const devTop = Math.floor(-bbox.maxY * scale * dpr) - 1;
+                const devRight = Math.ceil(bbox.maxX * scale * dpr) + 1;
+                const devBottom = Math.ceil(-bbox.minY * scale * dpr) + 1;
+                const bmpW = devRight - devLeft;
+                const bmpH = devBottom - devTop;
+                if (bmpW > 0 && bmpH > 0 && bmpW <= 2048 && bmpH <= 2048) {
+                  const off = new offscreenCtor!(bmpW, bmpH);
+                  const offCtx = off.getContext("2d");
+                  if (offCtx) {
+                    offCtx.setTransform(scale * dpr, 0, 0, -scale * dpr, -devLeft, -devTop);
+                    offCtx.fillStyle = colorCss;
+                    offCtx.fill(path);
+                    bmp = {
+                      canvas: off,
+                      offsetX: devLeft / dpr,
+                      offsetY: devTop / dpr,
+                      logicalW: bmpW / dpr,
+                      logicalH: bmpH / dpr,
+                    };
+                    cacheSet(resources.glyphBitmapCache, bmpKey, bmp, MAX_CACHED_GLYPH_BITMAPS);
+                  } else {
+                    resources.offscreen2dSupported = false;
+                  }
+                }
+              }
+              if (bmp !== undefined) {
+                ctx.drawImage(
+                  bmp.canvas as unknown as TImage,
+                  ox + gx + bmp.offsetX,
+                  oy + gy + bmp.offsetY,
+                  bmp.logicalW,
+                  bmp.logicalH,
+                );
+                continue;
+              }
+            }
             ctx.save();
             ctx.transform(scale, 0, 0, -scale, ox + gx, oy + gy);
             ctx.fill(path);
@@ -961,6 +1094,7 @@ export function paintFrame<TImage extends ImageLike = HTMLImageElement>(
         break;
       }
       case OP_TRANSFORM_PUSH: {
+        transformDepth += 1;
         ctx.save();
         ctx.transform(
           opFloats[fBase],
@@ -973,6 +1107,7 @@ export function paintFrame<TImage extends ImageLike = HTMLImageElement>(
         break;
       }
       case OP_TRANSFORM_POP: {
+        transformDepth = Math.max(0, transformDepth - 1);
         ctx.restore();
         break;
       }

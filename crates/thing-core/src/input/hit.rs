@@ -644,6 +644,9 @@ fn ancestor_interactive_handlers(
         let Some(laid_node) = laid.nodes.get(idx) else {
             break;
         };
+        if laid_node.max_scroll.is_some_and(|m| (m.0.is_finite() && m.0 > 0.0) || (m.1.is_finite() && m.1 > 0.0)) {
+            has_wheel = true;
+        }
         if let Some(node) = index.get(&laid_node.id).copied() {
             if node_on_pointer(node).is_some() {
                 has_pointer = true;
@@ -651,13 +654,118 @@ fn ancestor_interactive_handlers(
             if node_on_wheel(node).is_some() {
                 has_wheel = true;
             }
-            if has_pointer && has_wheel {
-                break;
-            }
+        }
+        if has_pointer && has_wheel {
+            break;
         }
         cur = laid_node.parent.map(|parent| parent as usize);
     }
     (has_pointer, has_wheel)
+}
+
+pub(super) struct ScrollbarHit {
+    pub(super) node: String,
+    pub(super) bar: crate::render::ScrollbarBar,
+    pub(super) on_thumb: bool,
+}
+
+pub(super) fn scrollbar_bar_for_node(
+    rendered: &Rendered,
+    laid: &LaidTree,
+    idx: usize,
+    scroll: &ScrollOffsets,
+    scrollbar_thickness: f32,
+    k: f32,
+    vertical: bool,
+) -> Option<crate::render::ScrollbarBar> {
+    let laid_node = laid.nodes.get(idx)?;
+    let (Some(padding), Some(max)) = (laid_node.clip, laid_node.max_scroll) else {
+        return None;
+    };
+    let placed = rendered.placed.iter().find(|p| p.laid_index == idx)?;
+    let padding_logical = Rect {
+        x: placed.rect.x + (padding.x - laid_node.rect.x) / k,
+        y: placed.rect.y + (padding.y - laid_node.rect.y) / k,
+        w: padding.w / k,
+        h: padding.h / k,
+    };
+    let geom = crate::render::scrollbar_geometry(
+        padding_logical,
+        (padding.w, padding.h),
+        max,
+        scroll.of(laid_node),
+        scrollbar_thickness,
+        k,
+    );
+    if vertical { geom.vertical } else { geom.horizontal }
+}
+
+pub(super) fn scrollbar_hit_at(
+    rendered: &Rendered,
+    laid: &LaidTree,
+    tree: &BoundTree,
+    scroll: &ScrollOffsets,
+    scrollbar_thickness: f32,
+    k: f32,
+    point: (f32, f32),
+    session: Option<&SessionOverlay>,
+) -> Option<ScrollbarHit> {
+    if !point.0.is_finite() || !point.1.is_finite() || !scrollbar_thickness.is_finite() || scrollbar_thickness <= 0.0 {
+        return None;
+    }
+    let index = tree.index();
+    let floor = modal_floor(laid, &index);
+    let ignored = session.is_none().then(|| tree.session_ids());
+    let start = match reach(rendered, laid, tree, &index, ignored.as_ref(), point, k)? {
+        Reach::Node(i) => i,
+        Reach::Scrim(_) => return None,
+    };
+    if let Some(session) = session
+        && !session.contains(laid, start)
+    {
+        return None;
+    }
+    let mut cur = Some(start);
+    while let Some(idx) = cur {
+        if idx < floor {
+            break;
+        }
+        let Some(laid_node) = laid.nodes.get(idx) else {
+            break;
+        };
+        if let (Some(padding), Some(max)) = (laid_node.clip, laid_node.max_scroll)
+            && ((max.0.is_finite() && max.0 > 0.0) || (max.1.is_finite() && max.1 > 0.0))
+            && let Some(placed) = rendered.placed.iter().find(|p| p.laid_index == idx)
+            && placed.visible.is_some_and(|vis| covers(vis, point, k))
+        {
+            let padding_logical = Rect {
+                x: placed.rect.x + (padding.x - laid_node.rect.x) / k,
+                y: placed.rect.y + (padding.y - laid_node.rect.y) / k,
+                w: padding.w / k,
+                h: padding.h / k,
+            };
+            let geom = crate::render::scrollbar_geometry(
+                padding_logical,
+                (padding.w, padding.h),
+                max,
+                scroll.of(laid_node),
+                scrollbar_thickness,
+                k,
+            );
+            for bar in [geom.horizontal, geom.vertical].into_iter().flatten() {
+                if covers(bar.track_rect, point, k) {
+                    let on_thumb = covers(bar.thumb_rect, point, k);
+                    return Some(ScrollbarHit {
+                        node: laid_node.id.clone(),
+                        bar,
+                        on_thumb,
+                    });
+                }
+            }
+        }
+        cur = laid_node.parent.map(|p| p as usize);
+    }
+    None
 }
 
 fn control_cursor(control: Control, node: &str, tree: &BoundTree, surface: &str, commands: &Commands) -> CursorShape {
@@ -703,16 +811,18 @@ pub(super) fn hints(
     let floor = modal_floor(laid, &index);
     let wants_keyboard = session.is_some()
         || floor > 0
-        || !tree.resolved().document().shortcuts.is_empty()
         || focus.is_some_and(|fv| fv.visible || matches!(index.get(fv.node).copied(), Some(Node::TextInput(_))));
 
-    let (point_has_pointer_handler, point_has_wheel) = if session.is_none() {
+    let (point_has_pointer_handler, point_has_wheel) = if let Some(session) = session {
+        let hits_session = point.is_some_and(|at| {
+            matches!(reach(rendered, laid, tree, &index, None, at, k), Some(Reach::Node(i)) if session.contains(laid, i))
+        });
+        (false, hits_session)
+    } else {
         match point.and_then(|at| reach(rendered, laid, tree, &index, Some(&tree.session_ids()), at, k)) {
             Some(Reach::Node(i)) => ancestor_interactive_handlers(laid, &index, i, floor),
             _ => (false, false),
         }
-    } else {
-        (false, false)
     };
 
     let wants_wheel = point_has_wheel;
@@ -729,7 +839,10 @@ pub(super) fn hints(
     let pressed_node = press.and_then(|p| match p {
         Press::Target(t) => Some(t.node.as_str()),
         Press::PendingDrag { source_node, .. } => Some(source_node.as_str()),
-        Press::Drag { node, .. } | Press::Select { node, .. } | Press::Pointer { node, .. } => Some(node.as_str()),
+        Press::Drag { node, .. }
+        | Press::Select { node, .. }
+        | Press::Pointer { node, .. }
+        | Press::Scrollbar { node, .. } => Some(node.as_str()),
         Press::SessionRow(row) => Some(row.as_str()),
         Press::ItemDrag { .. } => None,
     });
@@ -829,6 +942,7 @@ pub(super) fn hints(
                     CursorShape::Pointer
                 }
             }
+            Press::Scrollbar { .. } => CursorShape::Default,
         };
         (true, cursor)
     } else if let Some(session) = session {

@@ -77,6 +77,8 @@ pub(crate) struct Seen<'a> {
     pub(crate) scale: f32,
     /// The theme's body text size in logical px: what one wheel line is. A guess, unmeasured.
     pub(crate) line: f32,
+    /// Scrollbar thickness in logical px (`theme.scrollbar`).
+    pub(crate) scrollbar: f32,
 }
 
 impl Seen<'_> {
@@ -135,6 +137,15 @@ pub(super) enum Press {
         drag_cfg: DragConfig,
     },
     Drag { node: String, prior: Option<InputValue> },
+    Scrollbar {
+        node: String,
+        vertical: bool,
+        grab_offset: f32,
+        track_origin: f32,
+        track_span: f32,
+        thumb_span: f32,
+        max_scroll: f32,
+    },
     Select { node: String, anchor: u32 },
     SessionRow(String),
     Pointer {
@@ -161,6 +172,7 @@ impl Pointer {
             | Press::PendingDrag { .. }
             | Press::ItemDrag { .. }
             | Press::Drag { .. }
+            | Press::Scrollbar { .. }
             | Press::Select { .. }
             | Press::SessionRow(_) => Some(PointerButton::Primary),
         }
@@ -291,7 +303,10 @@ impl Input {
         match self.pointer.press.as_ref()? {
             Press::Target(t) => Some(t.node.as_str()),
             Press::PendingDrag { source_node, .. } => Some(source_node.as_str()),
-            Press::Drag { node, .. } | Press::Select { node, .. } | Press::Pointer { node, .. } => Some(node.as_str()),
+            Press::Drag { node, .. }
+            | Press::Scrollbar { node, .. }
+            | Press::Select { node, .. }
+            | Press::Pointer { node, .. } => Some(node.as_str()),
             Press::SessionRow(row) => Some(row.as_str()),
             Press::ItemDrag { .. } => None,
         }
@@ -475,7 +490,13 @@ impl Input {
                     commands.drop_pending_live(surface, &node, StreamKind::SliderScrub);
                 }
             }
-            Some(Press::PendingDrag { .. } | Press::ItemDrag { .. } | Press::Select { .. } | Press::SessionRow(_)) => {
+            Some(
+                Press::PendingDrag { .. }
+                | Press::ItemDrag { .. }
+                | Press::Scrollbar { .. }
+                | Press::Select { .. }
+                | Press::SessionRow(_),
+            ) => {
                 self.pointer.press = None;
             }
             _ => {}
@@ -624,6 +645,25 @@ impl Input {
             {
                 drafts.restore(&surface, &node, prior);
                 commands.drop_pending_live(&surface, &node, StreamKind::SliderScrub);
+            }
+        }
+        if let Some(Press::Scrollbar { node, vertical, max_scroll, .. }) = &mut self.pointer.press {
+            let laid_pos = laid.nodes.iter().position(|n| n.id == *node);
+            let valid_pos = laid_pos.filter(|&pos| {
+                pos >= floor
+                    && !hit::in_ignored_subtree(laid, &index, pos)
+                    && laid.nodes[pos].clip.is_some()
+                    && laid.nodes[pos].max_scroll.is_some_and(|m| {
+                        let axis = if *vertical { m.1 } else { m.0 };
+                        axis.is_finite() && axis > 0.0
+                    })
+            });
+            if let Some(pos) = valid_pos {
+                if let Some(max) = laid.nodes[pos].max_scroll {
+                    *max_scroll = if *vertical { max.1 } else { max.0 };
+                }
+            } else {
+                self.pointer.press = None;
             }
         }
         if let Some(Press::Pointer { node, command, .. }) = &self.pointer.press {
@@ -950,6 +990,51 @@ impl Input {
         }
 
         let index = seen.tree.index();
+        if button == PointerButton::Primary
+            && let Some(sb_hit) = hit::scrollbar_hit_at(
+                seen.rendered,
+                seen.laid,
+                seen.tree,
+                owners.scroll,
+                seen.scrollbar,
+                seen.k(),
+                at,
+                self.session.as_ref(),
+            )
+        {
+            let pointer_axis = if sb_hit.bar.vertical { at.1 } else { at.0 };
+            let grab_offset = if sb_hit.on_thumb {
+                pointer_axis - sb_hit.bar.thumb_origin
+            } else {
+                let g = sb_hit.bar.thumb_span * 0.5;
+                if let Some(laid_node) = seen.laid.nodes.iter().find(|n| n.id == sb_hit.node)
+                    && let Some(max) = laid_node.max_scroll
+                {
+                    let new_off = crate::render::scrollbar_drag_offset(
+                        pointer_axis,
+                        g,
+                        sb_hit.bar.track_origin,
+                        sb_hit.bar.track_span,
+                        sb_hit.bar.thumb_span,
+                        sb_hit.bar.max_scroll,
+                    );
+                    let cur = owners.scroll.of(laid_node);
+                    let next = if sb_hit.bar.vertical { (cur.0, new_off) } else { (new_off, cur.1) };
+                    owners.scroll.set(sb_hit.node.clone(), clamp(next, max));
+                }
+                g
+            };
+            self.pointer.press = Some(Press::Scrollbar {
+                node: sb_hit.node,
+                vertical: sb_hit.bar.vertical,
+                grab_offset,
+                track_origin: sb_hit.bar.track_origin,
+                track_span: sb_hit.bar.track_span,
+                thumb_span: sb_hit.bar.thumb_span,
+                max_scroll: sb_hit.bar.max_scroll,
+            });
+            return said;
+        }
         if let Some(session) = &mut self.session {
             if let Some(Reach::Node(i)) = reach(seen.rendered, seen.laid, seen.tree, &index, None, at, seen.k())
                 && session.contains(seen.laid, i)
@@ -1278,6 +1363,40 @@ impl Input {
                     }
                 }
             }
+            Some(Press::Scrollbar { node, vertical, grab_offset, track_origin, track_span, thumb_span, max_scroll }) => {
+                if let Some(idx) = seen.laid.nodes.iter().position(|n| &n.id == node) {
+                    if let Some(bar) = hit::scrollbar_bar_for_node(
+                        seen.rendered,
+                        seen.laid,
+                        idx,
+                        owners.scroll,
+                        seen.scrollbar,
+                        seen.k(),
+                        *vertical,
+                    ) {
+                        *track_origin = bar.track_origin;
+                        *track_span = bar.track_span;
+                        *thumb_span = bar.thumb_span;
+                        *max_scroll = bar.max_scroll;
+                    }
+                    let laid_node = &seen.laid.nodes[idx];
+                    if let Some(max) = laid_node.max_scroll {
+                        let pointer_axis = if *vertical { at.1 } else { at.0 };
+                        let new_off = crate::render::scrollbar_drag_offset(
+                            pointer_axis,
+                            *grab_offset,
+                            *track_origin,
+                            *track_span,
+                            *thumb_span,
+                            *max_scroll,
+                        );
+                        let cur = owners.scroll.of(laid_node);
+                        let next = if *vertical { (cur.0, new_off) } else { (new_off, cur.1) };
+                        owners.scroll.set(node.clone(), clamp(next, max));
+                    }
+                }
+                return Vec::new();
+            }
             Some(Press::Select { node, anchor }) => {
                 if self.session.is_none()
                     && self.focus.node() == Some(node)
@@ -1401,7 +1520,11 @@ impl Input {
             return Vec::new();
         }
         let activation = match self.pointer.press.take() {
-            None | Some(Press::Select { .. }) | Some(Press::Pointer { .. }) | Some(Press::ItemDrag { .. }) => {
+            None
+            | Some(Press::Select { .. })
+            | Some(Press::Pointer { .. })
+            | Some(Press::ItemDrag { .. })
+            | Some(Press::Scrollbar { .. }) => {
                 return Vec::new();
             }
             Some(Press::PendingDrag { button_target: Some(pressed), .. }) => {

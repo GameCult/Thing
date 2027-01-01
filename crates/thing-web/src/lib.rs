@@ -144,6 +144,10 @@ pub const KEY_PAGE_DOWN: u32 = 13;
 pub const KEY_INSERT: u32 = 14;
 pub const KEY_F: u32 = 15;
 
+pub const STYLE_FLAG_BOLD: u8 = 1;
+pub const STYLE_FLAG_ITALIC: u8 = 2;
+pub const STYLE_FLAG_UNDERLINE: u8 = 4;
+
 #[derive(Clone)]
 struct SharedMeasure(Arc<Mutex<WebMeasure>>);
 
@@ -566,17 +570,26 @@ fn build_theme(
         } else {
             None
         };
-        let _ = style_flags[i];
+        let flags = style_flags[i];
+        let mut axes = Vec::new();
+        if (flags & STYLE_FLAG_BOLD) != 0 {
+            axes.push(FontAxis { tag: FontTag::WGHT, value: 700.0 });
+        }
+        if (flags & STYLE_FLAG_ITALIC) != 0 {
+            axes.push(FontAxis { tag: FontTag(*b"ital"), value: 1.0 });
+            axes.push(FontAxis { tag: FontTag::SLNT, value: -10.0 });
+        }
         theme.text.insert(
             s_names[i].to_owned(),
             TextStyle {
                 color: unpack_rgba(style_rgba[i]),
                 font,
                 size,
-                axes: Vec::new(),
+                axes,
                 features: Vec::new(),
                 palette: None,
                 shadow: None,
+                underline: (flags & STYLE_FLAG_UNDERLINE) != 0,
             },
         );
     }
@@ -948,6 +961,8 @@ impl WebFrame {
 pub struct WebHost {
     client: String,
     timeout_ms: u32,
+    text_change_debounce_ms: u32,
+    stream_timeout_ms: u32,
     core: Core,
     measure: SharedMeasure,
     theme: Theme,
@@ -970,6 +985,8 @@ impl WebHost {
         Self {
             client,
             timeout_ms,
+            text_change_debounce_ms: 0,
+            stream_timeout_ms: 0,
             core,
             measure,
             theme,
@@ -978,6 +995,16 @@ impl WebHost {
             pending: Vec::new(),
             glyphs: GlyphCache::default(),
         }
+    }
+
+    pub fn set_text_change_debounce_ms(&mut self, ms: u32) {
+        self.text_change_debounce_ms = ms;
+        self.core.set_text_change_debounce_ms(ms);
+    }
+
+    pub fn set_stream_timeout_ms(&mut self, ms: u32) {
+        self.stream_timeout_ms = ms;
+        self.core.set_stream_timeout_ms(ms);
     }
 
     pub fn register_font(
@@ -1093,6 +1120,10 @@ impl WebHost {
         let mut config = Config::new(self.client.clone());
         if self.timeout_ms > 0 {
             config.invocation_timeout_ms = self.timeout_ms;
+        }
+        config.text_change_debounce_ms = self.text_change_debounce_ms;
+        if self.stream_timeout_ms > 0 {
+            config.stream_timeout_ms = self.stream_timeout_ms;
         }
         let mut core = Core::new(config, Box::new(self.measure.clone()));
         core.set_theme(self.theme.clone());
@@ -1705,6 +1736,14 @@ impl ThingWeb {
         self.0
             .set_font_fallback(font_ids, inherit_axes)
             .map_err(|e| JsError::new(&e))
+    }
+
+    pub fn set_text_change_debounce_ms(&mut self, ms: u32) {
+        self.0.set_text_change_debounce_ms(ms);
+    }
+
+    pub fn set_stream_timeout_ms(&mut self, ms: u32) {
+        self.0.set_stream_timeout_ms(ms);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3788,5 +3827,143 @@ mod tests {
         assert_eq!(d[5], 0, "expanded stroke OP_PATH must emit has_stroke == 0");
         assert_eq!(frame.stop_colors.len(), 2);
         assert_eq!(frame.stop_offsets, vec![0.0, 1.0]);
+    }
+
+    #[test]
+    fn build_theme_wires_bold_italic_underline_and_timing_setters_persist_across_reset() {
+        let font_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../Resources/Fonts/UbuntuSans[wdth,wght].ttf");
+        let font_bytes = std::fs::read(&font_path).unwrap();
+
+        let theme = build_theme(
+            6.0,
+            "",
+            &[],
+            "fancy",
+            &[0x112233ff],
+            &[0],
+            &[18.0],
+            &[STYLE_FLAG_BOLD | STYLE_FLAG_ITALIC | STYLE_FLAG_UNDERLINE],
+        )
+        .expect("build_theme succeeds");
+        let fancy = theme.text.get("fancy").expect("fancy style");
+        assert!(fancy.underline);
+        assert_eq!(
+            fancy.axes,
+            vec![
+                FontAxis { tag: FontTag::WGHT, value: 700.0 },
+                FontAxis { tag: FontTag(*b"ital"), value: 1.0 },
+                FontAxis { tag: FontTag::SLNT, value: -10.0 },
+            ]
+        );
+
+        let mut host = WebHost::new("renderer.web", 15_000);
+        let fid = host.register_font(font_bytes, 400.0, 100.0, 0.0).unwrap();
+        assert_eq!(fid, 0);
+        host.set_theme(theme);
+        host.set_text_change_debounce_ms(125);
+        host.set_stream_timeout_ms(225);
+
+        let doc = SurfaceDocument {
+            provider_id: String::from("ygg.dash"),
+            label: Segment::try_new("theme_h5a").unwrap(),
+            version: Version::try_new(1).unwrap(),
+            title: "Theme H5a".into(),
+            commands: vec![
+                CommandDecl {
+                    id: "changed".into(),
+                    payload_schema: "gamecult.thing3.test.changed.v1".into(),
+                    captures: vec![build::nid("ti")],
+                    confirm: None,
+                },
+                CommandDecl {
+                    id: "submit".into(),
+                    payload_schema: "gamecult.thing3.test.submit.v1".into(),
+                    captures: vec![build::nid("ti")],
+                    confirm: None,
+                },
+            ],
+            root: Node::Box(BoxNode {
+                common: build::common("root"),
+                style: build::style(),
+                paint: build::plain_paint(),
+                role: Role::Region,
+                children: vec![
+                    Node::Text(thing_contract::TextNode {
+                        common: build::common("lbl"),
+                        content: build::lit_text("Hello"),
+                        style_token: "fancy".into(),
+                        wrap: false,
+                        max_lines: None,
+                        selectable: false,
+                        axes: vec![],
+                        features: vec![],
+                        palette: None,
+                        ellipsis: None,
+                    }),
+                    Node::TextInput(thing_contract::TextInputNode {
+                        common: build::common("ti"),
+                        input_kind: thing_contract::InputKind::Text,
+                        placeholder: build::lit_text(""),
+                        initial: build::lit_text("a"),
+                        multiline: false,
+                        submit: build::command("submit"),
+                        on_change: Some(build::command("changed")),
+                    }),
+                ],
+                on_pointer: None,
+                on_wheel: None,
+                tooltip_node: None,
+            }),
+            shortcuts: vec![],
+            styles: None,
+        };
+        let (key, payload) = wire::encode_surface(&doc).unwrap();
+        let admit_bytes = ws::encode(&ws::Frame::AdmitContract {
+            provider_id: "ygg.dash".into(),
+            schema_name: SurfaceDocument::SCHEMA_NAME.into(),
+            record_key: key.clone(),
+            stored_at: store::PINNED_CLOCK.into(),
+            payload,
+        })
+        .unwrap();
+        host.apply_ws_frame(&admit_bytes).unwrap();
+        host.show_surface_key(&key).unwrap();
+
+        let frame = host.frame(1000, 400.0, 200.0, 1.0).unwrap();
+        assert!(frame.op_kinds.contains(&OP_TEXT));
+        assert!(
+            frame.axis_tags.contains(&FontTag::WGHT.to_be_u32())
+                && frame.axis_tags.contains(&FontTag::SLNT.to_be_u32()),
+            "bold + italic style flags must emit wght & slnt axes in WebFrame"
+        );
+        // Verify underline 1px FillRect with 0x112233ff was emitted.
+        assert!(
+            (0..frame.op_kinds.len()).any(|i| {
+                frame.op_kinds[i] == OP_FILL_RECT && frame.op_data[i * 8 + 1] == 0x112233ff
+            }),
+            "underline style flag must emit FillRect with text color"
+        );
+
+        // Reset store (reconnect) preserves debounce setting!
+        host.reset_store();
+        host.apply_ws_frame(&admit_bytes).unwrap();
+        host.show_surface_key(&key).unwrap();
+        let after_reset = host.frame(2000, 400.0, 200.0, 1.0).unwrap();
+        let ti_idx = (0..after_reset.op_kinds.len())
+            .find(|&i| after_reset.op_kinds[i] == OP_STROKE_RECT)
+            .expect("expected TextInput OP_STROKE_RECT");
+        let ti_f = ti_idx * 9;
+        let ti_x = after_reset.op_floats[ti_f] + 4.0;
+        let ti_y = after_reset.op_floats[ti_f + 1] + 4.0;
+        host.push_pointer_down(ti_x, ti_y, BUTTON_PRIMARY, 0).unwrap();
+        host.push_pointer_up(ti_x, ti_y, BUTTON_PRIMARY, 0).unwrap();
+        host.push_text("b".into());
+        let debounced = host.frame(2000, 400.0, 200.0, 1.0).unwrap();
+        assert_eq!(debounced.outbound_spans.len(), 0);
+        assert!(debounced.has_next_wake);
+        assert_eq!(debounced.next_wake_ms, 2125);
+        let fired = host.frame(2125, 400.0, 200.0, 1.0).unwrap();
+        assert_eq!(fired.outbound_spans.len(), 2);
     }
 }

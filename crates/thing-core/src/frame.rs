@@ -14,7 +14,7 @@ use crate::input::{Drafts, ImeRequest, Input, InputEvent, Owners, PointerButton,
 pub use crate::input::{ActiveDrag, CursorShape, HostHints, TOOLTIP_DELAY_MS};
 use crate::layout::{LaidTree, LayoutError, LayoutFrame, Measure, layout};
 use crate::port::{Address, Change, IdSource, Interest, Ledger, Lookup, StatePort};
-use crate::render::{RenderInput, RenderIr, Rendered, ScrollOffsets, Session, device_scale, render};
+use crate::render::{RenderInput, RenderIr, Rendered, ScrollOffsets, Session, TooltipView, device_scale, render};
 use crate::resolve::{Limits, Resolver};
 use crate::theme::Theme;
 use crate::time::Timestamp;
@@ -86,6 +86,15 @@ pub struct FrameOutput {
     pub clipboard: Option<String>,
 }
 
+struct TooltipLayoutCache {
+    surface_key: String,
+    node_id: String,
+    viewport: (f32, f32),
+    scale: f32,
+    bound_generation: u64,
+    laid: LaidTree,
+}
+
 pub struct Core {
     measure: Box<dyn Measure>,
     resolver: Resolver,
@@ -114,6 +123,9 @@ pub struct Core {
     layout_dirty: bool,
     reconcile_dirty: bool,
     layout_count: u64,
+    tooltip_layout_count: u64,
+    bound_generation: u64,
+    tooltip_cache: Option<TooltipLayoutCache>,
     /// Whether the most recent `draw` actually rendered commands (false on `LayoutError::Frame`,
     /// where `last` is still kept as fallback for a subsequent `LayoutError::OutOfRange`).
     last_drawn: bool,
@@ -146,6 +158,9 @@ impl Core {
             layout_dirty: true,
             reconcile_dirty: true,
             layout_count: 0,
+            tooltip_layout_count: 0,
+            bound_generation: 0,
+            tooltip_cache: None,
             last_drawn: false,
         }
     }
@@ -155,12 +170,29 @@ impl Core {
         self.layout_count
     }
 
+    /// Number of `tooltip_node` Taffy layout passes executed across the lifetime of this `Core`.
+    pub fn tooltip_layout_count(&self) -> u64 {
+        self.tooltip_layout_count
+    }
+
+    /// Configure the debounce window (in ms) for `TextInputNode.on_change` live-value callbacks.
+    pub fn set_text_change_debounce_ms(&mut self, ms: u32) {
+        self.commands.set_text_change_debounce_ms(ms);
+    }
+
+    /// Configure the coalesced stream timeout (in ms) for `PointerMove`, `Wheel`, and live values (`0` = default `500` ms).
+    pub fn set_stream_timeout_ms(&mut self, ms: u32) {
+        self.commands.set_stream_timeout_ms(if ms == 0 { 500 } else { ms });
+    }
+
     /// Replace the active theme and forward it to the text measure so render colours and text
     /// metrics share one commit path.
     pub fn set_theme(&mut self, theme: Theme) {
         self.theme = theme;
         self.measure.set_theme(&self.theme);
         self.layout_dirty = true;
+        self.bound_generation = self.bound_generation.wrapping_add(1);
+        self.tooltip_cache = None;
     }
 
     /// Name the one surface displayed. It takes effect at the next frame.
@@ -343,6 +375,7 @@ impl Core {
                         rebound |= !bound.dirty.is_empty();
                         if self.shown.as_ref().is_some_and(|s| s.key.as_str() == key) {
                             self.layout_dirty = true;
+                            self.bound_generation = self.bound_generation.wrapping_add(1);
                         }
                         diagnostics.extend(bound.diagnostics);
                     }
@@ -356,6 +389,8 @@ impl Core {
                         self.input.clear_visual_state();
                         self.scroll = ScrollOffsets::default();
                         self.layout_dirty = true;
+                        self.bound_generation = self.bound_generation.wrapping_add(1);
+                        self.tooltip_cache = None;
                     }
                     self.drafts.retain(&key, &HashSet::new());
                 }
@@ -365,9 +400,11 @@ impl Core {
             if let Some(shown) = &self.shown {
                 if applied.needs_layout.contains(shown.key.as_str()) {
                     self.layout_dirty = true;
+                    self.bound_generation = self.bound_generation.wrapping_add(1);
                 }
                 if applied.dirty.contains_key(shown.key.as_str()) {
                     self.reconcile_dirty = true;
+                    self.bound_generation = self.bound_generation.wrapping_add(1);
                 }
             }
             diagnostics.extend(applied.diagnostics);
@@ -481,7 +518,7 @@ impl Core {
         let (Some(shown), Some((drawn_tree, laid, rendered))) = (&self.shown, &self.last) else { return (said, clipboard) };
         let Some(tree) = drawn_tree.as_ref().or_else(|| self.binder.tree(shown.key.as_str())) else { return (said, clipboard) };
         let line = self.body_line();
-        let seen = Seen { rendered, laid, tree, scale, line };
+        let seen = Seen { rendered, laid, tree, scale, line, scrollbar: self.theme.scrollbar };
         let mut owners = Owners {
             commands: &mut self.commands,
             drafts: &mut self.drafts,
@@ -536,6 +573,8 @@ impl Core {
             self.last_viewport = None;
             self.last_session = None;
             self.layout_dirty = true;
+            self.bound_generation = self.bound_generation.wrapping_add(1);
+            self.tooltip_cache = None;
             self.last_drawn = false;
         }
         if let Some(new) = self.wanted.clone() {
@@ -653,7 +692,48 @@ impl Core {
 
         let active = drawn_tree.as_ref().unwrap_or(bound);
         let states = self.commands.view(address.key.as_str());
-        let tooltip = self.input.active_tooltip(active, now);
+        let mut tooltip = self.input.active_tooltip(active, now);
+        let surface_key = address.key.as_str();
+        if let Some(TooltipView::Node { anchor, node }) = tooltip {
+            let cache_hit = self.tooltip_cache.as_ref().is_some_and(|c| {
+                c.surface_key == surface_key
+                    && c.node_id == anchor
+                    && c.viewport.0.to_bits() == viewport.0.to_bits()
+                    && c.viewport.1.to_bits() == viewport.1.to_bits()
+                    && c.scale.to_bits() == scale.to_bits()
+                    && c.bound_generation == self.bound_generation
+            });
+            if !cache_hit {
+                self.tooltip_layout_count += 1;
+                let frame = LayoutFrame { viewport, scale };
+                match crate::layout::layout_tooltip(active, node, &frame, self.measure.as_mut()) {
+                    Ok(tip_laid) => {
+                        self.tooltip_cache = Some(TooltipLayoutCache {
+                            surface_key: surface_key.to_string(),
+                            node_id: anchor.to_string(),
+                            viewport,
+                            scale,
+                            bound_generation: self.bound_generation,
+                            laid: tip_laid,
+                        });
+                    }
+                    Err(LayoutError::OutOfRange(diag)) => {
+                        diagnostics.push(diag);
+                        self.tooltip_cache = None;
+                        tooltip = None;
+                    }
+                    Err(LayoutError::Frame(_)) => {
+                        self.tooltip_cache = None;
+                        tooltip = None;
+                    }
+                }
+            }
+        }
+        let tooltip_laid = if matches!(tooltip, Some(TooltipView::Node { .. })) {
+            self.tooltip_cache.as_ref().map(|c| &c.laid)
+        } else {
+            None
+        };
         let session = Session::new(&self.drafts, &states)
             .with_focus(self.input.focus_view())
             .with_hovered(self.input.hovered_nodes())
@@ -661,6 +741,7 @@ impl Core {
             .with_dragging(self.input.dragging_node())
             .with_pressed(self.input.pressed_node())
             .with_tooltip(tooltip)
+            .with_tooltip_laid(tooltip_laid)
             .with_drag_ghost(self.input.drag_ghost_view());
         let input = RenderInput { scale, viewport, scroll: &self.scroll, theme: &self.theme, session };
         let mut rendered = render(active, &laid, &input, self.measure.as_mut());
@@ -675,6 +756,7 @@ impl Core {
                     .with_dragging(self.input.dragging_node())
                     .with_pressed(self.input.pressed_node())
                     .with_tooltip(tooltip)
+                    .with_tooltip_laid(tooltip_laid)
                     .with_drag_ghost(self.input.drag_ghost_view());
                 let input = RenderInput { scale, viewport, scroll: &self.scroll, theme: &self.theme, session };
                 rendered = render(active, &laid, &input, self.measure.as_mut());
@@ -696,6 +778,7 @@ impl Core {
                 .with_dragging(self.input.dragging_node())
                 .with_pressed(self.input.pressed_node())
                 .with_tooltip(tooltip)
+                .with_tooltip_laid(tooltip_laid)
                 .with_drag_ghost(self.input.drag_ghost_view());
             let input = RenderInput { scale, viewport, scroll: &self.scroll, theme: &self.theme, session };
             rendered = render(active, &laid, &input, self.measure.as_mut());

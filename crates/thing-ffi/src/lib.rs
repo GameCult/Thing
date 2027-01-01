@@ -415,6 +415,8 @@ pub struct ThingHostConfig {
     pub client_len: u32,
     pub timeout_ms: u32,
     pub atlas: ThingAtlasConfig,
+    pub text_change_debounce_ms: u32,
+    pub stream_timeout_ms: u32,
 }
 
 impl Default for ThingHostConfig {
@@ -424,6 +426,8 @@ impl Default for ThingHostConfig {
             client_len: 0,
             timeout_ms: 0,
             atlas: ThingAtlasConfig::default(),
+            text_change_debounce_ms: 0,
+            stream_timeout_ms: 0,
         }
     }
 }
@@ -1284,7 +1288,13 @@ enum RunCompileError {
 }
 
 impl ThingHost {
-    fn new(client: String, timeout_ms: u32, atlas_cfg: AtlasConfig) -> Result<Self, FfiError> {
+    fn new(
+        client: String,
+        timeout_ms: u32,
+        text_change_debounce_ms: u32,
+        stream_timeout_ms: u32,
+        atlas_cfg: AtlasConfig,
+    ) -> Result<Self, FfiError> {
         let encoder = HbGpuEncoder::new()
             .map_err(|err| FfiError::Internal(format!("HbGpuEncoder::new failed: {err:?}")))?;
         let atlas = HbGpuAtlas::new(atlas_cfg)
@@ -1292,6 +1302,10 @@ impl ThingHost {
         let mut config = Config::new(client);
         if timeout_ms > 0 {
             config.invocation_timeout_ms = timeout_ms;
+        }
+        config.text_change_debounce_ms = text_change_debounce_ms;
+        if stream_timeout_ms > 0 {
+            config.stream_timeout_ms = stream_timeout_ms;
         }
         let core = Core::new(config, Box::new(HbGpuMeasure::new()));
         Ok(Self {
@@ -1700,7 +1714,13 @@ pub unsafe extern "C" fn thing_host_create(
         let cfg = unsafe { &*config };
         let client = unsafe { utf8_from_raw(cfg.client_ptr, cfg.client_len, "client_ptr is null")? }.to_string();
         let atlas_cfg = decode_atlas_config(&cfg.atlas)?;
-        let host = Box::new(ThingHost::new(client, cfg.timeout_ms, atlas_cfg)?);
+        let host = Box::new(ThingHost::new(
+            client,
+            cfg.timeout_ms,
+            cfg.text_change_debounce_ms,
+            cfg.stream_timeout_ms,
+            atlas_cfg,
+        )?);
         // SAFETY: Non-null `out_host` checked above.
         unsafe { *out_host = Box::into_raw(host) };
         Ok::<(), FfiError>(())
@@ -1904,13 +1924,20 @@ pub unsafe extern "C" fn thing_host_set_theme(
                 let raw_axes = unsafe {
                     slice_from_raw(s.axes_ptr, s.axes_len, "theme style axes_ptr is null")?
                 };
-                let axes: Vec<FontAxis> = raw_axes
+                let mut axes: Vec<FontAxis> = raw_axes
                     .iter()
                     .map(|a| FontAxis {
                         tag: u32_to_font_tag(a.tag),
                         value: a.value,
                     })
                     .collect();
+                if s.bold != 0 && !axes.iter().any(|a| a.tag.0 == *b"wght") {
+                    axes.push(FontAxis { tag: FontTag::WGHT, value: 700.0 });
+                }
+                if s.italic != 0 && !axes.iter().any(|a| a.tag.0 == *b"ital" || a.tag.0 == *b"slnt") {
+                    axes.push(FontAxis { tag: FontTag(*b"ital"), value: 1.0 });
+                    axes.push(FontAxis { tag: FontTag::SLNT, value: -10.0 });
+                }
                 let _ = QuantizedAxes::from_axes(&axes)
                     .map_err(|err| FfiError::InvalidArg(err.to_string()))?;
 
@@ -1952,7 +1979,6 @@ pub unsafe extern "C" fn thing_host_set_theme(
                     None
                 };
 
-                let _ = (s.bold, s.italic, s.underline);
                 theme.text.insert(
                     name.to_string(),
                     TextStyle {
@@ -1963,6 +1989,7 @@ pub unsafe extern "C" fn thing_host_set_theme(
                         features,
                         palette,
                         shadow,
+                        underline: s.underline != 0,
                     },
                 );
             }
@@ -2731,6 +2758,8 @@ mod tests {
         let mut host = ThingHost::new(
             "test".into(),
             1000,
+            0,
+            0,
             AtlasConfig {
                 total_texels: 1024,
                 persistent_texels: 768,

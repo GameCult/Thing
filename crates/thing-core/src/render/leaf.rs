@@ -7,13 +7,13 @@ use std::borrow::Cow;
 use thing_contract::{ButtonNode, Channel, ImageFit, ImageNode, Rgba, SelectNode, SliderNode, TextInputNode, ToggleNode};
 
 use super::{MergedOverride, Painter};
-use super::ir::{CornerRadii, DropShadow, FillPaint, IrIndex, IrSpan, RenderOp, TextRunRef};
+use super::ir::{CornerRadii, DropShadow, FillPaint, IrIndex, IrSpan, PathOp, RenderOp, TextRunRef};
 use crate::bind::{Bound, Field};
 use crate::diagnostic::{Code, Diagnostic};
 use crate::input::drafts::current;
 use crate::input::{caret, edit};
 use crate::layout::{
-    FontAxis, FontFeature, LaidControl, Measure, Rect, Run, TextRequest, merge_axes_slice,
+    FontAxis, FontFeature, LaidControl, Measure, Rect, Run, TextLine, TextRequest, merge_axes_slice,
 };
 
 /// Where an Image lands inside `rect` for an extent of `(w, h)` asset px (1 asset px = 1 logical
@@ -79,6 +79,63 @@ impl<'a> Painter<'a, '_> {
         });
     }
 
+    fn push_underline_for_line(
+        &mut self,
+        line: &TextLine,
+        fallback_size: f32,
+        origin: (f32, f32),
+        color: Rgba,
+    ) {
+        if line.height <= 0.0 || !line.height.is_finite() {
+            return;
+        }
+        let mut size = fallback_size;
+        let mut baseline = None::<f32>;
+        let mut glyph_min_x = f32::INFINITY;
+        let mut glyph_max_x = f32::NEG_INFINITY;
+        for run in &line.runs {
+            let Run::Glyphs { size: run_size, glyphs, .. } = run;
+            if *run_size > 0.0 && run_size.is_finite() {
+                size = *run_size;
+            }
+            for g in glyphs {
+                if baseline.is_none() && g.y.is_finite() && g.y > 0.0 {
+                    baseline = Some(g.y);
+                }
+                if g.x.is_finite() {
+                    glyph_min_x = glyph_min_x.min(g.x);
+                    glyph_max_x = glyph_max_x.max(g.x + size * 0.5);
+                }
+            }
+        }
+        let mut span_min_x = f32::INFINITY;
+        let mut span_max_x = f32::NEG_INFINITY;
+        for s in &line.spans {
+            if s.x_min.is_finite() && s.x_max.is_finite() && s.x_max > s.x_min {
+                span_min_x = span_min_x.min(s.x_min);
+                span_max_x = span_max_x.max(s.x_max);
+            }
+        }
+        let (x_min, x_max) = if span_max_x > span_min_x {
+            (span_min_x, span_max_x)
+        } else if glyph_max_x > glyph_min_x {
+            (glyph_min_x, glyph_max_x)
+        } else {
+            return;
+        };
+        let baseline = baseline.unwrap_or(size * 0.8).clamp(0.0, line.height);
+        let thickness = 1.0_f32.min(line.height);
+        let raw_y = baseline + (size * 0.12).max(1.0);
+        let max_y = (line.height - thickness).max(0.0);
+        let rel_y = raw_y.clamp(0.0, max_y);
+        self.out.ir.push_op(RenderOp::FillRect {
+            rect: Rect { x: origin.0 + x_min, y: origin.1 + rel_y, w: x_max - x_min, h: thickness },
+            radii: CornerRadii::ZERO,
+            fill: FillPaint::Solid(color),
+            shadow: None,
+        });
+    }
+
     /// The lines of `content` the engine breaks at `at.w`, those that end within `room` of the top.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn draw_text(
@@ -101,10 +158,11 @@ impl<'a> Painter<'a, '_> {
         if had_invalid {
             self.style_invalid(id, "text");
         }
-        let (base_color, style_axes, style_palette, shadow_opt) = match self.input.theme.text.get(token) {
-            Some(style) => (style.color, style.axes.clone(), style.palette, style.shadow),
-            None => (self.fault(id, token), Vec::new(), None, None),
-        };
+        let (base_color, style_size, style_axes, style_palette, shadow_opt, underline) =
+            match self.input.theme.text.get(token) {
+                Some(style) => (style.color, style.size, style.axes.clone(), style.palette, style.shadow, style.underline),
+                None => (self.fault(id, token), 16.0, Vec::new(), None, None, false),
+            };
         let color = override_color.unwrap_or(base_color);
         let axes_vec = merge_axes_slice(&style_axes, node_axes);
         let palette = node_palette.or(style_palette);
@@ -115,7 +173,7 @@ impl<'a> Painter<'a, '_> {
             wrap,
             max_lines,
             ellipsis,
-            geometry: false,
+            geometry: underline,
             axes: node_axes,
             features: node_features,
         };
@@ -124,6 +182,14 @@ impl<'a> Painter<'a, '_> {
         for line in text.text(&request, at.w).lines.into_iter().filter(|line| line.y + line.height <= room) {
             let shadow = *shadow_idx.get_or_insert_with(|| shadow_opt.map(|s| self.out.ir.push_shadow(s)));
             let origin = (at.x, at.y + line.y);
+            let underline_line = underline.then(|| TextLine {
+                y: line.y,
+                height: line.height,
+                runs: line.runs.clone(),
+                source: line.source,
+                stops: Vec::new(),
+                spans: line.spans,
+            });
             for run in line.runs {
                 let primary_axes = if matches!(&run, Run::Glyphs { axes: None, .. }) {
                     *axes_span.get_or_insert_with(|| self.out.ir.push_axes(&axes_vec))
@@ -132,6 +198,9 @@ impl<'a> Painter<'a, '_> {
                 };
                 let run_ref = self.push_run(run, primary_axes, palette);
                 self.out.ir.push_op(RenderOp::Text { origin, run: run_ref, color, shadow });
+            }
+            if let Some(ref ul) = underline_line {
+                self.push_underline_for_line(ul, style_size, origin, color);
             }
         }
     }
@@ -260,11 +329,20 @@ impl<'a> Painter<'a, '_> {
         let id = &n.common.id;
         let inner = control.content;
         let border = self.named(id, "thing.control.border");
-        self.paint_control_chrome(id, rect, CornerRadii::ZERO, None, Some((FillPaint::Solid(border), 1.0)), class_base, merged);
+        let track_radii = CornerRadii::uniform((rect.h * 0.5).min(rect.w * 0.5).max(0.0));
+        self.paint_control_chrome(id, rect, track_radii, None, Some((FillPaint::Solid(border), 1.0)), class_base, merged);
         let side = inner.h.min(inner.w / 2.0).max(0.0);
         let checked = self.flag(id, Field::Checked) == Some(true);
         let x = if checked { inner.x + inner.w - side } else { inner.x };
-        self.fill(id, Rect { x, y: inner.y + (inner.h - side) / 2.0, w: side, h: side }, "thing.control.accent");
+        let thumb_rect = Rect { x, y: inner.y + (inner.h - side) / 2.0, w: side, h: side };
+        let thumb_radii = CornerRadii::uniform((thumb_rect.h * 0.5).min(thumb_rect.w * 0.5).max(0.0));
+        let accent = self.named(id, "thing.control.accent");
+        self.out.ir.push_op(RenderOp::FillRect {
+            rect: thumb_rect,
+            radii: thumb_radii,
+            fill: FillPaint::Solid(accent),
+            shadow: None,
+        });
     }
 
     pub(super) fn slider(
@@ -283,7 +361,15 @@ impl<'a> Painter<'a, '_> {
             self.paint_control_chrome(id, rect, CornerRadii::ZERO, None, None, class_base, merged);
         }
         let thickness = rect.h / 4.0;
-        self.fill(id, Rect { x: rect.x, y: rect.y + (rect.h - thickness) / 2.0, w: rect.w, h: thickness }, "thing.control.border");
+        let track_rect = Rect { x: rect.x, y: rect.y + (rect.h - thickness) / 2.0, w: rect.w, h: thickness };
+        let track_radii = CornerRadii::uniform((track_rect.h * 0.5).min(track_rect.w * 0.5).max(0.0));
+        let border = self.named(id, "thing.control.border");
+        self.out.ir.push_op(RenderOp::FillRect {
+            rect: track_rect,
+            radii: track_radii,
+            fill: FillPaint::Solid(border),
+            shadow: None,
+        });
         let min = n.min.get();
         let max = n.max.get();
         let fraction = if min.is_finite() && max.is_finite() && min < max {
@@ -302,7 +388,15 @@ impl<'a> Painter<'a, '_> {
         };
         let side = rect.h.min(rect.w).max(0.0);
         let x = rect.x + (rect.w - side) * fraction as f32;
-        self.fill(id, Rect { x, y: rect.y, w: side, h: side }, "thing.control.accent");
+        let thumb_rect = Rect { x, y: rect.y, w: side, h: side };
+        let thumb_radii = CornerRadii::uniform((thumb_rect.h * 0.5).min(thumb_rect.w * 0.5).max(0.0));
+        let accent = self.named(id, "thing.control.accent");
+        self.out.ir.push_op(RenderOp::FillRect {
+            rect: thumb_rect,
+            radii: thumb_radii,
+            fill: FillPaint::Solid(accent),
+            shadow: None,
+        });
     }
 
     pub(super) fn select(
@@ -319,13 +413,47 @@ impl<'a> Painter<'a, '_> {
         let inner = control.content;
         let border = self.named(id, "thing.control.border");
         self.paint_control_chrome(id, rect, CornerRadii::ZERO, None, Some((FillPaint::Solid(border), 1.0)), class_base, merged);
+        let chevron_w = (inner.h * 0.45).clamp(6.0, 10.0).min(inner.w * 0.25);
+        let chevron_gap = if inner.w > chevron_w + 4.0 { 4.0 } else { 0.0 };
+        if chevron_w >= 2.0 && inner.h >= 2.0 {
+            let cx = inner.x + inner.w - chevron_w * 0.5;
+            let cy = inner.y + inner.h * 0.5;
+            let hw = chevron_w * 0.35;
+            let hh = (chevron_w * 0.22).max(1.5).min(inner.h * 0.35);
+            let chevron_color = node_text_color
+                .or_else(|| self.input.theme.text.get("thing.text").map(|s| s.color))
+                .unwrap_or_else(|| self.named(id, "thing.control.text"));
+            let ops = self.out.ir.push_path_ops(&[
+                PathOp::MoveTo { x: cx - hw, y: cy - hh },
+                PathOp::LineTo { x: cx + hw, y: cy - hh },
+                PathOp::LineTo { x: cx, y: cy + hh },
+                PathOp::Close,
+            ]);
+            self.out.ir.push_op(RenderOp::Path {
+                origin: (0.0, 0.0),
+                ops,
+                cache_key: None,
+                fill: Some(FillPaint::Solid(chevron_color)),
+                stroke: None,
+                stroke_paint: None,
+                shadow: None,
+            });
+        }
         let Some(value) = self.shown_text(id, Field::Selected) else { return };
         let tree = self.tree;
         let label = match tree.value(id, Field::Options) {
             Some(Bound::Options(options)) => options.iter().find(|o| o.value == value).map_or(value.as_str(), |o| o.label.as_str()),
             _ => value.as_str(),
         };
-        self.draw_text(id, label, "thing.text", false, Some(1), false, inner, inner.h, text, &[], &[], None, false, node_text_color);
+        let label_rect = Rect {
+            x: inner.x,
+            y: inner.y,
+            w: (inner.w - chevron_w - chevron_gap).max(0.0),
+            h: inner.h,
+        };
+        if label_rect.w > 0.0 {
+            self.draw_text(id, label, "thing.text", false, Some(1), true, label_rect, label_rect.h, text, &[], &[], None, false, node_text_color);
+        }
     }
 
     pub(super) fn text_input(
@@ -380,10 +508,11 @@ impl<'a> Painter<'a, '_> {
                 }
             }
         } else {
-            let (base_text_color, axes_vec, palette, shadow_opt) = match self.input.theme.text.get("thing.text") {
-                Some(style) => (style.color, style.axes.clone(), style.palette, style.shadow),
-                None => (self.fault(id, "thing.text"), Vec::new(), None, None),
-            };
+            let (base_text_color, style_size, axes_vec, palette, shadow_opt, underline) =
+                match self.input.theme.text.get("thing.text") {
+                    Some(style) => (style.color, style.size, style.axes.clone(), style.palette, style.shadow, style.underline),
+                    None => (self.fault(id, "thing.text"), 16.0, Vec::new(), None, None, false),
+                };
             let text_color = node_text_color.unwrap_or(base_text_color);
             let req = edit::request(id, n.multiline, &disp);
             let layout = text.text(&req, inner.w);
@@ -424,6 +553,9 @@ impl<'a> Painter<'a, '_> {
                             color: text_color,
                             shadow,
                         });
+                    }
+                    if underline {
+                        self.push_underline_for_line(line, style_size, origin, text_color);
                     }
                 }
             }

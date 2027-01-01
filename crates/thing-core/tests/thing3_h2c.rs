@@ -676,3 +676,103 @@ fn validate_rejects_forbidden_nodes_and_nested_tooltip_node_inside_tooltip_node(
     assert!(r8.tree.is_none());
     assert!(r8.diagnostics.iter().any(|d| d.code == Code::ExpansionLimit));
 }
+
+#[test]
+fn tooltip_node_layout_cached_and_invalidated_cleanly() {
+    let mut state = MemState::new();
+    let tip_addr = Address {
+        provider: PROVIDER.into(),
+        schema: INV_SCHEMA.into(),
+        key: "tip_state".into(),
+    };
+    state.put_value(
+        tip_addr.clone(),
+        StateValue::Record(vec![("Label".into(), StateValue::Text("First Tip".into()))]),
+    );
+
+    let bound_label = ValString::Bind(record_bind(INV_SCHEMA, "tip_state", "Label"));
+    let btn1 = a::button("act", a::text("One").id("lbl1"))
+        .id("btn1")
+        .tooltip_node(
+            a::box_()
+                .id("tip1_box")
+                .child(a::text(bound_label).id("tip1_txt"))
+                .build(),
+        )
+        .build();
+    let btn2 = a::button("act", a::text("Two").id("lbl2"))
+        .id("btn2")
+        .tooltip_node(
+            a::box_()
+                .id("tip2_box")
+                .child(a::text("Second Tip").id("tip2_txt"))
+                .build(),
+        )
+        .build();
+    let doc = SurfaceDocument {
+        provider_id: PROVIDER.into(),
+        label: seg("tip_cache"),
+        version: ver(1),
+        title: "Tip Cache".into(),
+        root: a::box_().id("root").direction(Direction::Column).child(btn1).child(btn2).build(),
+        commands: vec![CommandDecl {
+            id: "act".into(),
+            payload_schema: "gamecult.thing3.test.act.v1".into(),
+            captures: vec![],
+            confirm: None,
+        }],
+        shortcuts: vec![],
+        styles: None,
+    };
+    state.put(&doc.provider_id, &doc);
+
+    let mut core = Core::new(Config::new("test.h5a"), Box::new(FixedMeasure::pixels()));
+    core.show(doc.provider_id.clone(), doc.record_key());
+    let mut ids = SeqIds::default();
+    let frame_at = |ms: i64, vp: (f32, f32), scale: f32, events: Vec<InputEvent>| FrameInput {
+        now: Timestamp(ms),
+        viewport: vp,
+        scale,
+        events,
+    };
+    core.frame(frame_at(0, (800.0, 600.0), 1.0, vec![]), Ports { state: &mut state, ids: &mut ids });
+    assert_eq!(core.tooltip_layout_count(), 0);
+
+    // Hover btn1 (y=10) and pass delay -> tooltip_layout_count becomes 1.
+    core.frame(
+        frame_at(100, (800.0, 600.0), 1.0, vec![InputEvent::PointerMove { at: (10.0, 10.0), buttons: 0, modifiers: Modifiers::default() }]),
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    core.frame(frame_at(600, (800.0, 600.0), 1.0, vec![]), Ports { state: &mut state, ids: &mut ids });
+    assert_eq!(core.tooltip_layout_count(), 1);
+
+    // Subsequent frames while hovering unchanged btn1 must hit cache (tooltip_layout_count stays 1).
+    for ms in [616, 632, 648] {
+        core.frame(frame_at(ms, (800.0, 600.0), 1.0, vec![]), Ports { state: &mut state, ids: &mut ids });
+    }
+    assert_eq!(core.tooltip_layout_count(), 1);
+
+    // Bound state change invalidates cache -> tooltip_layout_count becomes 2.
+    state.put_value(
+        tip_addr,
+        StateValue::Record(vec![("Label".into(), StateValue::Text("Updated Tip".into()))]),
+    );
+    core.frame(frame_at(664, (800.0, 600.0), 1.0, vec![]), Ports { state: &mut state, ids: &mut ids });
+    assert_eq!(core.tooltip_layout_count(), 2);
+
+    // Viewport change invalidates cache -> tooltip_layout_count becomes 3.
+    core.frame(frame_at(680, (640.0, 480.0), 1.0, vec![]), Ports { state: &mut state, ids: &mut ids });
+    assert_eq!(core.tooltip_layout_count(), 3);
+
+    // Scale change invalidates cache -> tooltip_layout_count becomes 4.
+    core.frame(frame_at(696, (640.0, 480.0), 2.0, vec![]), Ports { state: &mut state, ids: &mut ids });
+    assert_eq!(core.tooltip_layout_count(), 4);
+
+    // Hover btn2 (y=34) -> new node invalidates cache -> tooltip_layout_count becomes 5.
+    core.frame(
+        frame_at(710, (640.0, 480.0), 2.0, vec![InputEvent::PointerMove { at: (10.0, 34.0), buttons: 0, modifiers: Modifiers::default() }]),
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    core.frame(frame_at(1200, (640.0, 480.0), 2.0, vec![]), Ports { state: &mut state, ids: &mut ids });
+    assert_eq!(core.tooltip_layout_count(), 5);
+}
