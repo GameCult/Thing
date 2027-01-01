@@ -225,6 +225,7 @@ export interface BoxInput extends NodeCommonInput {
   readonly shadow?: { readonly offsetX: ValF64Input; readonly offsetY: ValF64Input; readonly blurPx: ValF64Input; readonly color: ColorInput };
   readonly onPointer?: CommandInput;
   readonly onWheel?: CommandInput;
+  readonly tooltipNode?: Node | null;
 }
 
 export interface TextInput extends NodeCommonInput {
@@ -255,6 +256,7 @@ export interface PathInput extends NodeCommonInput {
   readonly shadow?: { readonly offsetX: ValF64Input; readonly offsetY: ValF64Input; readonly blurPx: ValF64Input; readonly color: ColorInput };
   readonly onPointer?: CommandInput;
   readonly onWheel?: CommandInput;
+  readonly tooltipNode?: Node | null;
 }
 
 export type CommandDeclInput =
@@ -518,6 +520,7 @@ function buildBox(
     children,
     onPointer: props.onPointer !== undefined ? toCommandRef(props.onPointer) : null,
     onWheel: props.onWheel !== undefined ? toCommandRef(props.onWheel) : null,
+    tooltipNode: props.tooltipNode ?? null,
   };
 }
 
@@ -555,12 +558,24 @@ function resolveAutoIdsPreOrder(node: Node, nextId: () => string): Node {
     case "Box": {
       const common = resolveCommon(node.common);
       const children = node.children.map((c) => resolveAutoIdsPreOrder(c, nextId));
-      return { ...node, common, children };
+      const tooltipNode = node.tooltipNode ? resolveAutoIdsPreOrder(node.tooltipNode, nextId) : null;
+      return { ...node, common, children, tooltipNode };
     }
     case "Button": {
       const common = resolveCommon(node.common);
       const content = node.content.map((c) => resolveAutoIdsPreOrder(c, nextId));
-      return { ...node, common, content };
+      const tooltipNode = node.tooltipNode ? resolveAutoIdsPreOrder(node.tooltipNode, nextId) : null;
+      return { ...node, common, content, tooltipNode };
+    }
+    case "Image": {
+      const common = resolveCommon(node.common);
+      const tooltipNode = node.tooltipNode ? resolveAutoIdsPreOrder(node.tooltipNode, nextId) : null;
+      return { ...node, common, tooltipNode };
+    }
+    case "Path": {
+      const common = resolveCommon(node.common);
+      const tooltipNode = node.tooltipNode ? resolveAutoIdsPreOrder(node.tooltipNode, nextId) : null;
+      return { ...node, common, tooltipNode };
     }
     case "Repeat": {
       const common = resolveCommon(node.common);
@@ -701,7 +716,7 @@ export const ui = {
   button(
     contentOrLabel: ValStringInput | readonly Node[],
     onActivate: CommandInput,
-    opts: NodeCommonInput & { readonly enabled?: ValBoolInput; readonly active?: ValBoolInput | null; readonly styleToken?: string } = {},
+    opts: NodeCommonInput & { readonly enabled?: ValBoolInput; readonly active?: ValBoolInput | null; readonly styleToken?: string; readonly tooltipNode?: Node | null } = {},
   ): Node {
     const content: readonly Node[] = Array.isArray(contentOrLabel)
       ? contentOrLabel
@@ -713,6 +728,7 @@ export const ui = {
       onActivate: toCommandRef(onActivate),
       enabled: opts.enabled !== undefined ? toValBool(opts.enabled) : { kind: "Const", value: true },
       active: opts.active != null ? toValBool(opts.active) : null,
+      tooltipNode: opts.tooltipNode ?? null,
     };
   },
 
@@ -787,6 +803,7 @@ export const ui = {
     readonly asset: string;
     readonly alt: ValStringInput;
     readonly fit?: ImageFit["kind"];
+    readonly tooltipNode?: Node | null;
   }): Node {
     return {
       kind: "Image",
@@ -795,6 +812,7 @@ export const ui = {
       asset: opts.asset,
       fit: { kind: opts.fit ?? "Contain" },
       alt: toValString(opts.alt),
+      tooltipNode: opts.tooltipNode ?? null,
     };
   },
 
@@ -881,6 +899,7 @@ export const ui = {
       shadow: resolveDropShadow(opts.shadow),
       onPointer: opts.onPointer !== undefined ? toCommandRef(opts.onPointer) : null,
       onWheel: opts.onWheel !== undefined ? toCommandRef(opts.onWheel) : null,
+      tooltipNode: opts.tooltipNode ?? null,
     };
   },
 

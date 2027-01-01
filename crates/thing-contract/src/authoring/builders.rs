@@ -224,6 +224,7 @@ pub struct BoxBuilder {
     children: Vec<Node>,
     on_pointer: Option<crate::CommandRef>,
     on_wheel: Option<crate::CommandRef>,
+    tooltip_node: Option<Box<Node>>,
 }
 
 pub fn col() -> BoxBuilder { BoxBuilder::new(Display::Flex, Direction::Column) }
@@ -241,6 +242,7 @@ impl BoxBuilder {
             children: Vec::new(),
             on_pointer: None,
             on_wheel: None,
+            tooltip_node: None,
         }
     }
     pub fn display(mut self, display: Display) -> Self { self.style.display = display; self }
@@ -299,6 +301,7 @@ impl BoxBuilder {
     }
     pub fn on_pointer(mut self, cmd: impl IntoCommandRef) -> Self { self.on_pointer = Some(cmd.into_command_ref()); self }
     pub fn on_wheel(mut self, cmd: impl IntoCommandRef) -> Self { self.on_wheel = Some(cmd.into_command_ref()); self }
+    pub fn tooltip_node(mut self, node: impl Into<Node>) -> Self { self.tooltip_node = Some(Box::new(node.into())); self }
     pub fn child(mut self, node: impl Into<Node>) -> Self { self.children.push(node.into()); self }
     pub fn children(mut self, iter: impl IntoIterator<Item = impl Into<Node>>) -> Self { self.children.extend(iter.into_iter().map(Into::into)); self }
     pub fn build(self) -> Node { self.into() }
@@ -306,7 +309,7 @@ impl BoxBuilder {
 
 impl From<BoxBuilder> for Node {
     fn from(b: BoxBuilder) -> Self {
-        Node::Box(BoxNode { common: b.common, style: b.style, paint: b.paint, role: b.role, children: b.children, on_pointer: b.on_pointer, on_wheel: b.on_wheel })
+        Node::Box(BoxNode { common: b.common, style: b.style, paint: b.paint, role: b.role, children: b.children, on_pointer: b.on_pointer, on_wheel: b.on_wheel, tooltip_node: b.tooltip_node })
     }
 }
 
@@ -326,12 +329,14 @@ pub struct PathBuilder {
     shadow: Option<DropShadow>,
     on_pointer: Option<crate::CommandRef>,
     on_wheel: Option<crate::CommandRef>,
+    tooltip_node: Option<Box<Node>>,
 }
 
 pub fn path(width: f64, height: f64) -> PathBuilder {
     PathBuilder {
         common: default_common(), width: nn(width), height: nn(height), ops: Vec::new(), cache_key: None,
         fill: None, stroke: None, stroke_paint: None, shadow: None, on_pointer: None, on_wheel: None,
+        tooltip_node: None,
     }
 }
 
@@ -390,6 +395,7 @@ impl PathBuilder {
     }
     pub fn on_pointer(mut self, cmd: impl IntoCommandRef) -> Self { self.on_pointer = Some(cmd.into_command_ref()); self }
     pub fn on_wheel(mut self, cmd: impl IntoCommandRef) -> Self { self.on_wheel = Some(cmd.into_command_ref()); self }
+    pub fn tooltip_node(mut self, node: impl Into<Node>) -> Self { self.tooltip_node = Some(Box::new(node.into())); self }
     pub fn build(self) -> Node { self.into() }
 }
 
@@ -398,7 +404,7 @@ impl From<PathBuilder> for Node {
         Node::Path(PathNode {
             common: p.common, width: p.width, height: p.height, ops: p.ops, cache_key: p.cache_key,
             fill: p.fill, stroke: p.stroke, stroke_paint: p.stroke_paint, shadow: p.shadow,
-            on_pointer: p.on_pointer, on_wheel: p.on_wheel,
+            on_pointer: p.on_pointer, on_wheel: p.on_wheel, tooltip_node: p.tooltip_node,
         })
     }
 }
@@ -445,19 +451,20 @@ impl From<TextBuilder> for Node {
 
 pub struct ButtonBuilder {
     common: NodeCommon, content: Vec<Node>, on_activate: crate::CommandRef,
-    enabled: crate::ValBool, active_flag: Option<crate::ValBool>,
+    enabled: crate::ValBool, active_flag: Option<crate::ValBool>, tooltip_node: Option<Box<Node>>,
 }
 pub fn button(on_activate: impl IntoCommandRef, content: impl Into<Node>) -> ButtonBuilder {
-    ButtonBuilder { common: default_common(), content: vec![content.into()], on_activate: on_activate.into_command_ref(), enabled: true.into_val_bool(), active_flag: None }
+    ButtonBuilder { common: default_common(), content: vec![content.into()], on_activate: on_activate.into_command_ref(), enabled: true.into_val_bool(), active_flag: None, tooltip_node: None }
 }
 impl ButtonBuilder {
     pub fn enabled(mut self, enabled: impl IntoValBool) -> Self { self.enabled = enabled.into_val_bool(); self }
     pub fn active_flag(mut self, active: impl IntoValBool) -> Self { self.active_flag = Some(active.into_val_bool()); self }
     pub fn child(mut self, node: impl Into<Node>) -> Self { self.content.push(node.into()); self }
+    pub fn tooltip_node(mut self, node: impl Into<Node>) -> Self { self.tooltip_node = Some(Box::new(node.into())); self }
     pub fn build(self) -> Node { self.into() }
 }
 impl From<ButtonBuilder> for Node {
-    fn from(b: ButtonBuilder) -> Self { Node::Button(ButtonNode { common: b.common, content: b.content, on_activate: b.on_activate, enabled: b.enabled, active: b.active_flag }) }
+    fn from(b: ButtonBuilder) -> Self { Node::Button(ButtonNode { common: b.common, content: b.content, on_activate: b.on_activate, enabled: b.enabled, active: b.active_flag, tooltip_node: b.tooltip_node }) }
 }
 
 pub struct ToggleBuilder { common: NodeCommon, checked: crate::ValBool, on_change: crate::CommandRef }
@@ -503,16 +510,18 @@ impl From<SelectBuilder> for Node {
     fn from(s: SelectBuilder) -> Self { Node::Select(SelectNode { common: s.common, options: s.options, value: s.value, on_change: s.on_change }) }
 }
 
-pub struct ImageBuilder { common: NodeCommon, catalog: String, asset: String, fit: ImageFit, alt: crate::ValString }
+pub struct ImageBuilder { common: NodeCommon, catalog: String, asset: String, fit: ImageFit, alt: crate::ValString, tooltip_node: Option<Box<Node>> }
 pub fn image(catalog: impl Into<String>, asset: impl Into<String>) -> ImageBuilder {
-    ImageBuilder { common: default_common(), catalog: catalog.into(), asset: asset.into(), fit: ImageFit::Contain, alt: "".into_val_string() }
+    ImageBuilder { common: default_common(), catalog: catalog.into(), asset: asset.into(), fit: ImageFit::Contain, alt: "".into_val_string(), tooltip_node: None }
 }
 impl ImageBuilder {
     pub fn fit(mut self, fit: ImageFit) -> Self { self.fit = fit; self }
     pub fn alt(mut self, alt: impl IntoValString) -> Self { self.alt = alt.into_val_string(); self }
+    pub fn tooltip_node(mut self, node: impl Into<Node>) -> Self { self.tooltip_node = Some(Box::new(node.into())); self }
+    pub fn build(self) -> Node { self.into() }
 }
 impl From<ImageBuilder> for Node {
-    fn from(i: ImageBuilder) -> Self { Node::Image(ImageNode { common: i.common, catalog: i.catalog, asset: i.asset, fit: i.fit, alt: i.alt }) }
+    fn from(i: ImageBuilder) -> Self { Node::Image(ImageNode { common: i.common, catalog: i.catalog, asset: i.asset, fit: i.fit, alt: i.alt, tooltip_node: i.tooltip_node }) }
 }
 
 pub struct RepeatBuilder { common: NodeCommon, collection: CollectionSource, key_member: MemberPath, template: Node }

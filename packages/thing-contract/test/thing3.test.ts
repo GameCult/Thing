@@ -302,6 +302,7 @@ function buildCanonicalSurface(): SurfaceDocument {
           asset: "logo",
           fit: { kind: "Contain" },
           alt: { kind: "Const", value: "Logo" },
+          tooltipNode: null,
         },
         {
           kind: "Button",
@@ -323,6 +324,7 @@ function buildCanonicalSurface(): SurfaceDocument {
           onActivate: cmdId,
           enabled: { kind: "Const", value: true },
           active: { kind: "Bind", ...sampleBind("active") },
+          tooltipNode: null,
         },
         {
           kind: "Toggle",
@@ -472,10 +474,12 @@ function buildCanonicalSurface(): SurfaceDocument {
           shadow: null,
           onPointer: cmdId,
           onWheel: null,
+          tooltipNode: null,
         },
       ],
       onPointer: cmdId,
       onWheel: null,
+      tooltipNode: null,
     },
     commands: [{ id: "act", payloadSchema: EMPTY_PAYLOAD_SCHEMA, captures: ["inp"], confirm: "Proceed?" }],
     shortcuts: [
@@ -534,6 +538,7 @@ function buildCanonicalComposition(): CompositionDocument {
       children: [{ kind: "Slot", param: { name: "slot" } }],
       onPointer: { kind: "Param", name: "cmd" },
       onWheel: null,
+      tooltipNode: null,
     },
   };
 }
