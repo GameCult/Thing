@@ -312,6 +312,7 @@ export class PainterResources<TImage extends ImageLike = HTMLImageElement> {
   readonly glyphCache = new Map<number, FontGlyphCache>();
   readonly glyphBitmapCache = new Map<string, GlyphBitmapEntry>();
   readonly bitmapEmojiCache = new Map<string, GlyphBitmapEntry | null>();
+  readonly colrGlyphCache = new Map<string, GlyphBitmapEntry>();
   readonly nonColrGlyphs = new Map<string, true>();
   readonly imageCache = new Map<string, ImageCacheEntry<TImage>>();
   offscreen2dSupported = true;
@@ -347,6 +348,10 @@ export class PainterResources<TImage extends ImageLike = HTMLImageElement> {
       if (entry) releaseGlyphBitmap(entry);
     }
     this.bitmapEmojiCache.clear();
+    for (const entry of this.colrGlyphCache.values()) {
+      releaseGlyphBitmap(entry);
+    }
+    this.colrGlyphCache.clear();
     this.nonColrGlyphs.clear();
     this.offscreen2dSupported = true;
     this.clearImageCache();
@@ -1362,6 +1367,87 @@ function replayColrStream<TImage extends ImageLike>(
   }
 }
 
+function rasterizeColrGlyph<TImage extends ImageLike>(
+  colr: WebColorGlyphLike,
+  resources: PainterResources<TImage>,
+  makePath: (svgPath: string) => Path2DLike,
+  colrScale: number,
+  shearC: number,
+  dpr: number,
+  offscreenCtor: OffscreenCanvasConstructor,
+): GlyphBitmapEntry | null {
+  const cmdKinds = colr.cmd_kinds();
+  let hasLayers = false;
+  for (let i = 0; i < cmdKinds.length; i++) {
+    if (cmdKinds[i] === COLR_CMD_PUSH_LAYER) {
+      hasLayers = true;
+      break;
+    }
+  }
+  const bbox = computeColrGlyphBBox(
+    cmdKinds,
+    colr.cmd_u32(),
+    colr.cmd_floats(),
+    colr.strings(),
+    resources,
+    colr.upem(),
+  );
+  const effMinX = bbox.minX + shearC * Math.min(bbox.minY, bbox.maxY);
+  const effMaxX = bbox.maxX + shearC * Math.max(bbox.minY, bbox.maxY);
+  const devLeft = Math.floor(effMinX * colrScale * dpr) - 2;
+  const devTop = Math.floor(-bbox.maxY * colrScale * dpr) - 2;
+  const devRight = Math.ceil(effMaxX * colrScale * dpr) + 2;
+  const devBottom = Math.ceil(-bbox.minY * colrScale * dpr) + 2;
+  const bmpW = devRight - devLeft;
+  const bmpH = devBottom - devTop;
+  if (!(bmpW > 0 && bmpH > 0 && bmpW <= 2048 && bmpH <= 2048)) {
+    return null;
+  }
+  const rootCanvas = new offscreenCtor(bmpW, bmpH);
+  const rawRootCtx = rootCanvas.getContext("2d");
+  if (!isColrLayerCapable<TImage>(rawRootCtx)) {
+    rootCanvas.width = 0;
+    rootCanvas.height = 0;
+    return null;
+  }
+  const baseTransform: [number, number, number, number, number, number] = [
+    colrScale * dpr,
+    0,
+    shearC * colrScale * dpr,
+    -colrScale * dpr,
+    -devLeft,
+    -devTop,
+  ];
+  try {
+    rawRootCtx.setTransform(
+      baseTransform[0],
+      baseTransform[1],
+      baseTransform[2],
+      baseTransform[3],
+      baseTransform[4],
+      baseTransform[5],
+    );
+    replayColrStream(
+      rawRootCtx,
+      colr,
+      resources,
+      makePath,
+      hasLayers ? { offscreenCtor, bmpW, bmpH, baseTransform } : undefined,
+    );
+    return {
+      canvas: rootCanvas,
+      offsetX: devLeft / dpr,
+      offsetY: devTop / dpr,
+      logicalW: bmpW / dpr,
+      logicalH: bmpH / dpr,
+    };
+  } catch (err) {
+    rootCanvas.width = 0;
+    rootCanvas.height = 0;
+    throw err;
+  }
+}
+
 function replayColrGlyph<TImage extends ImageLike>(
   ctx: Canvas2DContextLike<TImage>,
   colr: WebColorGlyphLike,
@@ -1767,6 +1853,22 @@ export function paintFrame<TImage extends ImageLike = HTMLImageElement>(
           // 1. COLR / CPAL vector color glyph priority
           const colrCacheKey = `${fontId}:${varKey}:${glyphId}`;
           if (glyphs.color_glyph && cacheGet(resources.nonColrGlyphs, colrCacheKey) === undefined) {
+            const canCacheColr = canUseBitmaps && !synthItalic;
+            const colrBitmapKey = `${fontId}:${varKey}:${colPalette}:${colorHex}:${glyphId}:${fontSize}:${dpr}`;
+            if (canCacheColr) {
+              const cachedColr = cacheGet(resources.colrGlyphCache, colrBitmapKey);
+              if (cachedColr !== undefined) {
+                ensureShadow(shadowIdx !== NO_INDEX);
+                ctx.drawImage(
+                  cachedColr.canvas as unknown as TImage,
+                  ox + gx + cachedColr.offsetX,
+                  oy + gy + cachedColr.offsetY,
+                  cachedColr.logicalW,
+                  cachedColr.logicalH,
+                );
+                continue;
+              }
+            }
             const colr = glyphs.color_glyph(
               fontId,
               glyphId,
@@ -1781,6 +1883,34 @@ export function paintFrame<TImage extends ImageLike = HTMLImageElement>(
                 if (colrUpem > 0) {
                   ensureShadow(shadowIdx !== NO_INDEX);
                   const colrScale = fontSize / colrUpem;
+                  if (canCacheColr && offscreenCtor) {
+                    const entry = rasterizeColrGlyph(
+                      colr,
+                      resources,
+                      makePath,
+                      colrScale,
+                      shearC,
+                      dpr,
+                      offscreenCtor,
+                    );
+                    if (entry !== null) {
+                      cacheSet(
+                        resources.colrGlyphCache,
+                        colrBitmapKey,
+                        entry,
+                        MAX_CACHED_GLYPH_BITMAPS,
+                        releaseGlyphBitmap,
+                      );
+                      ctx.drawImage(
+                        entry.canvas as unknown as TImage,
+                        ox + gx + entry.offsetX,
+                        oy + gy + entry.offsetY,
+                        entry.logicalW,
+                        entry.logicalH,
+                      );
+                      continue;
+                    }
+                  }
                   replayColrGlyph(
                     ctx,
                     colr,

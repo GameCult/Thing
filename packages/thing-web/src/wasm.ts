@@ -428,6 +428,8 @@ export interface ThingWebLike extends GlyphSource {
   reset_store(): void;
   show_surface_key(key: string): void;
   clear_surface(): void;
+  clear_focus?(): void;
+  wants_wheel_delta?(x: number, y: number, dx: number, dy: number): boolean;
   scroll_to?(surface_key: string, node_id: string, x: number, y: number): boolean;
   set_node_transforms?(
     surface_key: string,

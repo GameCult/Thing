@@ -161,6 +161,10 @@ export function cursorCss(shape: number): string {
   }
 }
 
+const INACTIVE_IME_FRAME = {
+  ime_active: () => false,
+} as unknown as WebFrameLike;
+
 function pointerButton(button: number): number | null {
   switch (button) {
     case 0:
@@ -474,7 +478,18 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
     const hints = readHostHintsAt(host, x, y);
     const claim = shouldClaim(hints);
     if (passthrough) {
-      if (!claim) return;
+      if (!claim) {
+        hasHostFocus = false;
+        lastWantsKeyboard = false;
+        if (ime.isActiveElement(doc.activeElement)) {
+          ime.textarea.blur();
+        }
+        canvas.blur();
+        host.clear_focus?.();
+        ime.sync(INACTIVE_IME_FRAME, false);
+        scheduleFrame();
+        return;
+      }
       ev.stopPropagation();
       if (ev.button === 1) {
         ev.preventDefault();
@@ -513,7 +528,9 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
     if (passthrough) {
       const hints = readHostHintsAt(host, x, y);
       if (activePointer !== null) {
-        ev.stopPropagation();
+        if (!(hints !== null && hints.dragging && !hints.dragOverSurface)) {
+          ev.stopPropagation();
+        }
         if (hints !== null) {
           applyPassthroughCursor(hints.cursorShape);
         }
@@ -559,6 +576,9 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
       activePointer = null;
       const [x, y] = localPoint(ev);
       const hints = readHostHintsAt(host, x, y);
+      if (!(hints !== null && hints.dragging && !hints.dragOverSurface)) {
+        ev.stopPropagation();
+      }
       if (hints !== null && !hints.overSurface) {
         restorePassthroughCursor();
         wasOverSurface = false;
@@ -592,6 +612,7 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
   const onPointerCancel = (ev: PointerEvent): void => {
     if (passthrough) {
       if (activePointer !== null && ev.pointerId === activePointer.pointerId) {
+        ev.stopPropagation();
         activePointer = null;
         wasOverSurface = false;
         restorePassthroughCursor();
@@ -637,16 +658,25 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
 
   const onWheel = (ev: WheelEvent): void => {
     const [x, y] = localPoint(ev);
-    const hints = readHostHintsAt(host, x, y);
-    if (hints !== null && !hints.wantsWheel) {
-      return;
+    const unit = ev.deltaMode === 1 ? WHEEL_LINES : WHEEL_UNITS;
+    const dx = ev.deltaMode === 2 ? ev.deltaX * cssWidth : ev.deltaX;
+    const dy = ev.deltaMode === 2 ? ev.deltaY * cssHeight : ev.deltaY;
+    if (host.wants_wheel_delta) {
+      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(dx) || !Number.isFinite(dy)) {
+        return;
+      }
+      if (!host.wants_wheel_delta(x, y, dx, dy)) {
+        return;
+      }
+    } else {
+      const hints = readHostHintsAt(host, x, y);
+      if (hints !== null && !hints.wantsWheel) {
+        return;
+      }
     }
     if (passthrough) {
       ev.stopPropagation();
     }
-    const unit = ev.deltaMode === 1 ? WHEEL_LINES : WHEEL_UNITS;
-    const dx = ev.deltaMode === 2 ? ev.deltaX * cssWidth : ev.deltaX;
-    const dy = ev.deltaMode === 2 ? ev.deltaY * cssHeight : ev.deltaY;
     host.push_wheel(x, y, dx, dy, unit, encodeModifiers(ev));
     ev.preventDefault();
     scheduleFrame();
@@ -729,8 +759,8 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
       passive: false,
     });
     passthroughTarget.addEventListener("contextmenu", onContextMenu as EventListener, true);
-    win.addEventListener("pointerup", onPointerUp as EventListener);
-    win.addEventListener("pointercancel", onPointerCancel as EventListener);
+    win.addEventListener("pointerup", onPointerUp as EventListener, true);
+    win.addEventListener("pointercancel", onPointerCancel as EventListener, true);
   } else {
     canvas.addEventListener("pointerdown", onPointerDown);
     canvas.addEventListener("pointermove", onPointerMove);
@@ -762,8 +792,8 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
       passthroughTarget.removeEventListener("pointerleave", onPointerLeave as EventListener);
       passthroughTarget.removeEventListener("wheel", onWheel as EventListener, true);
       passthroughTarget.removeEventListener("contextmenu", onContextMenu as EventListener, true);
-      win.removeEventListener("pointerup", onPointerUp as EventListener);
-      win.removeEventListener("pointercancel", onPointerCancel as EventListener);
+      win.removeEventListener("pointerup", onPointerUp as EventListener, true);
+      win.removeEventListener("pointercancel", onPointerCancel as EventListener, true);
       restorePassthroughCursor();
     } else {
       canvas.removeEventListener("pointerdown", onPointerDown);
