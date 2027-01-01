@@ -3574,7 +3574,7 @@ fn host_config_debounce_stream_timeout_and_theme_bold_italic_underline() {
         let mut fv = ptr::null();
         assert_eq!(thing_host_step(host, 1000, 400.0, 300.0, 1.0, &mut fv), THING_OK);
 
-        // Compile GPU frame and verify the 1px underline SolidRect with `underline_color` was emitted!
+        // Compile GPU frame and verify the font-scaled underline SolidRect with `underline_color` was emitted!
         let mut gpu = ptr::null();
         assert_eq!(thing_host_compile_gpu(host, 1, 0, &mut gpu, ptr::null_mut()), THING_OK);
         assert!((*gpu).instances_len > 0, "expected compiled GPU instances");
@@ -3582,17 +3582,18 @@ fn host_config_debounce_stream_timeout_and_theme_bold_italic_underline() {
         let exp_r = f32::from(underline_color.r) / 255.0;
         let exp_g = f32::from(underline_color.g) / 255.0;
         let exp_b = f32::from(underline_color.b) / 255.0;
+        let exp_h = (18.0_f32 / 16.0).clamp(1.0, 3.0);
         assert!(
             insts.iter().any(|inst| {
                 let h = inst.bounds[3] - inst.bounds[1];
                 let w = inst.bounds[2] - inst.bounds[0];
-                (h - 1.0).abs() < 1e-3
+                (h - exp_h).abs() < 1e-3
                     && w > 10.0
                     && (inst.color[0] - exp_r).abs() < 1e-2
                     && (inst.color[1] - exp_g).abs() < 1e-2
                     && (inst.color[2] - exp_b).abs() < 1e-2
             }),
-            "bold+italic+underline theme style must emit a 1px underline SolidRect"
+            "bold+italic+underline theme style must emit a font-scaled ({exp_h}px) underline SolidRect"
         );
 
         let pad_bounds = insts
