@@ -11,6 +11,7 @@
 //! - `HostHints.{dragging, drag_over_surface}` & `Core::active_drag()`
 
 use thing_contract::*;
+use thing_core::command::{Activation, ActivationKind};
 use thing_core::diagnostic::Code;
 use thing_core::input::{InputEvent, Key, Modifiers, PointerButton};
 use thing_core::port::{Address, StateValue};
@@ -337,6 +338,7 @@ fn inventory_to_3d_scene_drag_timeline_zero_relayout() {
     assert_eq!(click_up.outbound[0].items, vec!["0".to_string()]);
     assert_eq!(core.layout_count(), layouts_after_init);
     state.put(PROVIDER, &CommandResult::completed(&click_up.outbound[0], Seq::first(), None, false, None));
+    core.frame(frame_at(25, vec![]), Ports { state: &mut state, ids: &mut ids });
 
     // 3. Press on tile and move 10px (>= threshold 4px): promotes to ItemDrag!
     core.frame(
@@ -939,4 +941,354 @@ fn drag_validation_and_use_scope_expansion() {
     let expanded_drag = expanded_card.common.drag.as_ref().expect("drag expanded");
     assert_eq!(expanded_drag.payload, lit_text("potion"));
     assert_eq!(expanded_drag.on_drop, command("inv.drop"));
+}
+
+#[test]
+fn pending_drag_cancels_silently_on_cursor_left_focus_loss_escape_reconcile_and_nan_move() {
+    let mut tile_common = common("tile");
+    tile_common.drag = Some(DragConfig {
+        payload: lit_text("orb"),
+        hide_off_surface: true,
+        threshold_px: NonNegF64::try_new(5.0).unwrap(),
+        on_drop: command("inv.drop"),
+        ghost_opacity: None,
+        on_drag_start: Some(command("inv.start")),
+        on_cancel: Some(command("inv.cancel")),
+    });
+    let tile = Node::Box(BoxNode {
+        common: tile_common,
+        style: sized_style(50.0, 50.0),
+        paint: Paint {
+            background: Some(thing_contract::FillPaint::Solid(SolidFill {
+                color: ColorVal::Rgba(solid_rgba(80, 120, 160, 255)),
+            })),
+            ..plain_paint()
+        },
+        role: Role::Group,
+        children: vec![],
+        on_pointer: None,
+        on_wheel: None,
+    });
+    let modal = Node::Overlay(OverlayNode {
+        common: NodeCommon {
+            visible: ValBool::Bind(bind_member("ui", "ModalOpen")),
+            ..common("modal")
+        },
+        anchor: Anchor::Viewport,
+        modal: true,
+        dismiss: command("modal.dismiss"),
+        children: vec![Node::Box(BoxNode {
+            common: common("modal_card"),
+            style: sized_style(100.0, 100.0),
+            paint: plain_paint(),
+            role: Role::Group,
+            children: vec![],
+            on_pointer: None,
+            on_wheel: None,
+        })],
+    });
+    let root = Node::Box(BoxNode {
+        common: common("root"),
+        style: sized_style(200.0, 200.0),
+        paint: plain_paint(),
+        role: Role::Group,
+        children: vec![tile, modal],
+        on_pointer: None,
+        on_wheel: None,
+    });
+    let document = doc(
+        "pending_cancel",
+        root,
+        vec![
+            drag_decl("inv.start", None),
+            drag_decl("inv.drop", None),
+            drag_decl("inv.cancel", None),
+            empty_decl("modal.dismiss"),
+        ],
+    );
+    let mut state = MemState::new();
+    state.put_value(addr("ui"), StateValue::Record(vec![("ModalOpen".into(), StateValue::Bool(false))]));
+    let (mut core, mut ids) = setup_core(&document, &mut state);
+    core.frame(frame_at(1, vec![]), Ports { state: &mut state, ids: &mut ids });
+
+    // 1. PendingDrag -> CursorLeft clears PendingDrag silently; subsequent move past threshold does NOT promote.
+    core.frame(
+        frame_at(2, vec![InputEvent::PointerDown { at: (20.0, 20.0), button: PointerButton::Primary, modifiers: Modifiers::default() }]),
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    assert!(core.has_active_press());
+    assert!(!core.host_hints(None).dragging);
+    let left_out = core.frame(
+        frame_at(3, vec![InputEvent::CursorLeft]),
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    assert!(left_out.outbound.is_empty());
+    assert!(!core.has_active_press(), "CursorLeft must clear PendingDrag");
+    let move_after_left = core.frame(
+        frame_at(4, vec![InputEvent::PointerMove { at: (45.0, 20.0), buttons: 1, modifiers: Modifiers::default() }]),
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    assert!(move_after_left.outbound.is_empty());
+    assert!(!core.host_hints(None).dragging);
+    assert!(core.active_drag().is_none());
+
+    // 2. PendingDrag -> Focus(false) cancels silently.
+    core.frame(
+        frame_at(5, vec![InputEvent::PointerDown { at: (20.0, 20.0), button: PointerButton::Primary, modifiers: Modifiers::default() }]),
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    assert!(core.has_active_press());
+    let blur_out = core.frame(
+        frame_at(6, vec![InputEvent::Focus(false)]),
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    assert!(blur_out.outbound.is_empty());
+    assert!(!core.has_active_press());
+    core.frame(frame_at(7, vec![InputEvent::Focus(true)]), Ports { state: &mut state, ids: &mut ids });
+
+    // 3. PendingDrag -> Escape cancels silently.
+    core.frame(
+        frame_at(8, vec![InputEvent::PointerDown { at: (20.0, 20.0), button: PointerButton::Primary, modifiers: Modifiers::default() }]),
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    assert!(core.has_active_press());
+    let esc_out = core.frame(
+        frame_at(9, vec![InputEvent::Key { key: Key::Escape, modifiers: Modifiers::default(), repeat: false }]),
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    assert!(esc_out.outbound.is_empty());
+    assert!(!core.has_active_press());
+
+    // 4. PendingDrag -> NaN PointerMove does NOT promote to ItemDrag.
+    core.frame(
+        frame_at(10, vec![InputEvent::PointerDown { at: (20.0, 20.0), button: PointerButton::Primary, modifiers: Modifiers::default() }]),
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    let nan_out = core.frame(
+        frame_at(11, vec![InputEvent::PointerMove { at: (f32::NAN, 20.0), buttons: 1, modifiers: Modifiers::default() }]),
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    assert!(nan_out.outbound.is_empty());
+    assert!(!core.host_hints(None).dragging, "NaN move must not promote PendingDrag");
+    assert!(core.active_drag().is_none());
+
+    // 5. PendingDrag -> reconcile (modal opens, pos < floor) cancels silently without firing on_cancel.
+    state.put_value(addr("ui"), StateValue::Record(vec![("ModalOpen".into(), StateValue::Bool(true))]));
+    let modal_out = core.frame(frame_at(12, vec![]), Ports { state: &mut state, ids: &mut ids });
+    assert!(modal_out.outbound.is_empty());
+    assert!(!core.has_active_press());
+}
+
+#[test]
+fn item_drag_drop_succeeds_while_confirming_is_open() {
+    let mut tile_common = common("tile");
+    tile_common.drag = Some(DragConfig {
+        payload: lit_text("sword"),
+        hide_off_surface: true,
+        threshold_px: NonNegF64::try_new(4.0).unwrap(),
+        on_drop: command("inv.drop"),
+        ghost_opacity: None,
+        on_drag_start: Some(command("inv.start")),
+        on_cancel: Some(command("inv.cancel")),
+    });
+    let tile = Node::Box(BoxNode {
+        common: tile_common,
+        style: sized_style(50.0, 50.0),
+        paint: Paint {
+            background: Some(thing_contract::FillPaint::Solid(SolidFill {
+                color: ColorVal::Rgba(solid_rgba(80, 120, 160, 255)),
+            })),
+            ..plain_paint()
+        },
+        role: Role::Group,
+        children: vec![],
+        on_pointer: None,
+        on_wheel: None,
+    });
+    let confirm_btn = Node::Button(ButtonNode {
+        common: common("confirm_btn"),
+        content: vec![text("confirm_lbl", "Danger")],
+        on_activate: command("danger.op"),
+        enabled: lit_bool(true),
+        active: None,
+    });
+    let root = Node::Box(BoxNode {
+        common: common("root"),
+        style: sized_style(200.0, 200.0),
+        paint: plain_paint(),
+        role: Role::Group,
+        children: vec![tile, confirm_btn],
+        on_pointer: None,
+        on_wheel: None,
+    });
+    let document = doc(
+        "confirm_drop",
+        root,
+        vec![
+            drag_decl("inv.start", None),
+            drag_decl("inv.drop", None),
+            drag_decl("inv.cancel", None),
+            CommandDecl {
+                id: "danger.op".into(),
+                payload_schema: EMPTY_PAYLOAD_SCHEMA.into(),
+                captures: vec![],
+                confirm: Some("Confirm danger?".into()),
+            },
+        ],
+    );
+    let mut state = MemState::new();
+    let (mut core, mut ids) = setup_core(&document, &mut state);
+    core.frame(frame_at(1, vec![]), Ports { state: &mut state, ids: &mut ids });
+
+    // Enter ItemDrag
+    core.frame(
+        frame_at(2, vec![InputEvent::PointerDown { at: (20.0, 20.0), button: PointerButton::Primary, modifiers: Modifiers::default() }]),
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    core.frame(
+        frame_at(3, vec![InputEvent::PointerMove { at: (40.0, 20.0), buttons: 1, modifiers: Modifiers::default() }]),
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    assert!(core.active_drag().is_some());
+
+    // Open a confirming dialog while ItemDrag is active
+    core.activate(
+        Activation { node: "confirm_btn".into(), kind: ActivationKind::Press },
+        Timestamp(4),
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    assert!(core.confirming().is_some());
+
+    // PointerUp during confirming must still complete ItemDrag and emit inv.drop!
+    let up_out = core.frame(
+        frame_at(5, vec![InputEvent::PointerUp { at: (80.0, 30.0), button: PointerButton::Primary, modifiers: Modifiers::default() }]),
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    assert_eq!(up_out.outbound.len(), 1);
+    assert_eq!(up_out.outbound[0].command, "inv.drop");
+    let drop_payload = wire::decode_drag_event(&up_out.outbound[0].payload).unwrap();
+    assert_eq!(drop_payload.phase, DragPhase::Drop);
+    assert_eq!(drop_payload.payload, "sword");
+    assert!(core.active_drag().is_none());
+    assert!(core.confirming().is_some(), "drop must leave confirming dialog intact");
+}
+
+#[test]
+fn disabled_and_busy_button_with_drag_config_refuses_drag() {
+    let mut btn_common = common("tile_btn");
+    btn_common.drag = Some(DragConfig {
+        payload: lit_text("shield"),
+        hide_off_surface: true,
+        threshold_px: NonNegF64::try_new(4.0).unwrap(),
+        on_drop: command("inv.drop"),
+        ghost_opacity: None,
+        on_drag_start: Some(command("inv.start")),
+        on_cancel: Some(command("inv.cancel")),
+    });
+    let btn = Node::Button(ButtonNode {
+        common: btn_common,
+        content: vec![Node::Box(BoxNode {
+            common: common("plate"),
+            style: sized_style(60.0, 60.0),
+            paint: Paint {
+                background: Some(thing_contract::FillPaint::Solid(SolidFill {
+                    color: ColorVal::Rgba(solid_rgba(100, 100, 120, 255)),
+                })),
+                ..plain_paint()
+            },
+            role: Role::Group,
+            children: vec![text("lbl", "Shield")],
+            on_pointer: None,
+            on_wheel: None,
+        })],
+        on_activate: command("inv.equip"),
+        enabled: ValBool::Bind(bind_member("ui", "Enabled")),
+        active: None,
+    });
+    let root = Node::Box(BoxNode {
+        common: common("root"),
+        style: sized_style(200.0, 200.0),
+        paint: plain_paint(),
+        role: Role::Group,
+        children: vec![btn],
+        on_pointer: None,
+        on_wheel: None,
+    });
+    let document = doc(
+        "disabled_drag",
+        root,
+        vec![
+            empty_decl("inv.equip"),
+            drag_decl("inv.start", None),
+            drag_decl("inv.drop", None),
+            drag_decl("inv.cancel", None),
+        ],
+    );
+    let mut state = MemState::new();
+    state.put_value(addr("ui"), StateValue::Record(vec![("Enabled".into(), StateValue::Bool(false))]));
+    let (mut core, mut ids) = setup_core(&document, &mut state);
+    core.frame(frame_at(1, vec![]), Ports { state: &mut state, ids: &mut ids });
+
+    // 1. Disabled button (enabled == false): press + move past threshold must NOT drag or activate.
+    core.frame(
+        frame_at(2, vec![InputEvent::PointerDown { at: (20.0, 20.0), button: PointerButton::Primary, modifiers: Modifiers::default() }]),
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    let dis_move = core.frame(
+        frame_at(3, vec![InputEvent::PointerMove { at: (45.0, 20.0), buttons: 1, modifiers: Modifiers::default() }]),
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    assert!(dis_move.outbound.is_empty());
+    assert!(!core.host_hints(None).dragging);
+    assert!(core.active_drag().is_none());
+    let dis_up = core.frame(
+        frame_at(4, vec![InputEvent::PointerUp { at: (45.0, 20.0), button: PointerButton::Primary, modifiers: Modifiers::default() }]),
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    assert!(dis_up.outbound.is_empty());
+
+    // 2. Busy button (inv.equip in-flight): press + move past threshold must NOT drag.
+    state.put_value(addr("ui"), StateValue::Record(vec![("Enabled".into(), StateValue::Bool(true))]));
+    core.frame(frame_at(5, vec![]), Ports { state: &mut state, ids: &mut ids });
+    let click_out = core.frame(
+        frame_at(6, vec![
+            InputEvent::PointerDown { at: (20.0, 20.0), button: PointerButton::Primary, modifiers: Modifiers::default() },
+            InputEvent::PointerUp { at: (20.0, 20.0), button: PointerButton::Primary, modifiers: Modifiers::default() },
+        ]),
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    assert_eq!(click_out.outbound.len(), 1);
+    assert_eq!(click_out.outbound[0].command, "inv.equip");
+
+    core.frame(
+        frame_at(7, vec![InputEvent::PointerDown { at: (20.0, 20.0), button: PointerButton::Primary, modifiers: Modifiers::default() }]),
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    let busy_move = core.frame(
+        frame_at(8, vec![InputEvent::PointerMove { at: (45.0, 20.0), buttons: 1, modifiers: Modifiers::default() }]),
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    assert!(busy_move.outbound.is_empty());
+    assert!(!core.host_hints(None).dragging);
+    assert!(core.active_drag().is_none());
+    core.frame(
+        frame_at(9, vec![InputEvent::PointerUp { at: (45.0, 20.0), button: PointerButton::Primary, modifiers: Modifiers::default() }]),
+        Ports { state: &mut state, ids: &mut ids },
+    );
+
+    // 3. Once inv.equip settles, drag works normally.
+    state.put(PROVIDER, &CommandResult::completed(&click_out.outbound[0], Seq::first(), None, false, None));
+    core.frame(frame_at(10, vec![]), Ports { state: &mut state, ids: &mut ids });
+    core.frame(
+        frame_at(11, vec![InputEvent::PointerDown { at: (20.0, 20.0), button: PointerButton::Primary, modifiers: Modifiers::default() }]),
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    let ok_move = core.frame(
+        frame_at(12, vec![InputEvent::PointerMove { at: (45.0, 20.0), buttons: 1, modifiers: Modifiers::default() }]),
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    assert_eq!(ok_move.outbound.len(), 1);
+    assert_eq!(ok_move.outbound[0].command, "inv.start");
+    assert!(core.host_hints(None).dragging);
+    assert!(core.active_drag().is_some());
 }

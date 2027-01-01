@@ -263,6 +263,7 @@ pub(super) fn target(
 ///   `Box.on_pointer`); hits `Control::Scrim` outside a modal.
 /// - `Middle` / `Secondary`: skips non-handling `Control`s (never skipping `Control::Scrim` or
 ///   crossing `modal_floor`) to reach the nearest `on_pointer` node.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn resolve_down_hit(
     rendered: &Rendered,
     laid: &LaidTree,
@@ -272,6 +273,7 @@ pub(super) fn resolve_down_hit(
     point: (f32, f32),
     button: PointerButton,
     k: f32,
+    commands: Option<(&Commands, &str)>,
 ) -> Option<DownHit> {
     let floor = modal_floor(laid, index);
     match reach(rendered, laid, tree, index, ignore, point, k)? {
@@ -289,8 +291,18 @@ pub(super) fn resolve_down_hit(
                 if let Some(node) = index.get(&laid_node.id).copied() {
                     if button == PointerButton::Primary {
                         if common(node).is_some_and(|c| c.drag.is_some()) {
-                            let button_target = (control_of(node) == Some(Control::Button))
-                                .then(|| Target { node: laid_node.id.clone(), control: Control::Button });
+                            let is_button = control_of(node) == Some(Control::Button);
+                            if is_button
+                                && (!is_enabled_control(tree, &laid_node.id, node)
+                                    || commands.is_some_and(|(cmds, surf)| cmds.busy(surf, &laid_node.id)))
+                            {
+                                return Some(DownHit::Control(Target {
+                                    node: laid_node.id.clone(),
+                                    control: Control::Button,
+                                }));
+                            }
+                            let button_target =
+                                is_button.then(|| Target { node: laid_node.id.clone(), control: Control::Button });
                             return Some(DownHit::Drag { node: laid_node.id.clone(), button_target });
                         }
                         if let Some(control) = control_of(node) {
@@ -399,7 +411,7 @@ pub(crate) fn would_start_pointer_press(
     let index = tree.index();
     let ignored = tree.session_ids();
     matches!(
-        resolve_down_hit(rendered, laid, tree, &index, Some(&ignored), at, button, k),
+        resolve_down_hit(rendered, laid, tree, &index, Some(&ignored), at, button, k, None),
         Some(DownHit::Pointer { .. })
     )
 }
