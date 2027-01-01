@@ -1041,7 +1041,7 @@ namespace GameCult.Thing.Contract
     }
 
     /// <summary>
-    /// Local renderer-owned visual state overrides (precedence: base &lt; focus &lt; hover &lt; active &lt; drag_over &lt; disabled).
+    /// Local renderer-owned visual state overrides (precedence: base &lt; focus &lt; hover &lt; active &lt; dragging &lt; drag_over &lt; disabled).
     /// </summary>
     [MessagePackObject(AllowPrivate = true)]
     public sealed partial class InteractionStyles : IEquatable<InteractionStyles>
@@ -1101,19 +1101,31 @@ namespace GameCult.Thing.Contract
                 _dragOver = value;
             }
         }
+        [IgnoreMember]
+        private StyleOverride? _dragging = null;
+        [Key(5)]
+        public StyleOverride? Dragging
+        {
+            get => _dragging;
+            private set
+            {
+                _dragging = value;
+            }
+        }
 
         [SerializationConstructor]
         private InteractionStyles()
         {
         }
 
-        public InteractionStyles(StyleOverride? hover = null, StyleOverride? active = null, StyleOverride? focus = null, StyleOverride? disabled = null, StyleOverride? dragOver = null)
+        public InteractionStyles(StyleOverride? hover = null, StyleOverride? active = null, StyleOverride? focus = null, StyleOverride? disabled = null, StyleOverride? dragOver = null, StyleOverride? dragging = null)
         {
             Hover = hover;
             Active = active;
             Focus = focus;
             Disabled = disabled;
             DragOver = dragOver;
+            Dragging = dragging;
         }
 
         public bool Equals(InteractionStyles? other)
@@ -1124,7 +1136,8 @@ namespace GameCult.Thing.Contract
                 && object.Equals(this.Active, other.Active)
                 && object.Equals(this.Focus, other.Focus)
                 && object.Equals(this.Disabled, other.Disabled)
-                && object.Equals(this.DragOver, other.DragOver);
+                && object.Equals(this.DragOver, other.DragOver)
+                && object.Equals(this.Dragging, other.Dragging);
         }
 
         public override bool Equals(object? obj) => obj is InteractionStyles other && Equals(other);
@@ -1137,6 +1150,7 @@ namespace GameCult.Thing.Contract
             __hash.Add(this.Focus);
             __hash.Add(this.Disabled);
             __hash.Add(this.DragOver);
+            __hash.Add(this.Dragging);
             return __hash.ToHashCode();
         }
 
@@ -1515,6 +1529,171 @@ namespace GameCult.Thing.Contract
 
         public static bool operator ==(WheelEventPayload? left, WheelEventPayload? right) => Equals(left, right);
         public static bool operator !=(WheelEventPayload? left, WheelEventPayload? right) => !Equals(left, right);
+    }
+
+    /// <summary>
+    /// Client-owned 0ms pointer drag source. Allowed on Box, Image, Path, and Button.
+    /// </summary>
+    [MessagePackObject(AllowPrivate = true)]
+    public sealed partial class DragConfig : IEquatable<DragConfig>
+    {
+        [Key(0)]
+        public ValString Payload { get; }
+        [Key(1)]
+        public bool HideOffSurface { get; }
+        [Key(2)]
+        public double ThresholdPx { get; }
+        [Key(3)]
+        public CommandRef OnDrop { get; }
+        [IgnoreMember]
+        private double? _ghostOpacity = null;
+        [Key(4)]
+        public double? GhostOpacity
+        {
+            get => _ghostOpacity;
+            private set
+            {
+                _ghostOpacity = value is { } __v_value ? __CultgenDomain.ValidateOpacity(__v_value) : (double?)null;
+            }
+        }
+        [IgnoreMember]
+        private CommandRef? _onDragStart = null;
+        [Key(5)]
+        public CommandRef? OnDragStart
+        {
+            get => _onDragStart;
+            private set
+            {
+                _onDragStart = value;
+            }
+        }
+        [IgnoreMember]
+        private CommandRef? _onCancel = null;
+        [Key(6)]
+        public CommandRef? OnCancel
+        {
+            get => _onCancel;
+            private set
+            {
+                _onCancel = value;
+            }
+        }
+
+        [SerializationConstructor]
+        private DragConfig(ValString payload, bool hideOffSurface, double thresholdPx, CommandRef onDrop)
+        {
+            Payload = __CultgenDomain.Present(payload, "Payload");
+            HideOffSurface = hideOffSurface;
+            ThresholdPx = __CultgenDomain.ValidateNonNegF64(thresholdPx);
+            OnDrop = __CultgenDomain.Present(onDrop, "OnDrop");
+        }
+
+        public DragConfig(ValString payload, bool hideOffSurface, double thresholdPx, CommandRef onDrop, double? ghostOpacity = null, CommandRef? onDragStart = null, CommandRef? onCancel = null)
+        {
+            Payload = __CultgenDomain.Present(payload, "Payload");
+            HideOffSurface = hideOffSurface;
+            ThresholdPx = __CultgenDomain.ValidateNonNegF64(thresholdPx);
+            OnDrop = __CultgenDomain.Present(onDrop, "OnDrop");
+            GhostOpacity = ghostOpacity;
+            OnDragStart = onDragStart;
+            OnCancel = onCancel;
+        }
+
+        public bool Equals(DragConfig? other)
+        {
+            if (other is null) return false;
+            if (ReferenceEquals(this, other)) return true;
+            return object.Equals(this.Payload, other.Payload)
+                && this.HideOffSurface == other.HideOffSurface
+                && this.ThresholdPx.Equals(other.ThresholdPx)
+                && object.Equals(this.OnDrop, other.OnDrop)
+                && Nullable.Equals(this.GhostOpacity, other.GhostOpacity)
+                && object.Equals(this.OnDragStart, other.OnDragStart)
+                && object.Equals(this.OnCancel, other.OnCancel);
+        }
+
+        public override bool Equals(object? obj) => obj is DragConfig other && Equals(other);
+
+        public override int GetHashCode()
+        {
+            var __hash = new HashCode();
+            __hash.Add(this.Payload);
+            __hash.Add(this.HideOffSurface);
+            __hash.Add(this.ThresholdPx);
+            __hash.Add(this.OnDrop);
+            __hash.Add(this.GhostOpacity);
+            __hash.Add(this.OnDragStart);
+            __hash.Add(this.OnCancel);
+            return __hash.ToHashCode();
+        }
+
+        public static bool operator ==(DragConfig? left, DragConfig? right) => Equals(left, right);
+        public static bool operator !=(DragConfig? left, DragConfig? right) => !Equals(left, right);
+    }
+
+    /// <summary>
+    /// Raw RecordPayload body for drag lifecycle commands (gamecult.thing3.drag_event.v1).
+    /// </summary>
+    [MessagePackObject]
+    public sealed partial class DragEventPayload : IEquatable<DragEventPayload>
+    {
+        [Key(0)]
+        public DragPhase Phase { get; }
+        [Key(1)]
+        public string Payload { get; }
+        [Key(2)]
+        public double SurfaceX { get; }
+        [Key(3)]
+        public double SurfaceY { get; }
+        [Key(4)]
+        public bool OverSurface { get; }
+        [Key(5)]
+        public PointerHitTarget? Target { get; }
+        [Key(6)]
+        public KeyModifiers Modifiers { get; }
+
+        [SerializationConstructor]
+        public DragEventPayload(DragPhase phase, string payload, double surfaceX, double surfaceY, bool overSurface, PointerHitTarget? target, KeyModifiers modifiers)
+        {
+            Phase = __CultgenDomain.Present(phase, "Phase");
+            Payload = __CultgenDomain.Present(payload, "Payload");
+            SurfaceX = __CultgenDomain.ValidateFiniteF64(surfaceX);
+            SurfaceY = __CultgenDomain.ValidateFiniteF64(surfaceY);
+            OverSurface = overSurface;
+            Target = target;
+            Modifiers = __CultgenDomain.Present(modifiers, "Modifiers");
+        }
+
+        public bool Equals(DragEventPayload? other)
+        {
+            if (other is null) return false;
+            if (ReferenceEquals(this, other)) return true;
+            return object.Equals(this.Phase, other.Phase)
+                && string.Equals(this.Payload, other.Payload, StringComparison.Ordinal)
+                && this.SurfaceX.Equals(other.SurfaceX)
+                && this.SurfaceY.Equals(other.SurfaceY)
+                && this.OverSurface == other.OverSurface
+                && object.Equals(this.Target, other.Target)
+                && object.Equals(this.Modifiers, other.Modifiers);
+        }
+
+        public override bool Equals(object? obj) => obj is DragEventPayload other && Equals(other);
+
+        public override int GetHashCode()
+        {
+            var __hash = new HashCode();
+            __hash.Add(this.Phase);
+            __hash.Add(this.Payload, StringComparer.Ordinal);
+            __hash.Add(this.SurfaceX);
+            __hash.Add(this.SurfaceY);
+            __hash.Add(this.OverSurface);
+            __hash.Add(this.Target);
+            __hash.Add(this.Modifiers);
+            return __hash.ToHashCode();
+        }
+
+        public static bool operator ==(DragEventPayload? left, DragEventPayload? right) => Equals(left, right);
+        public static bool operator !=(DragEventPayload? left, DragEventPayload? right) => !Equals(left, right);
     }
 
     [MessagePackObject]
@@ -1933,6 +2112,17 @@ namespace GameCult.Thing.Contract
                 _zOrder = value;
             }
         }
+        [IgnoreMember]
+        private DragConfig? _drag = null;
+        [Key(10)]
+        public DragConfig? Drag
+        {
+            get => _drag;
+            private set
+            {
+                _drag = value;
+            }
+        }
 
         [SerializationConstructor]
         private NodeCommon(string id, ValBool visible, ValOpacity opacity, ValString? a11yLabel, ValString? tooltip, HitMode hitMode, CursorIcon cursor)
@@ -1946,7 +2136,7 @@ namespace GameCult.Thing.Contract
             Cursor = __CultgenDomain.Present(cursor, "Cursor");
         }
 
-        public NodeCommon(string id, ValBool visible, ValOpacity opacity, ValString? a11yLabel, ValString? tooltip, HitMode hitMode, CursorIcon cursor, InteractionStyles? states = null, TranslateVal? translate = null, ValFiniteF64? zOrder = null)
+        public NodeCommon(string id, ValBool visible, ValOpacity opacity, ValString? a11yLabel, ValString? tooltip, HitMode hitMode, CursorIcon cursor, InteractionStyles? states = null, TranslateVal? translate = null, ValFiniteF64? zOrder = null, DragConfig? drag = null)
         {
             Id = __CultgenDomain.Present(id, "Id");
             Visible = __CultgenDomain.Present(visible, "Visible");
@@ -1958,6 +2148,7 @@ namespace GameCult.Thing.Contract
             States = states;
             Translate = translate;
             ZOrder = zOrder;
+            Drag = drag;
         }
 
         public bool Equals(NodeCommon? other)
@@ -1973,7 +2164,8 @@ namespace GameCult.Thing.Contract
                 && object.Equals(this.Cursor, other.Cursor)
                 && object.Equals(this.States, other.States)
                 && object.Equals(this.Translate, other.Translate)
-                && object.Equals(this.ZOrder, other.ZOrder);
+                && object.Equals(this.ZOrder, other.ZOrder)
+                && object.Equals(this.Drag, other.Drag);
         }
 
         public override bool Equals(object? obj) => obj is NodeCommon other && Equals(other);
@@ -1991,6 +2183,7 @@ namespace GameCult.Thing.Contract
             __hash.Add(this.States);
             __hash.Add(this.Translate);
             __hash.Add(this.ZOrder);
+            __hash.Add(this.Drag);
             return __hash.ToHashCode();
         }
 
@@ -5202,6 +5395,99 @@ namespace GameCult.Thing.Contract
 
         public static bool operator ==(PointerPhaseCancel? left, PointerPhaseCancel? right) => Equals(left, right);
         public static bool operator !=(PointerPhaseCancel? left, PointerPhaseCancel? right) => !Equals(left, right);
+    }
+
+    [Union(0, typeof(DragPhaseStart))]
+    [Union(1, typeof(DragPhaseDrop))]
+    [Union(2, typeof(DragPhaseCancel))]
+    public abstract partial class DragPhase : IEquatable<DragPhase>
+    {
+        public static readonly DragPhase Start = new DragPhaseStart();
+        public static readonly DragPhase Drop = new DragPhaseDrop();
+        public static readonly DragPhase Cancel = new DragPhaseCancel();
+
+        internal DragPhase() { }
+
+        public bool Equals(DragPhase? other) => Equals((object?)other);
+        public override bool Equals(object? obj) => ReferenceEquals(this, obj);
+        public override int GetHashCode() => base.GetHashCode();
+        public static bool operator ==(DragPhase? left, DragPhase? right) => Equals(left, right);
+        public static bool operator !=(DragPhase? left, DragPhase? right) => !Equals(left, right);
+    }
+
+    [MessagePackObject]
+    public sealed partial class DragPhaseStart : DragPhase, IEquatable<DragPhaseStart>
+    {
+
+        [SerializationConstructor]
+        public DragPhaseStart()
+        {
+        }
+
+        public bool Equals(DragPhaseStart? other)
+        {
+            return other is not null;
+        }
+
+        public override bool Equals(object? obj) => obj is DragPhaseStart other && Equals(other);
+
+        public override int GetHashCode()
+        {
+            return typeof(DragPhaseStart).GetHashCode();
+        }
+
+        public static bool operator ==(DragPhaseStart? left, DragPhaseStart? right) => Equals(left, right);
+        public static bool operator !=(DragPhaseStart? left, DragPhaseStart? right) => !Equals(left, right);
+    }
+
+    [MessagePackObject]
+    public sealed partial class DragPhaseDrop : DragPhase, IEquatable<DragPhaseDrop>
+    {
+
+        [SerializationConstructor]
+        public DragPhaseDrop()
+        {
+        }
+
+        public bool Equals(DragPhaseDrop? other)
+        {
+            return other is not null;
+        }
+
+        public override bool Equals(object? obj) => obj is DragPhaseDrop other && Equals(other);
+
+        public override int GetHashCode()
+        {
+            return typeof(DragPhaseDrop).GetHashCode();
+        }
+
+        public static bool operator ==(DragPhaseDrop? left, DragPhaseDrop? right) => Equals(left, right);
+        public static bool operator !=(DragPhaseDrop? left, DragPhaseDrop? right) => !Equals(left, right);
+    }
+
+    [MessagePackObject]
+    public sealed partial class DragPhaseCancel : DragPhase, IEquatable<DragPhaseCancel>
+    {
+
+        [SerializationConstructor]
+        public DragPhaseCancel()
+        {
+        }
+
+        public bool Equals(DragPhaseCancel? other)
+        {
+            return other is not null;
+        }
+
+        public override bool Equals(object? obj) => obj is DragPhaseCancel other && Equals(other);
+
+        public override int GetHashCode()
+        {
+            return typeof(DragPhaseCancel).GetHashCode();
+        }
+
+        public static bool operator ==(DragPhaseCancel? left, DragPhaseCancel? right) => Equals(left, right);
+        public static bool operator !=(DragPhaseCancel? left, DragPhaseCancel? right) => !Equals(left, right);
     }
 
     [Union(0, typeof(PointerButtonPrimary))]

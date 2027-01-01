@@ -15,7 +15,7 @@ use serde::Deserialize;
 use crate::authoring::ProviderSurface;
 use crate::keys::provider_of_surface_key;
 use crate::{
-    AssetCatalog, CommandInvocation, CommandResult, CompositionDocument, Count,
+    AssetCatalog, CommandInvocation, CommandResult, CompositionDocument, Count, DragEventPayload,
     PointerEventPayload, RecordPayload, SpanDim, SurfaceDocument, WheelEventPayload,
     WidgetDescriptor, WidgetManifest, WidgetSpan,
 };
@@ -165,6 +165,25 @@ pub fn decode_pointer_event(payload: &RecordPayload) -> Result<PointerEventPaylo
         );
     }
     decode_raw_payload(&payload.bytes, "pointer event")
+}
+
+/// Encode a [`DragEventPayload`] as a depth-checked raw [`RecordPayload`].
+pub fn encode_drag_event(payload: &DragEventPayload) -> Result<RecordPayload> {
+    let bytes = rmp_serde::to_vec(payload)?;
+    check_payload_depth(&bytes)?;
+    Ok(RecordPayload { schema: crate::DRAG_EVENT_SCHEMA.to_string(), bytes })
+}
+
+/// Decode a depth-checked raw [`RecordPayload`] into a [`DragEventPayload`].
+pub fn decode_drag_event(payload: &RecordPayload) -> Result<DragEventPayload> {
+    if payload.schema != crate::DRAG_EVENT_SCHEMA {
+        bail!(
+            "drag event payload schema mismatch: got {:?}, expected {:?}",
+            payload.schema,
+            crate::DRAG_EVENT_SCHEMA,
+        );
+    }
+    decode_raw_payload(&payload.bytes, "drag event")
 }
 
 /// Encode a [`WheelEventPayload`] as a depth-checked raw [`RecordPayload`].

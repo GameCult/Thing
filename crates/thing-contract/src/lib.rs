@@ -113,6 +113,7 @@ pub use wire::{
 pub const EMPTY_PAYLOAD_SCHEMA: &str = "gamecult.thing3.empty.v1";
 pub const POINTER_EVENT_SCHEMA: &str = "gamecult.thing3.pointer_event.v1";
 pub const WHEEL_EVENT_SCHEMA: &str = "gamecult.thing3.wheel_event.v1";
+pub const DRAG_EVENT_SCHEMA: &str = "gamecult.thing3.drag_event.v1";
 
 /// A value was outside its Thing 3 domain. Names the domain and rule, never the value.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -168,6 +169,10 @@ impl PointerEventPayload {
 
 impl WheelEventPayload {
     pub const SCHEMA_NAME: &'static str = WHEEL_EVENT_SCHEMA;
+}
+
+impl DragEventPayload {
+    pub const SCHEMA_NAME: &'static str = DRAG_EVENT_SCHEMA;
 }
 
 impl SurfaceDocument {

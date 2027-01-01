@@ -226,7 +226,7 @@ export interface StyleOverride {
 }
 
 /**
- * Local renderer-owned visual state overrides (precedence: base < focus < hover < active < drag_over < disabled).
+ * Local renderer-owned visual state overrides (precedence: base < focus < hover < active < dragging < drag_over < disabled).
  */
 export interface InteractionStyles {
   readonly hover: StyleOverride | null;
@@ -234,6 +234,7 @@ export interface InteractionStyles {
   readonly focus: StyleOverride | null;
   readonly disabled: StyleOverride | null;
   readonly dragOver: StyleOverride | null;
+  readonly dragging: StyleOverride | null;
 }
 
 export interface FontAxis {
@@ -298,6 +299,32 @@ export interface WheelEventPayload {
   readonly deltaX: FiniteF64;
   readonly deltaY: FiniteF64;
   readonly unit: WheelUnit;
+  readonly modifiers: KeyModifiers;
+}
+
+/**
+ * Client-owned 0ms pointer drag source. Allowed on Box, Image, Path, and Button.
+ */
+export interface DragConfig {
+  readonly payload: ValString;
+  readonly hideOffSurface: boolean;
+  readonly thresholdPx: NonNegF64;
+  readonly onDrop: CommandRef;
+  readonly ghostOpacity: Opacity | null;
+  readonly onDragStart: CommandRef | null;
+  readonly onCancel: CommandRef | null;
+}
+
+/**
+ * Raw RecordPayload body for drag lifecycle commands (gamecult.thing3.drag_event.v1).
+ */
+export interface DragEventPayload {
+  readonly phase: DragPhase;
+  readonly payload: string;
+  readonly surfaceX: FiniteF64;
+  readonly surfaceY: FiniteF64;
+  readonly overSurface: boolean;
+  readonly target: PointerHitTarget | null;
   readonly modifiers: KeyModifiers;
 }
 
@@ -423,6 +450,7 @@ export interface NodeCommon {
   readonly states: InteractionStyles | null;
   readonly translate: TranslateVal | null;
   readonly zOrder: ValFiniteF64 | null;
+  readonly drag: DragConfig | null;
 }
 
 export interface BoxNode {
@@ -886,6 +914,11 @@ export type PointerPhase =
   | { readonly kind: "Down" }
   | { readonly kind: "Move" }
   | { readonly kind: "Up" }
+  | { readonly kind: "Cancel" };
+
+export type DragPhase =
+  | { readonly kind: "Start" }
+  | { readonly kind: "Drop" }
   | { readonly kind: "Cancel" };
 
 export type PointerButton =

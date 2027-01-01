@@ -2341,6 +2341,200 @@
       "reserved_slots": [],
       "reserved_arms": []
     },
+    "gamecult.thing3::DragConfig": {
+      "kind": "Record",
+      "schema": null,
+      "schema_version": null,
+      "cs_type_name": "DragConfig",
+      "validate": false,
+      "slots": {
+        "0": {
+          "name": "payload",
+          "wire_type": "ref:ValString",
+          "nullable": false,
+          "default": null,
+          "catalog_type_name": "GameCult.Thing.Contract.ValString",
+          "domain": null
+        },
+        "1": {
+          "name": "hide_off_surface",
+          "wire_type": "bool",
+          "nullable": false,
+          "default": null,
+          "catalog_type_name": "System.Boolean",
+          "domain": null
+        },
+        "2": {
+          "name": "threshold_px",
+          "wire_type": "f64",
+          "nullable": false,
+          "default": null,
+          "catalog_type_name": "System.Double",
+          "domain": {
+            "name": "NonNegF64",
+            "base": "F64",
+            "rules": [
+              "Finite",
+              "NonNegative"
+            ]
+          }
+        },
+        "3": {
+          "name": "on_drop",
+          "wire_type": "ref:CommandRef",
+          "nullable": false,
+          "default": null,
+          "catalog_type_name": "GameCult.Thing.Contract.CommandRef",
+          "domain": null
+        },
+        "4": {
+          "name": "ghost_opacity",
+          "wire_type": "option<f64>",
+          "nullable": true,
+          "default": "Null",
+          "catalog_type_name": "System.Nullable<System.Double>",
+          "domain": {
+            "name": "Opacity",
+            "base": "F64",
+            "rules": [
+              "Finite",
+              {
+                "Range": {
+                  "min": 0.0,
+                  "max": 1.0
+                }
+              }
+            ]
+          }
+        },
+        "5": {
+          "name": "on_drag_start",
+          "wire_type": "option<ref:CommandRef>",
+          "nullable": true,
+          "default": "Null",
+          "catalog_type_name": "GameCult.Thing.Contract.CommandRef",
+          "domain": null
+        },
+        "6": {
+          "name": "on_cancel",
+          "wire_type": "option<ref:CommandRef>",
+          "nullable": true,
+          "default": "Null",
+          "catalog_type_name": "GameCult.Thing.Contract.CommandRef",
+          "domain": null
+        }
+      },
+      "arms": {},
+      "reserved_slots": [],
+      "reserved_arms": []
+    },
+    "gamecult.thing3::DragEventPayload": {
+      "kind": "Record",
+      "schema": null,
+      "schema_version": null,
+      "cs_type_name": "DragEventPayload",
+      "validate": false,
+      "slots": {
+        "0": {
+          "name": "phase",
+          "wire_type": "ref:DragPhase",
+          "nullable": false,
+          "default": null,
+          "catalog_type_name": "GameCult.Thing.Contract.DragPhase",
+          "domain": null
+        },
+        "1": {
+          "name": "payload",
+          "wire_type": "string",
+          "nullable": false,
+          "default": null,
+          "catalog_type_name": "System.String",
+          "domain": null
+        },
+        "2": {
+          "name": "surface_x",
+          "wire_type": "f64",
+          "nullable": false,
+          "default": null,
+          "catalog_type_name": "System.Double",
+          "domain": {
+            "name": "FiniteF64",
+            "base": "F64",
+            "rules": [
+              "Finite"
+            ]
+          }
+        },
+        "3": {
+          "name": "surface_y",
+          "wire_type": "f64",
+          "nullable": false,
+          "default": null,
+          "catalog_type_name": "System.Double",
+          "domain": {
+            "name": "FiniteF64",
+            "base": "F64",
+            "rules": [
+              "Finite"
+            ]
+          }
+        },
+        "4": {
+          "name": "over_surface",
+          "wire_type": "bool",
+          "nullable": false,
+          "default": null,
+          "catalog_type_name": "System.Boolean",
+          "domain": null
+        },
+        "5": {
+          "name": "target",
+          "wire_type": "option<ref:PointerHitTarget>",
+          "nullable": true,
+          "default": null,
+          "catalog_type_name": "GameCult.Thing.Contract.PointerHitTarget",
+          "domain": null
+        },
+        "6": {
+          "name": "modifiers",
+          "wire_type": "ref:KeyModifiers",
+          "nullable": false,
+          "default": null,
+          "catalog_type_name": "GameCult.Thing.Contract.KeyModifiers",
+          "domain": null
+        }
+      },
+      "arms": {},
+      "reserved_slots": [],
+      "reserved_arms": []
+    },
+    "gamecult.thing3::DragPhase": {
+      "kind": "Union",
+      "schema": null,
+      "schema_version": null,
+      "cs_type_name": "DragPhase",
+      "validate": false,
+      "slots": {},
+      "arms": {
+        "0": {
+          "variant_name": "Start",
+          "cs_type_name": null,
+          "payload": "Unit"
+        },
+        "1": {
+          "variant_name": "Drop",
+          "cs_type_name": null,
+          "payload": "Unit"
+        },
+        "2": {
+          "variant_name": "Cancel",
+          "cs_type_name": null,
+          "payload": "Unit"
+        }
+      },
+      "reserved_slots": [],
+      "reserved_arms": []
+    },
     "gamecult.thing3::DropShadow": {
       "kind": "Record",
       "schema": null,
@@ -3436,6 +3630,14 @@
         },
         "4": {
           "name": "drag_over",
+          "wire_type": "option<ref:StyleOverride>",
+          "nullable": true,
+          "default": "Null",
+          "catalog_type_name": "GameCult.Thing.Contract.StyleOverride",
+          "domain": null
+        },
+        "5": {
+          "name": "dragging",
           "wire_type": "option<ref:StyleOverride>",
           "nullable": true,
           "default": "Null",
@@ -4784,6 +4986,14 @@
           "nullable": true,
           "default": "Null",
           "catalog_type_name": "GameCult.Thing.Contract.ValFiniteF64",
+          "domain": null
+        },
+        "10": {
+          "name": "drag",
+          "wire_type": "option<ref:DragConfig>",
+          "nullable": true,
+          "default": "Null",
+          "catalog_type_name": "GameCult.Thing.Contract.DragConfig",
           "domain": null
         }
       },

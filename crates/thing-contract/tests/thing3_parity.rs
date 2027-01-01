@@ -153,9 +153,11 @@ fn common_full(id: &str, cursor: CursorIcon, hit_mode: HitMode) -> NodeCommon {
                 path_stroke_paint: None,
                 cursor: Some(CursorIcon::Move),
             }),
+            dragging: None,
         }),
         translate: None,
         z_order: None,
+        drag: None,
     }
 }
 
@@ -171,6 +173,7 @@ fn common_min(id: &str) -> NodeCommon {
         states: None,
         translate: None,
         z_order: None,
+        drag: None,
     }
 }
 
@@ -641,6 +644,7 @@ fn canonical_composition() -> CompositionDocument {
                 states: None,
                 translate: None,
                 z_order: None,
+                drag: None,
             },
             style: box_style_default(),
             paint: Paint {
@@ -909,10 +913,11 @@ fn pointer_wheel_result_and_catalog_members_hold_invariants() {
     };
     assert!(cache.put_envelope::<CommandResult>(env).is_err());
 
-    // Pointer & Wheel auxiliary payloads + schema constants
+    // Pointer, Wheel & Drag auxiliary payloads + schema constants
     assert_eq!(EMPTY_PAYLOAD_SCHEMA, "gamecult.thing3.empty.v1");
     assert_eq!(POINTER_EVENT_SCHEMA, "gamecult.thing3.pointer_event.v1");
     assert_eq!(WHEEL_EVENT_SCHEMA, "gamecult.thing3.wheel_event.v1");
+    assert_eq!(DRAG_EVENT_SCHEMA, "gamecult.thing3.drag_event.v1");
 
     let ptr = PointerEventPayload {
         phase: PointerPhase::Down,
@@ -958,6 +963,29 @@ fn pointer_wheel_result_and_catalog_members_hold_invariants() {
     let rw = wire::encode_wheel_event(&whl).unwrap();
     assert_eq!(rw.schema, WHEEL_EVENT_SCHEMA);
     assert_eq!(wire::decode_wheel_event(&rw).unwrap(), whl);
+
+    let drg = DragEventPayload {
+        phase: DragPhase::Drop,
+        payload: "sword_01".into(),
+        surface_x: FiniteF64::try_new(120.0).unwrap(),
+        surface_y: FiniteF64::try_new(80.0).unwrap(),
+        over_surface: true,
+        target: Some(PointerHitTarget {
+            node: "slot_3".into(),
+            items: vec!["3".into()],
+            x: FiniteF64::try_new(0.5).unwrap(),
+            y: FiniteF64::try_new(0.5).unwrap(),
+            local_x: FiniteF64::try_new(16.0).unwrap(),
+            local_y: FiniteF64::try_new(16.0).unwrap(),
+            width: FiniteF64::try_new(32.0).unwrap(),
+            height: FiniteF64::try_new(32.0).unwrap(),
+        }),
+        modifiers: KeyModifiers::NONE,
+    };
+    let rd = wire::encode_drag_event(&drg).unwrap();
+    assert_eq!(rd.schema, DRAG_EVENT_SCHEMA);
+    assert_eq!(wire::decode_drag_event(&rd).unwrap(), drg);
+    assert!(wire::decode_drag_event(&RecordPayload { schema: "wrong".into(), bytes: rd.bytes }).is_err());
 
     // Parity catalog-members.tsv check across all 6 documents
     let tsv = std::fs::read_to_string(parity_dir().join("catalog-members.tsv")).unwrap();

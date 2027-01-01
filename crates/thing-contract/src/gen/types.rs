@@ -378,7 +378,7 @@ pub struct StyleOverride {
     pub cursor: ::std::option::Option<super::types::CursorIcon>,
 }
 
-/// Local renderer-owned visual state overrides (precedence: base < focus < hover < active < drag_over < disabled).
+/// Local renderer-owned visual state overrides (precedence: base < focus < hover < active < dragging < drag_over < disabled).
 #[derive(Clone, Debug, PartialEq, ::cultcache_rs::CultSlots)]
 #[cultcache(type_name = "GameCult.Thing.Contract.InteractionStyles")]
 pub struct InteractionStyles {
@@ -392,6 +392,8 @@ pub struct InteractionStyles {
     pub disabled: ::std::option::Option<super::types::StyleOverride>,
     #[cultcache(key = 4, default)]
     pub drag_over: ::std::option::Option<super::types::StyleOverride>,
+    #[cultcache(key = 5, default)]
+    pub dragging: ::std::option::Option<super::types::StyleOverride>,
 }
 
 #[derive(Clone, Debug, PartialEq, ::cultcache_rs::CultSlots)]
@@ -505,6 +507,46 @@ pub struct WheelEventPayload {
     #[cultcache(key = 8)]
     pub unit: super::types::WheelUnit,
     #[cultcache(key = 9)]
+    pub modifiers: super::types::KeyModifiers,
+}
+
+/// Client-owned 0ms pointer drag source. Allowed on Box, Image, Path, and Button.
+#[derive(Clone, Debug, PartialEq, ::cultcache_rs::CultSlots)]
+#[cultcache(type_name = "GameCult.Thing.Contract.DragConfig")]
+pub struct DragConfig {
+    #[cultcache(key = 0)]
+    pub payload: super::types::ValString,
+    #[cultcache(key = 1)]
+    pub hide_off_surface: bool,
+    #[cultcache(key = 2)]
+    pub threshold_px: super::domain::NonNegF64,
+    #[cultcache(key = 3)]
+    pub on_drop: super::types::CommandRef,
+    #[cultcache(key = 4, default)]
+    pub ghost_opacity: ::std::option::Option<super::domain::Opacity>,
+    #[cultcache(key = 5, default)]
+    pub on_drag_start: ::std::option::Option<super::types::CommandRef>,
+    #[cultcache(key = 6, default)]
+    pub on_cancel: ::std::option::Option<super::types::CommandRef>,
+}
+
+/// Raw RecordPayload body for drag lifecycle commands (gamecult.thing3.drag_event.v1).
+#[derive(Clone, Debug, PartialEq, ::cultcache_rs::CultSlots)]
+#[cultcache(type_name = "GameCult.Thing.Contract.DragEventPayload")]
+pub struct DragEventPayload {
+    #[cultcache(key = 0)]
+    pub phase: super::types::DragPhase,
+    #[cultcache(key = 1)]
+    pub payload: ::std::string::String,
+    #[cultcache(key = 2)]
+    pub surface_x: super::domain::FiniteF64,
+    #[cultcache(key = 3)]
+    pub surface_y: super::domain::FiniteF64,
+    #[cultcache(key = 4)]
+    pub over_surface: bool,
+    #[cultcache(key = 5)]
+    pub target: ::std::option::Option<super::types::PointerHitTarget>,
+    #[cultcache(key = 6)]
     pub modifiers: super::types::KeyModifiers,
 }
 
@@ -706,6 +748,8 @@ pub struct NodeCommon {
     pub translate: ::std::option::Option<super::types::TranslateVal>,
     #[cultcache(key = 9, default)]
     pub z_order: ::std::option::Option<super::types::ValFiniteF64>,
+    #[cultcache(key = 10, default)]
+    pub drag: ::std::option::Option<super::types::DragConfig>,
 }
 
 #[derive(Clone, Debug, PartialEq, ::cultcache_rs::CultSlots)]
@@ -1533,6 +1577,17 @@ pub enum PointerPhase {
     #[cultcache(key = 2)]
     Up,
     #[cultcache(key = 3)]
+    Cancel,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, ::cultcache_rs::CultUnion)]
+#[cultcache(type_name = "GameCult.Thing.Contract.DragPhase")]
+pub enum DragPhase {
+    #[cultcache(key = 0)]
+    Start,
+    #[cultcache(key = 1)]
+    Drop,
+    #[cultcache(key = 2)]
     Cancel,
 }
 

@@ -432,13 +432,14 @@
         ),
         (
             name: "InteractionStyles",
-            doc: Some("Local renderer-owned visual state overrides (precedence: base < focus < hover < active < drag_over < disabled)."),
+            doc: Some("Local renderer-owned visual state overrides (precedence: base < focus < hover < active < dragging < drag_over < disabled)."),
             slots: [
                 (key: 0, name: "hover", ty: Option(Named("StyleOverride")), default: Some(Null)),
                 (key: 1, name: "active", ty: Option(Named("StyleOverride")), default: Some(Null)),
                 (key: 2, name: "focus", ty: Option(Named("StyleOverride")), default: Some(Null)),
                 (key: 3, name: "disabled", ty: Option(Named("StyleOverride")), default: Some(Null)),
                 (key: 4, name: "drag_over", ty: Option(Named("StyleOverride")), default: Some(Null)),
+                (key: 5, name: "dragging", ty: Option(Named("StyleOverride")), default: Some(Null)),
             ],
         ),
 
@@ -518,6 +519,32 @@
                 (key: 7, name: "delta_y", ty: Named("FiniteF64")),
                 (key: 8, name: "unit", ty: Named("WheelUnit")),
                 (key: 9, name: "modifiers", ty: Named("KeyModifiers")),
+            ],
+        ),
+        (
+            name: "DragConfig",
+            doc: Some("Client-owned 0ms pointer drag source. Allowed on Box, Image, Path, and Button."),
+            slots: [
+                (key: 0, name: "payload", ty: Named("ValString")),
+                (key: 1, name: "hide_off_surface", ty: Bool),
+                (key: 2, name: "threshold_px", ty: Named("NonNegF64")),
+                (key: 3, name: "on_drop", ty: Named("CommandRef")),
+                (key: 4, name: "ghost_opacity", ty: Option(Named("Opacity")), default: Some(Null)),
+                (key: 5, name: "on_drag_start", ty: Option(Named("CommandRef")), default: Some(Null)),
+                (key: 6, name: "on_cancel", ty: Option(Named("CommandRef")), default: Some(Null)),
+            ],
+        ),
+        (
+            name: "DragEventPayload",
+            doc: Some("Raw RecordPayload body for drag lifecycle commands (gamecult.thing3.drag_event.v1)."),
+            slots: [
+                (key: 0, name: "phase", ty: Named("DragPhase")),
+                (key: 1, name: "payload", ty: String),
+                (key: 2, name: "surface_x", ty: Named("FiniteF64")),
+                (key: 3, name: "surface_y", ty: Named("FiniteF64")),
+                (key: 4, name: "over_surface", ty: Bool),
+                (key: 5, name: "target", ty: Option(Named("PointerHitTarget"))),
+                (key: 6, name: "modifiers", ty: Named("KeyModifiers")),
             ],
         ),
         (
@@ -676,6 +703,7 @@
                 (key: 7, name: "states", ty: Option(Named("InteractionStyles")), default: Some(Null)),
                 (key: 8, name: "translate", ty: Option(Named("TranslateVal")), default: Some(Null)),
                 (key: 9, name: "z_order", ty: Option(Named("ValFiniteF64")), default: Some(Null)),
+                (key: 10, name: "drag", ty: Option(Named("DragConfig")), default: Some(Null)),
             ],
         ),
         (
@@ -1251,6 +1279,14 @@
                 (key: 1, variant_name: "Move"),
                 (key: 2, variant_name: "Up"),
                 (key: 3, variant_name: "Cancel"),
+            ],
+        ),
+        (
+            name: "DragPhase",
+            arms: [
+                (key: 0, variant_name: "Start"),
+                (key: 1, variant_name: "Drop"),
+                (key: 2, variant_name: "Cancel"),
             ],
         ),
         (

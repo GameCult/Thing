@@ -332,6 +332,7 @@ function buildCommon(input: NodeCommonInput): NodeCommon {
           focus: input.focus ? buildStyleOverride(input.focus) : null,
           disabled: input.disabled ? buildStyleOverride(input.disabled) : null,
           dragOver: input.dragOver ? buildStyleOverride(input.dragOver) : null,
+          dragging: null,
         }
       : null;
 
@@ -346,6 +347,7 @@ function buildCommon(input: NodeCommonInput): NodeCommon {
     states,
     translate: null,
     zOrder: null,
+    drag: null,
   };
 }
 

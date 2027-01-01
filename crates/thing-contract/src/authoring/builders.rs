@@ -34,6 +34,7 @@ fn default_common() -> NodeCommon {
         states: None,
         translate: None,
         z_order: None,
+        drag: None,
     }
 }
 
@@ -63,7 +64,7 @@ fn default_box_style(display: Display, direction: Direction) -> BoxStyle {
 }
 
 fn ensure_states(common: &mut NodeCommon) -> &mut InteractionStyles {
-    common.states.get_or_insert(InteractionStyles { hover: None, active: None, focus: None, disabled: None, drag_over: None })
+    common.states.get_or_insert(InteractionStyles { hover: None, active: None, focus: None, disabled: None, drag_over: None, dragging: None })
 }
 
 macro_rules! impl_common_setters {

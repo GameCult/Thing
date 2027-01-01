@@ -80,6 +80,12 @@ Display
 DisplayBlock
 DisplayFlex
 DisplayGrid
+DragConfig
+DragEventPayload
+DragPhase
+DragPhaseCancel
+DragPhaseDrop
+DragPhaseStart
 DropShadow
 Edges
 Effect

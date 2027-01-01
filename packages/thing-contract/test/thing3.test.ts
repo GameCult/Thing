@@ -178,9 +178,11 @@ function commonFull(id: string, cursor: CursorIcon, hitMode: HitMode): NodeCommo
         pathStrokePaint: null,
         cursor: { kind: "Move" },
       },
+      dragging: null,
     },
     translate: null,
     zOrder: null,
+    drag: null,
   };
 }
 
@@ -196,6 +198,7 @@ function commonMin(id: string): NodeCommon {
     states: null,
     translate: null,
     zOrder: null,
+    drag: null,
   };
 }
 
@@ -513,6 +516,7 @@ function buildCanonicalComposition(): CompositionDocument {
         states: null,
         translate: null,
         zOrder: null,
+        drag: null,
       },
       style: boxStyleDefault(),
       paint: {
