@@ -619,7 +619,9 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
       activePointer = null;
       const [x, y] = localPoint(ev);
       const hints = readHostHintsAt(host, x, y);
-      if (!(hints !== null && hints.dragging && !hints.dragOverSurface)) {
+      if (hints !== null && hints.dragging && !hints.dragOverSurface) {
+        suppressNextClick = false;
+      } else {
         ev.stopPropagation();
       }
       if (hints !== null && !hints.overSurface) {
@@ -836,7 +838,6 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
     passthroughTarget.addEventListener("pointerdown", onPointerDown as EventListener, true);
     passthroughTarget.addEventListener("pointermove", onPointerMove as EventListener, true);
     passthroughTarget.addEventListener("mousedown", onPassthroughMouseDown as EventListener, true);
-    passthroughTarget.addEventListener("click", onPassthroughClick as EventListener, true);
     passthroughTarget.addEventListener("pointerleave", onPointerLeave as EventListener);
     passthroughTarget.addEventListener("wheel", onWheel as EventListener, {
       capture: true,
@@ -846,6 +847,7 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
     win.addEventListener("pointerup", onPointerUp as EventListener, true);
     win.addEventListener("pointercancel", onPointerCancel as EventListener, true);
     win.addEventListener("mouseup", onPassthroughMouseUp as EventListener, true);
+    win.addEventListener("click", onPassthroughClick as EventListener, true);
   } else {
     canvas.addEventListener("pointerdown", onPointerDown);
     canvas.addEventListener("pointermove", onPointerMove);
@@ -877,13 +879,13 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
       passthroughTarget.removeEventListener("pointerdown", onPointerDown as EventListener, true);
       passthroughTarget.removeEventListener("pointermove", onPointerMove as EventListener, true);
       passthroughTarget.removeEventListener("mousedown", onPassthroughMouseDown as EventListener, true);
-      passthroughTarget.removeEventListener("click", onPassthroughClick as EventListener, true);
       passthroughTarget.removeEventListener("pointerleave", onPointerLeave as EventListener);
       passthroughTarget.removeEventListener("wheel", onWheel as EventListener, true);
       passthroughTarget.removeEventListener("contextmenu", onContextMenu as EventListener, true);
       win.removeEventListener("pointerup", onPointerUp as EventListener, true);
       win.removeEventListener("pointercancel", onPointerCancel as EventListener, true);
       win.removeEventListener("mouseup", onPassthroughMouseUp as EventListener, true);
+      win.removeEventListener("click", onPassthroughClick as EventListener, true);
       restorePassthroughCursor();
     } else {
       canvas.removeEventListener("pointerdown", onPointerDown);

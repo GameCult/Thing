@@ -190,6 +190,20 @@ fn static_fill_is_visible(theme: &Theme, box_rect: Rect, fill: &thing_contract::
     }
 }
 
+fn fill_or_class_visible(
+    tree: &BoundTree,
+    theme: &Theme,
+    node_id: &str,
+    box_rect: Rect,
+    inline: Option<&thing_contract::FillPaint>,
+    class_fallback: Option<&thing_contract::StaticFillPaint>,
+) -> bool {
+    match inline {
+        Some(fill) => fill_is_visible(tree, theme, node_id, box_rect, fill),
+        None => class_fallback.is_some_and(|fill| static_fill_is_visible(theme, box_rect, fill)),
+    }
+}
+
 fn border_is_visible(
     tree: &BoundTree,
     theme: &Theme,
@@ -246,23 +260,46 @@ pub(super) fn node_claims_surface(
         || node_on_wheel(node).is_some()
         || match node {
             Node::Box(b) => {
-                let bg_visible = match b.paint.background.as_ref() {
-                    Some(fill) => fill_is_visible(tree, theme, &laid_node.id, box_rect, fill),
-                    None => class_base.is_some_and(|cb| {
-                        cb.background
-                            .as_ref()
-                            .is_some_and(|fill| static_fill_is_visible(theme, box_rect, fill))
-                    }),
-                };
+                let bg_visible = fill_or_class_visible(
+                    tree,
+                    theme,
+                    &laid_node.id,
+                    box_rect,
+                    b.paint.background.as_ref(),
+                    class_base.and_then(|cb| cb.background.as_ref()),
+                );
                 bg_visible || border_is_visible(tree, theme, &laid_node.id, box_rect, b.paint.border.as_ref(), class_base, k)
             }
             Node::Image(_) | Node::Plot(_) | Node::Embed(_) | Node::Use(_) => true,
             Node::Path(p) => {
-                p.fill.is_some()
-                    || class_base.is_some_and(|cb| cb.path_fill.is_some())
-                    || (p.stroke.is_some()
-                        && (p.stroke_paint.is_some()
-                            || class_base.is_some_and(|cb| cb.path_stroke_paint.is_some())))
+                let fill_visible = fill_or_class_visible(
+                    tree,
+                    theme,
+                    &laid_node.id,
+                    box_rect,
+                    p.fill.as_ref(),
+                    class_base.and_then(|cb| cb.path_fill.as_ref()),
+                );
+                let stroke_visible = p.stroke.as_ref().is_some_and(|s| {
+                    let (dw, dm) = (s.width.get(), s.miter_limit.get());
+                    let width = dw as f32;
+                    let miter_limit = dm as f32;
+                    dw.is_finite()
+                        && dm.is_finite()
+                        && width.is_finite()
+                        && width > 0.0
+                        && miter_limit.is_finite()
+                        && miter_limit >= 1.0
+                        && fill_or_class_visible(
+                            tree,
+                            theme,
+                            &laid_node.id,
+                            box_rect,
+                            p.stroke_paint.as_ref(),
+                            class_base.and_then(|cb| cb.path_stroke_paint.as_ref()),
+                        )
+                });
+                fill_visible || stroke_visible
             }
             Node::Text(t) => t.selectable,
             _ => false,

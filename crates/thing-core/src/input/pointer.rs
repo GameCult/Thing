@@ -487,10 +487,11 @@ impl Input {
     pub(crate) fn blur(
         &mut self,
         surface: Option<&str>,
-        surface_version: Option<thing_contract::Version>,
+        tree: Option<&BoundTree>,
         drafts: &mut Drafts,
         commands: &mut Commands,
     ) {
+        let surface_version = tree.map(|t| t.resolved().document().version);
         if matches!(self.pointer.press, Some(Press::ItemDrag { .. })) {
             let Some(Press::ItemDrag {
                 source_node,
@@ -526,6 +527,27 @@ impl Input {
                         modifiers: KeyModifiers::NONE,
                     },
                 });
+            }
+        } else if matches!(self.pointer.press, Some(Press::Pointer { .. })) {
+            let Some(Press::Pointer { node, command, last_payload, .. }) = self.pointer.press.take()
+            else {
+                unreachable!();
+            };
+            if let Some(surface) = surface {
+                commands.drop_pending_move(surface, &node);
+                if let Some(tree) = tree
+                    && let Some(located) = tree.locate(&node)
+                {
+                    commands.queue_cancel(QueuedCancel {
+                        surface_key: surface.to_string(),
+                        surface_version: tree.resolved().document().version,
+                        laid_node: node,
+                        declared_source: located.declared,
+                        items: located.items,
+                        command_id: command,
+                        payload: cancel_payload_of(&last_payload),
+                    });
+                }
             }
         } else {
             self.drop_press_silently(surface, drafts, commands);

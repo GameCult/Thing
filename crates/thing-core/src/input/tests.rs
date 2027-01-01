@@ -1730,3 +1730,140 @@ fn escape_blurs_focused_text_input_and_drops_wants_keyboard() {
     });
     assert_eq!(commands_of(&modal_rig.minted()), ["dismiss"]);
 }
+
+#[test]
+fn path_node_transparent_fill_and_stroke_do_not_claim_surface() {
+    let f64_fin = |v: f64| FiniteF64::try_new(v).unwrap();
+    let rect_ops = vec![
+        PathOp::MoveTo(PathMoveTo { x: f64_fin(0.0), y: f64_fin(0.0) }),
+        PathOp::LineTo(PathLineTo { x: f64_fin(40.0), y: f64_fin(0.0) }),
+        PathOp::LineTo(PathLineTo { x: f64_fin(40.0), y: f64_fin(40.0) }),
+        PathOp::Close,
+    ];
+    let transparent = solid(ColorVal::Rgba(rgba_u8(0, 0, 0, 0)));
+    let opaque = solid(ColorVal::Rgba(rgba_u8(200, 50, 50, 255)));
+    let stroke_style = StrokeStyle {
+        width: NonNegF64::try_new(2.0).unwrap(),
+        cap: StrokeCap::Butt,
+        join: StrokeJoin::Miter,
+        miter_limit: FiniteF64::try_new(4.0).unwrap(),
+    };
+    let zero_stroke = StrokeStyle {
+        width: NonNegF64::try_new(0.0).unwrap(),
+        cap: StrokeCap::Butt,
+        join: StrokeJoin::Miter,
+        miter_limit: FiniteF64::try_new(4.0).unwrap(),
+    };
+
+    // 1. Alpha-0 fill and no stroke -> over_surface == false (passes clicks through to 3D).
+    let p_alpha0 = path_node("p-alpha0", 40.0, 40.0, rect_ops.clone(), None, Some(transparent.clone()), None, None, None);
+
+    // 2. Alpha-0 fill overriding an opaque StyleClass.base.path_fill -> over_surface == false.
+    let mut p_override = match path_node("p-override", 40.0, 40.0, rect_ops.clone(), None, Some(transparent.clone()), None, None, None) {
+        Node::Path(p) => p,
+        _ => unreachable!(),
+    };
+    p_override.common.style_class = Some("opaque-path".into());
+
+    // 3. Zero-width stroke with opaque stroke_paint and no fill -> over_surface == false.
+    let p_zero_stroke = path_node("p-zero-stroke", 40.0, 40.0, rect_ops.clone(), None, None, Some(zero_stroke), Some(opaque.clone()), None);
+
+    // 4. Positive-width stroke with alpha-0 stroke_paint overriding opaque StyleClass.base.path_stroke_paint -> over_surface == false.
+    let mut p_alpha0_stroke = match path_node("p-alpha0-stroke", 40.0, 40.0, rect_ops.clone(), None, None, Some(stroke_style.clone()), Some(transparent), None) {
+        Node::Path(p) => p,
+        _ => unreachable!(),
+    };
+    p_alpha0_stroke.common.style_class = Some("opaque-stroke-path".into());
+
+    // 5. Opaque fill -> over_surface == true.
+    let p_opaque_fill = path_node("p-opaque-fill", 40.0, 40.0, rect_ops.clone(), None, Some(opaque.clone()), None, None, None);
+
+    // 6. Visible opaque stroke (width > 0) with no fill -> over_surface == true.
+    let p_opaque_stroke = path_node("p-opaque-stroke", 40.0, 40.0, rect_ops.clone(), None, None, Some(stroke_style.clone()), Some(opaque), None);
+
+    // 7. Inherited opaque StyleClass.base.path_fill with p.fill == None -> over_surface == true.
+    let mut p_class_fill = match path_node("p-class-fill", 40.0, 40.0, rect_ops, None, None, None, None, None) {
+        Node::Path(p) => p,
+        _ => unreachable!(),
+    };
+    p_class_fill.common.style_class = Some("opaque-path".into());
+
+    let mut doc = surface(
+        column(
+            "root",
+            None,
+            Overflow::Visible,
+            vec![
+                p_alpha0,
+                Node::Path(p_override),
+                p_zero_stroke,
+                Node::Path(p_alpha0_stroke),
+                p_opaque_fill,
+                p_opaque_stroke,
+                Node::Path(p_class_fill),
+            ],
+        ),
+        vec![],
+    );
+    doc.styles = Some(vec![
+        StyleClass {
+            name: "opaque-path".into(),
+            base: Some(StyleOverride {
+                background: None,
+                border: None,
+                radii: None,
+                shadow: None,
+                opacity: None,
+                text_color: None,
+                path_fill: Some(StaticFillPaint::Solid(StaticSolidFill {
+                    color: ColorRef::Rgba(rgba_u8(10, 200, 10, 255)),
+                })),
+                path_stroke_paint: None,
+                cursor: None,
+            }),
+            states: None,
+        },
+        StyleClass {
+            name: "opaque-stroke-path".into(),
+            base: Some(StyleOverride {
+                background: None,
+                border: None,
+                radii: None,
+                shadow: None,
+                opacity: None,
+                text_color: None,
+                path_fill: None,
+                path_stroke_paint: Some(StaticFillPaint::Solid(StaticSolidFill {
+                    color: ColorRef::Rgba(rgba_u8(10, 10, 200, 255)),
+                })),
+                cursor: None,
+            }),
+            states: None,
+        },
+    ]);
+
+    let rig = Rig::new(Port::new(), &doc, MODES[0]);
+    let hints_at = |id: &str| {
+        let pt = inside(rig.rect(id));
+        rig.input.hints(
+            &rig.rendered,
+            &rig.laid,
+            &rig.tree,
+            &Theme::std(),
+            1.0,
+            Some(pt),
+            &rig.surface,
+            &rig.commands,
+            false,
+        )
+    };
+
+    assert!(!hints_at("p-alpha0").over_surface, "alpha-0 PathNode fill must not steal clicks");
+    assert!(!hints_at("p-alpha0").wants_pointer);
+    assert!(!hints_at("p-override").over_surface, "alpha-0 PathNode fill overriding opaque class path_fill must pass through");
+    assert!(!hints_at("p-zero-stroke").over_surface, "zero-width PathNode stroke must not claim surface");
+    assert!(!hints_at("p-alpha0-stroke").over_surface, "alpha-0 PathNode stroke_paint overriding opaque class path_stroke_paint must pass through");
+    assert!(hints_at("p-opaque-fill").over_surface, "opaque PathNode fill must claim surface");
+    assert!(hints_at("p-opaque-stroke").over_surface, "visible opaque PathNode stroke (width > 0) must claim surface");
+    assert!(hints_at("p-class-fill").over_surface, "inherited opaque class path_fill must claim surface");
+}
