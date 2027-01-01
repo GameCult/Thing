@@ -375,7 +375,7 @@ By default, `serveWidget` refuses non-loopback hosts unless `allowNonLoopback: t
 `TextNode.spans` renders mixed inline styles (per-span `style_token`, `color`, `bold`, `italic`, `underline`) with full cross-span Unicode bidirectional reordering, line wrapping, and ellipsis clamping:
 
 - **Rust:** `rich_text([text_span("Host ").bold(true), text_span(metrics.field(HostMetrics::STATUS_LABEL)).color(hex("#38bdf8")).underline(true)]).ellipsis(true)` (or `.spans(...)` / `.span(...)` on `text(...)`).
-- **C#:** `c.RichText([TextSpan.Of("Host ", bold: true), TextSpan.Bind(metrics.Bind(x => x.StatusLabel), color: Rgba.Hex("#38bdf8"), underline: true)], ellipsis: true)` (or `.Spans(...)` on `Text(...)`).
+- **C#:** `c.RichText(new[] { TextSpan.Of("Host ", bold: true), TextSpan.Bind(metrics.Bind(x => x.StatusLabel), color: Rgba.Hex("#38bdf8"), underline: true) }, ellipsis: true)` (or `.Spans(...)` on `Text(...)`).
 - **TypeScript:** `ui.richText([ui.textSpan("Host ", { bold: true }), ui.textSpan(bind(metrics, "StatusLabel"), { color: "#38bdf8", underline: true })], { ellipsis: true })` (or `{ spans: [...] }` on `ui.text(...)`).
 
 ## Game UI patterns: live input, floating markers, and 0 ms drag-to-3D
@@ -476,7 +476,7 @@ Each `WidgetDescriptor` declares:
 - `order`: sort priority inside the provider's section
 - `allowedModalKeys`: surface keys owned by the provider that may promote to modal dialogs via `HostEffect::OpenSurface`
 
-`serve_widget`, `ThingProvider`, and `serveWidget` emit `WidgetManifest` when configured and inspect the `?mode=widgets` query parameter: standard connections (such as `/ws` for `mountThingWeb` or `thing-native --url ws://.../ws`) automatically emit a trailing `0x05 MountSurface` for the primary surface (`surfaces[0]`), whereas `/ws?mode=widgets` (used by multi-provider bento hosts such as `ansuz`) omits `0x05 MountSurface`. Multi-mode providers (such as `thing-yggdrasil-dash`) also inspect `/ws?mode=widgets` to switch between full-surface mode and widget-card mode, while `thing-starfire-dash` is widget-only (`WidgetManifest` on all connections). Point `ansuz` at one or more providers with a `providers.toml` file:
+`serve_widget`, `ThingProvider`, and `serveWidget` emit `WidgetManifest` when configured and inspect the `?mode=widgets` query parameter: standard connections (such as `/ws` for `mountThingWeb` or `thing-native --url ws://.../ws`) automatically emit a trailing `0x05 MountSurface` for the primary surface (`surfaces[0]`), whereas `/ws?mode=widgets` (used by multi-provider bento hosts such as `ansuz`) omits `0x05 MountSurface`. Multi-mode providers (such as `thing-yggdrasil-dash`) also inspect `/ws?mode=widgets` to switch between full-surface mode and widget-card mode, while `thing-starfire-dash` is widget-only (`WidgetManifest` on all connections). `thing-native` and `ansuz` support both `ws://` (loopback/WireGuard) and `wss://` (TLS-terminated reverse proxies like Caddy/nginx), while the built-in minimal servers speak plain `ws://` by default (terminate TLS at your reverse proxy or WireGuard). Point `ansuz` at one or more providers with a `providers.toml` file:
 
 ```toml
 [grid]
@@ -506,4 +506,5 @@ Beyond `BoxNode`, `TextNode`, and `ButtonNode`, the same `Ui` / `ui` builders ex
 - **Charts (`PlotNode`):** Render `Line`, `Bar`, or 2-op gradient `Area` charts with normalized `ObjectBoundingBox` `[0..1]` gradients, optional `extra_series`, guides, glow, and peak markers.
 - **Reactive vector `PathNode`:** Combine `fill` and `stroke` (`stroke_paint`) on one `PathNode`, use `PathOp::Line` with `StrokeCap::Round` for single-contour variable-width bitangent capsules, and bind `PathArc.end_rad` or `PathRoundedRect` radii to live telemetry. Leave `cache_key` as `None` whenever `PathNode.ops` contains reactive `Val::Bind` or `Val::Param` slots.
 - **Form controls and rich tooltips:** `ToggleNode`, `SliderNode` (with `on_scrub`), `TextInputNode` (with `on_change`), and `SelectNode` manage local `Drafts` automatically, and `Box`, `Image`, `Button`, and `Path` support `tooltip_node` subtrees.
+- **Images (`ImageNode` / `AssetCatalog`):** Inline `data:image/png;base64,...` is the guaranteed cross-host image format across both `thing-native` and `@gamecult/thing-web` (while `@gamecult/thing-web` also supports `https://`/`http://`/JPEG/WebP and `thing-native` supports local PNG files under `--asset-dir`).
 - **Lists (`RepeatNode`) and templates (`CompositionDocument`):** `RepeatNode` iterates over a `CollectionSource` (`Records` prefix or `Member` array) keyed by `key_member`, and `UseNode` expands published `CompositionDocument` templates with typed `ParamDecl` arguments and `SlotNode` placeholders.

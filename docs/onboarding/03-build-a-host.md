@@ -222,7 +222,7 @@ cargo run -p thing-native -- --url ws://127.0.0.1:18890/ws --font "Resources/Fon
 
 Common flags on `thing-native` and `ansuz`:
 
-- `--url <ws://...>`: connect to a single provider (`ws://` endpoints only; `wss://` is rejected)
+- `--url <ws://|wss://...>`: connect to a single provider (`ws://` for loopback/WireGuard and `wss://` for TLS-terminated reverse proxies like Caddy/nginx)
 - `--config <providers.toml>`: connect to multiple providers in `/ws?mode=widgets` bento layout
 - `--widget`: undecorated transparent window with 6 px edge resize and drag move
 - `--acrylic`: enable Windows 11 Acrylic translucency (falls back cleanly on other platforms)
