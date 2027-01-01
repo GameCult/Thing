@@ -559,6 +559,7 @@ where
                                 let _conn_slot = conn_slot;
                                 handle_client(
                                     stream,
+                                    addr,
                                     state,
                                     shutdown,
                                     handler,
@@ -676,10 +677,76 @@ fn parse_origin_authority(raw: &str) -> Option<(&'static str, ParsedHost<'_>, u1
     Some((scheme, host, port))
 }
 
-fn is_allowed_ws_origin(
-    headers: &tungstenite::http::HeaderMap,
+fn has_explicit_port(authority: &str) -> bool {
+    if let Some(after_bracket) = authority.strip_prefix('[') {
+        after_bracket
+            .find(']')
+            .is_some_and(|end| after_bracket[end + 1..].starts_with(':'))
+    } else {
+        authority.contains(':')
+    }
+}
+
+fn is_loopback_parsed_host(host: &ParsedHost<'_>, bound_ip: IpAddr) -> bool {
+    match host {
+        ParsedHost::Name(name) => name.eq_ignore_ascii_case("localhost"),
+        ParsedHost::Ip(ip) => {
+            *ip == bound_ip
+                || *ip == IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
+                || *ip == IpAddr::V6(Ipv6Addr::LOCALHOST)
+        }
+    }
+}
+
+fn is_allowed_host(
+    req_host: &ParsedHost<'_>,
+    req_port: u16,
+    explicit_port: bool,
+    bound_addr: SocketAddr,
     allowed_origins: &[String],
 ) -> bool {
+    let bound_ip = bound_addr.ip();
+    if req_port == bound_addr.port() {
+        let matches_bound = if bound_ip.is_loopback() || bound_ip.is_unspecified() {
+            is_loopback_parsed_host(req_host, bound_ip)
+        } else {
+            matches!(req_host, ParsedHost::Ip(ip) if *ip == bound_ip)
+        };
+        if matches_bound {
+            return true;
+        }
+    }
+    allowed_origins.iter().any(|allowed| {
+        parse_origin_authority(allowed).is_some_and(|(scheme, allowed_host, allowed_port)| {
+            req_host.eq_host(&allowed_host)
+                && (req_port == allowed_port
+                    || req_port == bound_addr.port()
+                    || (scheme == "https" && !explicit_port))
+        })
+    })
+}
+
+fn is_allowed_ws_origin(
+    headers: &tungstenite::http::HeaderMap,
+    bound_addr: SocketAddr,
+    allowed_origins: &[String],
+) -> bool {
+    let mut hosts = headers.get_all(tungstenite::http::header::HOST).iter();
+    let (Some(h), None) = (hosts.next(), hosts.next()) else {
+        return false;
+    };
+    let Ok(host_raw) = h.to_str() else {
+        return false;
+    };
+    let host_trimmed = host_raw.trim();
+    let Some((req_host, req_port)) = parse_authority(host_trimmed, 80) else {
+        return false;
+    };
+    let explicit_port = has_explicit_port(host_trimmed);
+    if !is_allowed_host(&req_host, req_port, explicit_port, bound_addr, allowed_origins) {
+        return false;
+    }
+
     let mut origins = headers.get_all(tungstenite::http::header::ORIGIN).iter();
     let Some(first) = origins.next() else {
         return true;
@@ -693,16 +760,8 @@ fn is_allowed_ws_origin(
     let Some((scheme, origin_host, origin_port)) = parse_origin_authority(raw) else {
         return false;
     };
-    if scheme == "http" {
-        let mut hosts = headers.get_all(tungstenite::http::header::HOST).iter();
-        if let (Some(h), None) = (hosts.next(), hosts.next())
-            && let Ok(host_raw) = h.to_str()
-            && let Some((req_host, req_port)) = parse_authority(host_raw.trim(), 80)
-            && origin_host.eq_host(&req_host)
-            && origin_port == req_port
-        {
-            return true;
-        }
+    if scheme == "http" && origin_host.eq_host(&req_host) && origin_port == req_port {
+        return true;
     }
     allowed_origins.iter().any(|allowed| allowed == raw)
 }
@@ -781,6 +840,7 @@ fn drain_pending_frames(
 
 fn handle_client<F>(
     stream: TcpStream,
+    bound_addr: SocketAddr,
     state: Arc<Mutex<ServerState>>,
     shutdown: Arc<AtomicBool>,
     handler: Arc<F>,
@@ -810,7 +870,7 @@ fn handle_client<F>(
                     .expect("valid 404 response");
                 return Err(err_resp);
             }
-            if is_allowed_ws_origin(req.headers(), &allowed_origins) {
+            if is_allowed_ws_origin(req.headers(), bound_addr, &allowed_origins) {
                 widget_mode = is_widget_mode_query(req.uri().query());
                 Ok(resp)
             } else {
@@ -1532,9 +1592,37 @@ mod tests {
             )
             .starts_with("HTTP/1.1 403")
         );
-        // Default port 80 matches omitted port when Host matches.
+        // DNS rebinding (`Host: evil.com:PORT` paired with `Origin: http://evil.com:PORT` or absent Origin)
+        // and wrong-port / missing Host headers are rejected with 403.
+        let evil_host = format!("evil.com:{}", addr.port());
+        let evil_origin = format!("http://{evil_host}");
+        assert!(
+            raw_ws_upgrade_status_path(addr, "/ws", Some(&evil_host), &[&evil_origin])
+                .starts_with("HTTP/1.1 403")
+        );
+        assert!(
+            raw_ws_upgrade_status_path(addr, "/ws", Some(&evil_host), &[])
+                .starts_with("HTTP/1.1 403")
+        );
+        assert!(
+            raw_ws_upgrade_status_path(addr, "/ws", None, &[])
+                .starts_with("HTTP/1.1 403")
+        );
         assert!(
             raw_ws_upgrade_status_path(addr, "/ws", Some("localhost"), &["http://localhost:80"])
+                .starts_with("HTTP/1.1 403")
+        );
+        // Loopback Host aliases (`localhost`, `[::1]`) at the bound port are allowed.
+        let localhost_host = format!("localhost:{}", addr.port());
+        let localhost_origin = format!("http://{localhost_host}");
+        assert!(
+            raw_ws_upgrade_status_path(addr, "/ws", Some(&localhost_host), &[&localhost_origin])
+                .starts_with("HTTP/1.1 101")
+        );
+        let ipv6_host = format!("[::1]:{}", addr.port());
+        let ipv6_origin = format!("http://{ipv6_host}");
+        assert!(
+            raw_ws_upgrade_status_path(addr, "/ws", Some(&ipv6_host), &[&ipv6_origin])
                 .starts_with("HTTP/1.1 101")
         );
         // Same-Host Origin and absent Origin are allowed.
@@ -1551,12 +1639,21 @@ mod tests {
             .allowed_origins(vec![
                 "https://trusted.example".into(),
                 "http://localhost:5173".into(),
+                "http://localhost:80".into(),
             ]),
             |inv| CommandResult::completed(inv, Seq::first(), None, false, None),
         )
         .expect("start custom origin server");
         let custom_addr = custom_server.local_addr();
         let custom_same_host = format!("http://{custom_addr}");
+        assert!(
+            raw_ws_upgrade_status_path(custom_addr, "/ws", Some("localhost"), &["http://localhost:80"])
+                .starts_with("HTTP/1.1 101")
+        );
+        assert!(
+            raw_ws_upgrade_status_path(custom_addr, "/ws", Some("trusted.example"), &["https://trusted.example"])
+                .starts_with("HTTP/1.1 101")
+        );
         assert!(
             raw_ws_upgrade_status(custom_addr, &["https://trusted.example"])
                 .starts_with("HTTP/1.1 101")

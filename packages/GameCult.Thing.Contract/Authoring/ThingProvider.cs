@@ -373,7 +373,10 @@ namespace GameCult.Thing.Contract.Authoring
             int? maxClients = null)
         {
             var normalizedPrefix = NormalizeAndValidateLoopbackPrefix(httpPrefix);
-            var normalizedWsPath = NormalizeHttpPath(new Uri(normalizedPrefix, UriKind.Absolute).AbsolutePath);
+            var boundUri = new Uri(normalizedPrefix, UriKind.Absolute);
+            var normalizedWsPath = NormalizeHttpPath(boundUri.AbsolutePath);
+            var boundHost = boundUri.Host;
+            var boundPort = boundUri.Port;
             var effectiveMaxClients = maxClients ?? _maxClients;
             if (effectiveMaxClients < 1)
             {
@@ -429,6 +432,8 @@ namespace GameCult.Thing.Contract.Authoring
                             ctx.Request.Headers.GetValues("Origin"),
                             ctx.Request.Headers.GetValues("Host"),
                             ctx.Request.IsSecureConnection,
+                            boundHost,
+                            boundPort,
                             effectiveAllowedOrigins))
                     {
                         ctx.Response.StatusCode = 403;
@@ -801,12 +806,75 @@ namespace GameCult.Thing.Contract.Authoring
                 : path;
         }
 
+        private static bool HasExplicitPort(string authority)
+        {
+            if (authority.Length > 0 && authority[0] == '[')
+            {
+                var closeIdx = authority.IndexOf(']');
+                return closeIdx >= 0 && closeIdx + 1 < authority.Length && authority[closeIdx + 1] == ':';
+            }
+
+            return authority.IndexOf(':') >= 0;
+        }
+
+        private static bool IsAllowedHost(
+            string reqHost,
+            int reqPort,
+            bool explicitPort,
+            string boundHost,
+            int boundPort,
+            IReadOnlyCollection<string>? allowedOrigins)
+        {
+            if (reqPort == boundPort)
+            {
+                var matchesBound = HostsEqual(reqHost, "localhost")
+                    || HostsEqual(reqHost, "127.0.0.1")
+                    || HostsEqual(reqHost, "[::1]")
+                    || (TryParseAuthority(boundHost, boundPort, out var normBoundHost, out _) && HostsEqual(reqHost, normBoundHost));
+                if (matchesBound)
+                {
+                    return true;
+                }
+            }
+
+            if (allowedOrigins is not null)
+            {
+                foreach (var allowed in allowedOrigins)
+                {
+                    if (TryParseOriginAuthority(allowed, out var allowedScheme, out var allowedHost, out var allowedPort)
+                        && HostsEqual(reqHost, allowedHost)
+                        && (reqPort == allowedPort
+                            || reqPort == boundPort
+                            || (string.Equals(allowedScheme, "https", StringComparison.Ordinal) && !explicitPort)))
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            return false;
+        }
+
         private static bool IsAllowedOrigin(
             string[]? originValues,
             string[]? hostValues,
             bool isSecureConnection,
+            string boundHost,
+            int boundPort,
             IReadOnlyCollection<string>? allowedOrigins)
         {
+            if (hostValues is null || hostValues.Length != 1)
+            {
+                return false;
+            }
+
+            var hostTrimmed = hostValues[0].Trim();
+            if (!TryParseAuthority(hostTrimmed, isSecureConnection ? 443 : 80, out var reqHost, out var reqPort)
+                || !IsAllowedHost(reqHost, reqPort, HasExplicitPort(hostTrimmed), boundHost, boundPort, allowedOrigins))
+            {
+                return false;
+            }
+
             if (originValues is null || originValues.Length == 0)
             {
                 return true;
@@ -825,9 +893,6 @@ namespace GameCult.Thing.Contract.Authoring
 
             var expectedScheme = isSecureConnection ? "https" : "http";
             if (string.Equals(originScheme, expectedScheme, StringComparison.Ordinal)
-                && hostValues is not null
-                && hostValues.Length == 1
-                && TryParseAuthority(hostValues[0].Trim(), isSecureConnection ? 443 : 80, out var reqHost, out var reqPort)
                 && HostsEqual(originHost, reqHost)
                 && originPort == reqPort)
             {

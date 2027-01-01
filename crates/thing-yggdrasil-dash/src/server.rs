@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::io::{Cursor, ErrorKind, Read, Write};
-use std::net::{Ipv6Addr, SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, SyncSender, TrySendError};
@@ -189,6 +189,7 @@ pub fn serve_listener(
     hub: Arc<ClientHub>,
     shutdown: Arc<AtomicBool>,
 ) -> Result<()> {
+    let bound_addr = listener.local_addr()?;
     let _ = listener.set_nonblocking(true);
     let active_http = Arc::new(AtomicUsize::new(0));
 
@@ -206,7 +207,7 @@ pub fn serve_listener(
                 let hub = Arc::clone(&hub);
                 let shutdown = Arc::clone(&shutdown);
                 let _ = spawn_conn(guard, move || {
-                    handle_connection(stream, &web_root, &providers, &hub, &shutdown);
+                    handle_connection(stream, bound_addr, &web_root, &providers, &hub, &shutdown);
                 });
             }
             Err(e) if e.kind() == ErrorKind::WouldBlock => {
@@ -295,6 +296,7 @@ fn spawn_conn(
 
 fn handle_connection(
     mut stream: TcpStream,
+    bound_addr: SocketAddr,
     web_root: &Path,
     providers: &DashProviders,
     hub: &Arc<ClientHub>,
@@ -334,7 +336,7 @@ fn handle_connection(
     }
 
     if path_only == "/ws" {
-        handle_ws_upgrade(stream, req, providers, hub, shutdown);
+        handle_ws_upgrade(stream, req, bound_addr, providers, hub, shutdown);
         return;
     }
 
@@ -528,6 +530,7 @@ fn parse_ws_mode(target: &str) -> WsMode {
 fn handle_ws_upgrade(
     mut stream: TcpStream,
     req: ParsedHttpRequest,
+    bound_addr: SocketAddr,
     providers: &DashProviders,
     hub: &Arc<ClientHub>,
     shutdown: &AtomicBool,
@@ -544,7 +547,7 @@ fn handle_ws_upgrade(
         return;
     }
 
-    if !is_allowed_ws_request(&req) {
+    if !is_allowed_ws_request(&req, bound_addr) {
         let _ = write_http_text(&mut stream, 403, "Forbidden", "cross-origin websocket rejected\n");
         return;
     }
@@ -777,18 +780,22 @@ fn write_http_bytes(
     stream.flush()
 }
 
-fn parse_origin_authority(raw: &str) -> Option<&str> {
-    if raw.is_empty() || raw.eq_ignore_ascii_case("null") {
-        return None;
+enum ParsedHost<'a> {
+    Ip(IpAddr),
+    Name(&'a str),
+}
+
+impl ParsedHost<'_> {
+    fn eq_host(&self, other: &ParsedHost<'_>) -> bool {
+        match (self, other) {
+            (ParsedHost::Ip(a), ParsedHost::Ip(b)) => a == b,
+            (ParsedHost::Name(a), ParsedHost::Name(b)) => a.eq_ignore_ascii_case(b),
+            _ => false,
+        }
     }
-    let bytes = raw.as_bytes();
-    let rest = if bytes.get(..7).is_some_and(|p| p.eq_ignore_ascii_case(b"http://")) {
-        &raw[7..]
-    } else if bytes.get(..8).is_some_and(|p| p.eq_ignore_ascii_case(b"https://")) {
-        &raw[8..]
-    } else {
-        return None;
-    };
+}
+
+fn parse_authority(rest: &str, default_port: u16) -> Option<(ParsedHost<'_>, u16)> {
     if rest.is_empty()
         || rest.bytes().any(|b| {
             b.is_ascii_control()
@@ -806,50 +813,102 @@ fn parse_origin_authority(raw: &str) -> Option<&str> {
             return None;
         }
         let tail = &after_bracket[end + 1..];
-        if !tail.is_empty() {
+        let port = if tail.is_empty() {
+            default_port
+        } else {
             let port_str = tail.strip_prefix(':')?;
-            if port_str.is_empty()
-                || !port_str.bytes().all(|b| b.is_ascii_digit())
-                || port_str.parse::<u16>().is_err()
-            {
+            if port_str.is_empty() || !port_str.bytes().all(|b| b.is_ascii_digit()) {
                 return None;
             }
-        }
-        return Some(rest);
+            port_str.parse::<u16>().ok()?
+        };
+        return Some((ParsedHost::Ip(IpAddr::V6(ipv6)), port));
     }
-    if let Some((host, port_str)) = rest.split_once(':') {
-        if host.is_empty()
-            || port_str.is_empty()
-            || !port_str.bytes().all(|b| b.is_ascii_digit())
-            || port_str.parse::<u16>().is_err()
-        {
+    let (host, port) = if let Some((host, port_str)) = rest.split_once(':') {
+        if host.is_empty() || port_str.is_empty() || !port_str.bytes().all(|b| b.is_ascii_digit()) {
             return None;
         }
+        (host, port_str.parse::<u16>().ok()?)
+    } else {
+        (rest, default_port)
+    };
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        if matches!(ip, IpAddr::V6(_)) {
+            return None;
+        }
+        Some((ParsedHost::Ip(ip), port))
+    } else {
+        Some((ParsedHost::Name(host), port))
     }
-    Some(rest)
 }
 
-fn is_allowed_ws_request(req: &ParsedHttpRequest) -> bool {
-    req.header_count("origin") <= 1
-        && req.header_count("host") <= 1
-        && is_allowed_ws_origin(req.header("origin"), req.header("host"))
+fn parse_origin_authority(raw: &str) -> Option<(&'static str, ParsedHost<'_>, u16)> {
+    if raw.is_empty() || raw.eq_ignore_ascii_case("null") {
+        return None;
+    }
+    let bytes = raw.as_bytes();
+    let (scheme, rest, default_port) =
+        if bytes.get(..7).is_some_and(|p| p.eq_ignore_ascii_case(b"http://")) {
+            ("http", &raw[7..], 80)
+        } else if bytes.get(..8).is_some_and(|p| p.eq_ignore_ascii_case(b"https://")) {
+            ("https", &raw[8..], 443)
+        } else {
+            return None;
+        };
+    let (host, port) = parse_authority(rest, default_port)?;
+    Some((scheme, host, port))
+}
+
+fn is_allowed_host(req_host: &ParsedHost<'_>, req_port: u16, bound_addr: SocketAddr) -> bool {
+    if req_port != bound_addr.port() {
+        return false;
+    }
+    let bound_ip = bound_addr.ip();
+    if bound_ip.is_loopback() || bound_ip.is_unspecified() {
+        match req_host {
+            ParsedHost::Name(name) => name.eq_ignore_ascii_case("localhost"),
+            ParsedHost::Ip(ip) => {
+                *ip == bound_ip
+                    || *ip == IpAddr::V4(Ipv4Addr::LOCALHOST)
+                    || *ip == IpAddr::V6(Ipv6Addr::LOCALHOST)
+            }
+        }
+    } else {
+        matches!(req_host, ParsedHost::Ip(ip) if *ip == bound_ip)
+    }
+}
+
+fn is_allowed_ws_request(req: &ParsedHttpRequest, bound_addr: SocketAddr) -> bool {
+    if req.header_count("origin") > 1 || req.header_count("host") != 1 {
+        return false;
+    }
+    let Some(host_raw) = req.header("host") else {
+        return false;
+    };
+    let Some((req_host, req_port)) = parse_authority(host_raw.trim(), 80) else {
+        return false;
+    };
+    is_allowed_host(&req_host, req_port, bound_addr)
+        && is_allowed_ws_origin(req.header("origin"), Some(host_raw))
 }
 
 /// Validates CSWSH same-host origin policy (`Origin` absent -> allowed for native clients;
-/// `Origin` present -> strict RFC 6455 `http://`/`https://` authority without path/query/fragment/
+/// `Origin` present -> strict RFC 6455 `http://` authority without path/query/fragment/
 /// backslash/userinfo/control/IPv4-mapped-IPv6 must match `Host` header case-insensitively).
 pub fn is_allowed_ws_origin(origin: Option<&str>, host: Option<&str>) -> bool {
-    let Some(origin) = origin else {
-        return true;
-    };
     let Some(host) = host else {
         return false;
     };
-    let Some(origin_authority) = parse_origin_authority(origin) else {
+    let Some((req_host, req_port)) = parse_authority(host.trim(), 80) else {
         return false;
     };
-    let host = host.trim();
-    !host.is_empty() && origin_authority.eq_ignore_ascii_case(host)
+    let Some(origin) = origin else {
+        return true;
+    };
+    let Some((scheme, origin_host, origin_port)) = parse_origin_authority(origin) else {
+        return false;
+    };
+    scheme == "http" && origin_host.eq_host(&req_host) && origin_port == req_port
 }
 
 /// Resolves a URL path under `web_root`, rejecting `..`, backslashes, NUL bytes, percent-encoded
@@ -1047,9 +1106,48 @@ mod tests {
             );
         }
         assert!(!is_allowed_ws_origin(
+            Some("https://10.77.0.1:18890"),
+            Some("10.77.0.1:18890")
+        ));
+        assert!(!is_allowed_ws_origin(
             Some("http://[::ffff:127.0.0.1]:18890"),
             Some("[::ffff:127.0.0.1]:18890")
         ));
+
+        let wg_addr: SocketAddr = "10.77.0.1:18890".parse().unwrap();
+        let wg_ok = ParsedHttpRequest {
+            method: "GET".into(),
+            target: "/ws".into(),
+            version: "HTTP/1.1".into(),
+            headers: vec![
+                ("Host".into(), "10.77.0.1:18890".into()),
+                ("Origin".into(), "http://10.77.0.1:18890".into()),
+            ],
+            leftover: vec![],
+        };
+        assert!(is_allowed_ws_request(&wg_ok, wg_addr));
+        let rebind_req = ParsedHttpRequest {
+            method: "GET".into(),
+            target: "/ws".into(),
+            version: "HTTP/1.1".into(),
+            headers: vec![
+                ("Host".into(), "evil.com:18890".into()),
+                ("Origin".into(), "http://evil.com:18890".into()),
+            ],
+            leftover: vec![],
+        };
+        assert!(!is_allowed_ws_request(&rebind_req, wg_addr));
+        let wrong_loopback_on_wg = ParsedHttpRequest {
+            method: "GET".into(),
+            target: "/ws".into(),
+            version: "HTTP/1.1".into(),
+            headers: vec![
+                ("Host".into(), "localhost:18890".into()),
+                ("Origin".into(), "http://localhost:18890".into()),
+            ],
+            leftover: vec![],
+        };
+        assert!(!is_allowed_ws_request(&wrong_loopback_on_wg, wg_addr));
 
         let srv = TestServer::start();
         let mut sock = TcpStream::connect(srv.addr).unwrap();
@@ -1062,6 +1160,32 @@ mod tests {
         let mut resp = String::new();
         sock.read_to_string(&mut resp).unwrap();
         assert!(resp.starts_with("HTTP/1.1 403 Forbidden"), "got {resp:?}");
+
+        for (host_hdr, origin_hdr, expect_101) in [
+            (format!("evil.com:{}", srv.addr.port()), Some(format!("http://evil.com:{}", srv.addr.port())), false),
+            (format!("evil.com:{}", srv.addr.port()), None, false),
+            (format!("{}", srv.addr), Some(format!("https://{}", srv.addr)), false),
+            (format!("localhost:{}", srv.addr.port()), Some(format!("http://localhost:{}", srv.addr.port())), true),
+        ] {
+            let mut s = TcpStream::connect(srv.addr).unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let mut req = format!(
+                "GET /ws HTTP/1.1\r\nHost: {host_hdr}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n"
+            );
+            if let Some(orig) = origin_hdr {
+                req.push_str(&format!("Origin: {orig}\r\n"));
+            }
+            req.push_str("\r\n");
+            s.write_all(req.as_bytes()).unwrap();
+            let mut buf = [0u8; 256];
+            let n = s.read(&mut buf).unwrap();
+            let line = std::str::from_utf8(&buf[..n]).unwrap();
+            if expect_101 {
+                assert!(line.starts_with("HTTP/1.1 101 "), "expected 101, got {line:?}");
+            } else {
+                assert!(line.starts_with("HTTP/1.1 403 "), "expected 403, got {line:?}");
+            }
+        }
 
         let _ = fs::remove_file(&outside);
         let _ = fs::remove_dir_all(&root);

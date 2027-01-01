@@ -659,6 +659,14 @@ public sealed class AuthoringTests
         Assert.That(await RawWsUpgradeStatusAsync(port, "/ws/", "https://trusted.example"), Does.StartWith("HTTP/1.1 101"));
         Assert.That(await RawWsUpgradeStatusAsync(port, "/ws/"), Does.StartWith("HTTP/1.1 101"));
 
+        // DNS-rebinding Host validation: evil.com:PORT (with or without matching Origin) and wrong-port Host -> 403;
+        // loopback aliases (localhost) at the bound port and explicit AllowedOrigins hostnames -> 101.
+        Assert.That(await RawWsUpgradeStatusWithHostAsync(port, "/ws/", $"evil.com:{port}", $"http://evil.com:{port}"), Does.StartWith("HTTP/1.1 403"));
+        Assert.That(await RawWsUpgradeStatusWithHostAsync(port, "/ws/", $"evil.com:{port}"), Does.StartWith("HTTP/1.1 403"));
+        Assert.That(await RawWsUpgradeStatusWithHostAsync(port, "/ws/", $"127.0.0.1:{port + 1}", $"http://127.0.0.1:{port + 1}"), Does.StartWith("HTTP/1.1 403"));
+        Assert.That(await RawWsUpgradeStatusWithHostAsync(port, "/ws/", $"localhost:{port}", $"http://localhost:{port}"), Does.StartWith("HTTP/1.1 101"));
+        Assert.That(await RawWsUpgradeStatusWithHostAsync(port, "/ws/", "trusted.example", "https://trusted.example"), Does.StartWith("HTTP/1.1 101"));
+
         // MaxClients (2): 3rd concurrent client gets 503 Service Unavailable; closing one recovers slot (101)
         await Task.Delay(50, cts.Token);
         using var c1 = new ClientWebSocket();
@@ -687,15 +695,40 @@ public sealed class AuthoringTests
         await c2.CloseAsync(WebSocketCloseStatus.NormalClosure, "bye", cts.Token);
         cts.Cancel();
         await serverTask;
+
+        if (System.Net.Sockets.Socket.OSSupportsIPv6)
+        {
+            using var v6Listener = new TcpListener(IPAddress.IPv6Loopback, 0);
+            v6Listener.Start();
+            var v6Port = ((IPEndPoint)v6Listener.LocalEndpoint).Port;
+            v6Listener.Stop();
+
+            using var v6Cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var v6Task = provider.ServeAsync($"http://[::1]:{v6Port}/ws/", v6Cts.Token);
+            Assert.That(
+                await RawWsUpgradeStatusWithHostAsync(IPAddress.IPv6Loopback, v6Port, "/ws/", $"[::1]:{v6Port}", $"http://[::1]:{v6Port}"),
+                Does.StartWith("HTTP/1.1 101"));
+            Assert.That(
+                await RawWsUpgradeStatusWithHostAsync(IPAddress.IPv6Loopback, v6Port, "/ws/", $"evil.com:{v6Port}", $"http://evil.com:{v6Port}"),
+                Does.StartWith("HTTP/1.1 403"));
+            v6Cts.Cancel();
+            await v6Task;
+        }
     }
 
-    private static async Task<string> RawWsUpgradeStatusAsync(int port, string path, params string[] origins)
+    private static Task<string> RawWsUpgradeStatusAsync(int port, string path, params string[] origins) =>
+        RawWsUpgradeStatusWithHostAsync(IPAddress.Loopback, port, path, $"127.0.0.1:{port}", origins);
+
+    private static Task<string> RawWsUpgradeStatusWithHostAsync(int port, string path, string hostHeader, params string[] origins) =>
+        RawWsUpgradeStatusWithHostAsync(IPAddress.Loopback, port, path, hostHeader, origins);
+
+    private static async Task<string> RawWsUpgradeStatusWithHostAsync(IPAddress connectAddr, int port, string path, string hostHeader, params string[] origins)
     {
-        using var tcp = new TcpClient();
-        await tcp.ConnectAsync(IPAddress.Loopback, port);
+        using var tcp = new TcpClient(connectAddr.AddressFamily);
+        await tcp.ConnectAsync(connectAddr, port);
         using var stream = tcp.GetStream();
         var sb = new System.Text.StringBuilder();
-        sb.Append($"GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n");
+        sb.Append($"GET {path} HTTP/1.1\r\nHost: {hostHeader}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n");
         foreach (var origin in origins)
         {
             sb.Append($"Origin: {origin}\r\n");
