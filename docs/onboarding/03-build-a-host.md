@@ -4,11 +4,11 @@ A **Host** embeds Thing's layout, text-shaping, and input engine, feeds WebSocke
 
 Three integration paths are available depending on your target environment:
 
-- **Path A (`thing-ffi`):** C99/C11 shared library (ABI v5) for C, C++, C#, Zig, or native game engines.
-- **Path B (`@gamecult/thing-web` + WASM):** Browser Canvas 2D host with hidden `<textarea>` IME and binary WebSockets.
+- **Path A (`thing-ffi`):** C99/C11 shared library (ABI v6) for C, C++, C#, Zig, or native game engines.
+- **Path B (`@gamecult/thing-web` + WASM):** Browser Canvas 2D host (`RENDER_IR_VERSION = 3`) with `passthrough: true` WebGL overlay mode, hidden `<textarea>` IME, and binary WebSockets.
 - **Path C (`thing-native` / Rust `thing-core`):** Prebuilt `winit` + `wgpu` desktop/widget host, or a minimal `Core::frame` loop in Rust.
 
-## Path A: Native host via `thing-ffi` (ABI v5)
+## Path A: Native host via `thing-ffi` (ABI v6)
 
 Building `thing-hbgpu`, `thing-ffi`, or `thing-native` requires `cmake` and a C/C++ compiler on your `PATH`. Build the C shared library and pair it with [`crates/thing-ffi/include/thing_ffi.h`](../../crates/thing-ffi/include/thing_ffi.h):
 
@@ -22,27 +22,34 @@ This produces `target/release/thing_ffi.dll` on Windows, `target/release/libthin
 
 ### 1. Lifecycle, starter config, and font setup
 
-1. **Verify ABI version:** Check `thing_ffi_abi_version() == THING_FFI_ABI_VERSION` (`5u`).
-2. **Create a host:** Fill `ThingHostConfig` (setting `client_ptr`/`client_len`, `timeout_ms` where `0` uses `15000` ms, `ThingAtlasConfig`, `text_change_debounce_ms` where `0` uses `0` ms, and `stream_timeout_ms` where `0` uses `500` ms) and call `thing_host_create(&cfg, &host)`. When finished, free it with `thing_host_destroy(host)`.
-3. **Register fonts:** Call `thing_host_register_face(host, bytes_ptr, bytes_len, face_index, &face_id, &font_id)` for each TTF/OTF face. Optionally configure fallback chains with `thing_host_set_font_fallback` (multi-face GPU glyph encoding works end-to-end across both text measurement and GPU atlas compilation) and custom tokens with `thing_host_set_theme`.
-4. **Register schemas and admit records:** Call `thing_host_register_schema` (`ThingStateMember[]`) before `thing_host_admit_state`. Pass `SurfaceDocument`, `CompositionDocument`, `AssetCatalog`, and `CommandResult` payloads through `thing_host_admit_contract`. Call `thing_host_show_surface(host, provider_ptr, provider_len, surface_key_ptr, surface_key_len)` with the full `"thing:surface:<provider>.<label>"` key.
+1. **Verify ABI version:** Check `thing_ffi_abi_version() == THING_FFI_ABI_VERSION` (`6u`).
+2. **Create a host:** Fill `ThingHostConfig` (48B: setting `client_ptr`/`client_len`, `timeout_ms` where `0` uses `15000` ms, `ThingAtlasConfig`, `text_change_debounce_ms` where `0` uses `0` ms, and `stream_timeout_ms` where `0` uses `500` ms) and call `thing_host_create(&cfg, &host)`. When finished, free it with `thing_host_destroy(host)`.
+3. **Register fonts and variants:** Call `thing_host_register_face(host, bytes_ptr, bytes_len, face_index, &face_id, &font_id)` for each TTF/OTF face, and `thing_host_register_font_variant(host, base_font_id, bold, italic, bytes_ptr, bytes_len, face_index, &out_face_id)` to register static bold/italic faces (invalidates layout automatically; unmapped bold/italic styles fall back to variable axes, then deterministic synthesis with `+0.2125` italic shear and `THING_GPU_INSTANCE_FLAG_FAUX_BOLD` at zero double-alpha). Optionally configure fallback chains with `thing_host_set_font_fallback` (multi-face GPU glyph encoding works end-to-end across both text measurement and GPU atlas compilation) and custom tokens with `thing_host_set_theme`.
+4. **Register schemas and admit records:** Call `thing_host_register_schema` (`ThingStateMember[]`, 64B each, preserving `type_name`, `target_schema`, `index_alias`, `is_reference`, `is_many`, `is_name`) before `thing_host_admit_state`. Pass `SurfaceDocument`, `CompositionDocument`, `AssetCatalog`, and `CommandResult` payloads through `thing_host_admit_contract`. Both `thing_host_admit_contract` and `thing_host_admit_state` return explicit error codes (`THING_ERR_CODEC` / `THING_ERR_INVALID_ARG`) on malformed payloads or unregistered schemas while still evicting stale records. Call `thing_host_show_surface(host, provider_ptr, provider_len, surface_key_ptr, surface_key_len)` with the full `"thing:surface:<provider>.<label>"` key.
 
-### 2. Forwarding input, `ThingHostHints`, and `ThingActiveDrag`
+### 2. Forwarding input, `ThingHostHints`, `ThingActiveDrag`, and host seams
 
-Full input, button, modifier, key, and cursor enum values (`THING_INPUT_*`, `THING_CURSOR_*` `0..=11`, `THING_BUTTON_MASK_*`) are defined in [`crates/thing-ffi/include/thing_ffi.h`](../../crates/thing-ffi/include/thing_ffi.h). Populate `ThingInput` and call `thing_host_push_input(host, &input)` for each event since the last frame, noting these four details:
+Full input, button, modifier, key, and cursor enum values (`THING_INPUT_*`, `THING_CURSOR_*` `0..=11`, `THING_BUTTON_MASK_*`) are defined in [`crates/thing-ffi/include/thing_ffi.h`](../../crates/thing-ffi/include/thing_ffi.h). Populate `ThingInput` and call `thing_host_push_input(host, &input)` for each event since the last frame, noting these details:
 
+- **Clipboard paste (`THING_INPUT_TEXT`):** `THING_INPUT_TEXT` is the single clipboard-paste and text-input nerve—read OS/engine clipboard text on Ctrl/Cmd+V and push it as `THING_INPUT_TEXT`.
 - **Button mask (`ThingInput.buttons`):** On `THING_INPUT_POINTER_MOVE`, populate `buttons` with `THING_BUTTON_MASK_PRIMARY` (`1`), `THING_BUTTON_MASK_SECONDARY` (`2`), and `THING_BUTTON_MASK_MIDDLE` (`4`) so `:drag_over` (`HitMode::DropTarget`) activates while dragging.
 - **Pointer exit (`THING_INPUT_CURSOR_LEFT` = `9`):** Send `THING_INPUT_CURSOR_LEFT` whenever the cursor leaves the host viewport so `:hover`, `:drag_over`, and tooltip timers clear immediately.
-- **Cursor and routing probes:** `ThingFrameView.cursor_shape` and `ThingHostHints.cursor_shape` return values in `0..=11` (`THING_CURSOR_DEFAULT` through `THING_CURSOR_NWSE_RESIZE`). Both `ThingFrameView` (176 bytes) and `ThingHostHints` (32 bytes) include `dragging` and `drag_over_surface` alongside `wants_pointer`, `wants_wheel`, `wants_pointer_handler`, `over_surface`, and `wants_keyboard`. Call `thing_host_host_hints_at(host, x, y, &hints)` before routing an OS event when you need to inspect those flags at `(x, y)`. `wants_keyboard` is `true` only when Thing is actively capturing keyboard input (an open `Select` session, modal overlay, focused `TextInput`, or visible keyboard focus ring — declaring passive shortcuts does not steal game WASD/camera input). `wants_wheel` is `true` when any ancestor at or above `modal_floor` declares an `on_wheel` handler, is a scrollable `Overflow::Scroll` container (`max_scroll > 0`), or when the pointer is over an open `Select` dropdown.
-- **Active drag inspection (`thing_host_active_drag`):** Call `thing_host_active_drag(host, &active_drag)` to populate a `ThingActiveDrag` (40 bytes: `active`, `over_surface`, `payload_ptr`/`payload_len`, `source_node_ptr`/`source_node_len`, `x`, `y`). When `active != 0` and `over_surface == 0` (with `hide_off_surface` hiding the 2D ghost), a 3D engine host can render a world-space drag preview using `payload_ptr` and `(x, y)`.
+- **Cursor, press-gating, and routing probes:** `ThingFrameView.cursor_shape` and `ThingHostHints.cursor_shape` return values in `0..=11` (`THING_CURSOR_DEFAULT` through `THING_CURSOR_NWSE_RESIZE`). Both `ThingFrameView` (176B) and `ThingHostHints` (32B) include `dragging` and `drag_over_surface` alongside `wants_pointer`, `wants_wheel`, `wants_pointer_handler`, `over_surface`, and `wants_keyboard`. Call `thing_host_host_hints_at(host, x, y, &hints)` before routing an OS event, and call `thing_host_would_start_pointer_press(host, x, y, button, fresh, &out_would)` to check whether a pointer press at `(x, y)` would be claimed by Thing. `wants_keyboard` is `true` only when Thing is actively capturing keyboard input (an open `Select` session, modal overlay, focused `TextInput`, or visible keyboard focus ring — declaring passive shortcuts does not steal game WASD/camera input). `wants_wheel` is `true` when any ancestor at or above `modal_floor` declares an `on_wheel` handler, is a scrollable `Overflow::Scroll` container (`max_scroll > 0`), or when the pointer is over an open `Select` dropdown.
+- **Active drag inspection (`thing_host_active_drag`):** Call `thing_host_active_drag(host, &active_drag)` to populate a `ThingActiveDrag` (40B: `active`, `over_surface`, `payload_ptr`/`payload_len`, `source_node_ptr`/`source_node_len`, `x`, `y`). When `active != 0` and `over_surface == 0` (with `hide_off_surface` hiding the 2D ghost), a 3D engine host can render a world-space drag preview using `payload_ptr` and `(x, y)`.
+- **60–120 FPS node transforms and programmatic scroll:** Call `thing_host_set_node_transforms(host, surface_ptr, surface_len, transforms_ptr, transforms_len)` (and `thing_host_clear_node_transforms` with `ThingStrSlice` 16B) to drive `ThingNodeTransform` (40B: post-Taffy `tx`, `ty`, `z_order`, `visible`) for world-projected 3D markers at frame rate—zero MessagePack, zero relayout, and hiding a node automatically hides descendants, anchored overlays, and active focus/IME. Use `thing_host_scroll_to(host, surface_ptr, surface_len, node_ptr, node_len, x, y, &out_applied)` for programmatic scrolling.
 
-### 3. Stepping frames, `next_wake_ms`, atlas uploads, and pointer lifetimes
+### 3. Stepping frames, `next_wake_ms`, GPU compilation, shaders, and pointer lifetimes
 
 Call `thing_host_step(host, now_ms, viewport_w, viewport_h, scale, &frame_view)` each frame to drain admitted records, run layout, and collect `outbound_ptr[0..outbound_len]` (`CommandInvocation` MessagePack slices inside `frame_view->bytes_ptr`), `effects_ptr` (`THING_EFFECT_OPEN_SURFACE` / `THING_EFFECT_OPEN_EXTERNAL` with `thing_host_resume`), `is_confirming` (`thing_host_confirming` / `thing_host_confirm`), `dragging`, `drag_over_surface`, `ime`, `clipboard`, and `diagnostics_ptr`.
 
 When `frame_view->has_next_wake != 0`, schedule a timer wakeup at `frame_view->next_wake_ms` (Unix epoch milliseconds). Thing uses `next_wake_ms` to drive 450 ms tooltip reveals and command timeouts when no input events arrive.
 
-After `thing_host_step`, call `thing_host_compile_gpu(host, frame_id, completed_frame_id, &gpu_view, &compile_err)` with strictly monotonic `frame_id >= 1` (`completed_frame_id = 0` before any GPU frame finishes). Upload `gpu_view->atlas_delta` before drawing `gpu_view->batches_ptr[0..batches_len]`: if `atlas_delta.full_reset != 0`, clear or reallocate your GPU atlas first (even if `chunks_len == 0`), then copy each chunk from `staging_bytes_ptr` at `byte_offset..byte_offset+byte_len` to `dst_texel_offset`. To fetch HarfBuzz GPU shaders (`GLSL`, `HLSL`, or `MSL`), call `thing_ffi_shader_source(stage, kind, lang, &src_ptr, &src_len)`: prepend `"#define HB_GPU_NO_MSAA\n"` before compiling the fragment shared shader (`THING_SHADER_STAGE_FRAGMENT`, `THING_SHADER_KIND_SHARED`), and expect empty returns (`out_ptr = NULL`, `out_len = 0`) for the six `THING_SHADER_STAGE_VERTEX` × `{DRAW, PAINT}` combinations.
+After `thing_host_step`, call `thing_host_compile_gpu(host, frame_id, completed_frame_id, &gpu_view, &compile_err)` (`ThingGpuFrameView` 176B, `ThingGpuGlobals` 32B, `ThingGpuClipRect` 64B, `ThingGpuInstance` 128B, `ThingGpuStop` 32B) with strictly monotonic `frame_id >= 1` (`completed_frame_id = 0` before any GPU frame finishes). Upload `gpu_view->atlas_delta` before drawing `gpu_view->batches_ptr[0..batches_len]`: if `atlas_delta.full_reset != 0`, clear or reallocate your GPU atlas first (even if `chunks_len == 0`), then copy each chunk from `staging_bytes_ptr` at `byte_offset..byte_offset+byte_len` to `dst_texel_offset`. For `CBDT`/`CBLC`/`sbix` straight-RGBA8 bitmap color emoji (`THING_BATCH_BITMAP_GLYPH = 6`), upload `gpu_view->bitmap_uploads_ptr[0..bitmap_uploads_len]` (`ThingBitmapGlyphUpload` 20B) from `gpu_view->bitmap_staging_ptr`; `COLR`/`CPAL` color glyphs lower directly as atlas batches (default palette `0`).
+
+To fetch the composite Thing 3 UI shaders transpiled at build time via `naga` (30.0.2) from single-source `crates/thing-hbgpu/shaders/hbgpu.wgsl`, call `thing_ffi_ui_shader_source(entry_point, lang, &src_ptr, &src_len)`:
+- `THING_SHADER_LANG_WGSL`, `THING_SHADER_LANG_HLSL`, and `THING_SHADER_LANG_MSL` return unified modules containing all 7 entry points (`THING_UI_SHADER_ALL..=THING_UI_SHADER_FS_IMAGE`). HLSL SM 5.1 binds `ByteAddressBuffer` (Unity `GraphicsBuffer.Target.Raw` — NOT `StructuredBuffer` or `cbuffer`), `nagaSamplerHeap` / `nagaComparisonSamplerHeap` / `nagaGroup1SamplerIndexArray`, and `_NagaConstants.first_instance`; legacy DX11 SM 5.0 callers can translate the shipped WGSL via Tint/SPIRV-Cross.
+- `THING_SHADER_LANG_GLSL` (430 core) requires a specific `entry_point` (`THING_UI_SHADER_VS_RECT..THING_UI_SHADER_FS_IMAGE`, `1..=7`), emits `uniform uint naga_vs_first_instance`, and documents combined `sampler2D` bindings in header comments.
+- If you only need the standalone HarfBuzz 15.2.0 GPU glyph shader snippets (`GLSL`, `HLSL`, or `MSL`), call `thing_ffi_shader_source(stage, kind, lang, &src_ptr, &src_len)`, prepend `"#define HB_GPU_NO_MSAA\n"` on `THING_SHADER_STAGE_FRAGMENT` + `THING_SHADER_KIND_SHARED`, and expect empty returns (`out_ptr = NULL`, `out_len = 0`) for `THING_SHADER_STAGE_VERTEX` × `{DRAW, PAINT}`.
 
 All pointers inside `ThingFrameView`, `ThingGpuFrameView`, `ThingAtlasDelta`, `thing_host_last_error`, `thing_host_confirming`, and `thing_host_active_drag` borrow per-host internal arenas and remain valid **only until the next `thing_host_*` call on that `ThingHost`** (or `thing_host_destroy`). Copy any `outbound`, `resume_bytes`, or drag payload slices you retain across calls.
 
@@ -136,7 +143,10 @@ async function start(container: HTMLElement, fontUrl: string, wsUrl: string) {
   // host.set_text_change_debounce_ms(120);
   // host.set_stream_timeout_ms(500);
   const fontBytes = new Uint8Array(await (await fetch(fontUrl)).arrayBuffer());
-  host.register_font(fontBytes, 400, 100, 0);
+  const baseFontId = host.register_font(fontBytes, 400, 100, 0);
+  // Or register by TTC/OTF face_index and attach static bold/italic variants:
+  // const baseFontId = host.register_face(fontBytes, 0);
+  // host.register_font_variant(baseFontId, true, false, boldBytes, 0);
 
   // Optional custom colors or text styles over Theme::std():
   setTheme(host, {
@@ -147,6 +157,13 @@ async function start(container: HTMLElement, fontUrl: string, wsUrl: string) {
     container,
     host,
     wsUrl,
+    // Optional WebGL overlay mode: sets canvas pointer-events: none, routes pointer/wheel
+    // on eventTarget in capture phase, saves/restores eventTarget.style.cursor, and keeps
+    // ImeBridge passthrough free of click/wheel/drag leakage.
+    // passthrough: true,
+    // eventTarget: webglCanvas,
+    // imageCrossOrigin: "anonymous",
+    // onImageError: (uri, reason) => console.warn("Image failed:", uri, reason),
     // Optional: pass surfaceKey (e.g. "thing:surface:provider.main") when connecting to a
     // provider that does not auto-mount via 0x05 MountSurface (such as /ws?mode=widgets).
     // surfaceKey,
@@ -175,9 +192,12 @@ async function start(container: HTMLElement, fontUrl: string, wsUrl: string) {
 
 `mountThingWeb` handles:
 
-- Creating and sizing a DPR-scaled `<canvas>` via `ResizeObserver` and `matchMedia` dppx listeners
-- Translating pointer events (including `ev.buttons` for `:drag_over` and `pointerleave` -> `host.push_cursor_left()`), wheel units/lines, keyboard shortcuts, and IME composition via a hidden `<textarea>`
-- Updating `canvas.style.cursor` from `frame.cursor_shape()` (`cursorCss`)
+- Creating and sizing a DPR-scaled `<canvas>` via `ResizeObserver` and `matchMedia` dppx listeners (`RENDER_IR_VERSION = 3` with `text_meta` carrying per-run `palette` and `synth` flags)
+- Painting `COLR`/`CPAL` color glyphs (with isolated offscreen layers and Porter-Duff `Clear`/`Dest`), `CBDT`/`CBLC`/`sbix` bitmap emoji, and zero-double-alpha faux-bold + `+0.2125` italic shear in Canvas 2D
+- Validating `OP_IMAGE` URIs against the allowlist (`https://`, `http://`, `blob:`, `asset://`, same-origin relative `/` rejecting `//` and `/\`, and raster `data:image/*` blocking `data:image/svg+xml`), caching up to 512 entries (LRU), drawing non-blank loading/error placeholders (`imageLoadingFill` / `imageErrorStroke`), and exposing `clearImageCache(uri?)`
+- Translating pointer events (including `ev.buttons` for `:drag_over` and `pointerleave` -> `host.push_cursor_left()`), wheel units/lines, keyboard shortcuts, and IME composition via a hidden `<textarea>`, plus `passthrough: true` WebGL overlay routing on `eventTarget`
+- Updating `canvas.style.cursor` (or saving/restoring `eventTarget.style.cursor` in `passthrough` mode) from `frame.cursor_shape()` (`cursorCss`)
+- Exposing `mounted.scrollTo(surfaceKey, nodeId, x, y)`, `mounted.setNodeTransforms(surfaceKey, updates)`, `mounted.clearNodeTransforms(surfaceKey?, nodeIds?)`, and `mounted.clearImageCache(uri?)`
 - Scheduling `setTimeout` wakeups from `frame.next_wake_ms()` for 450 ms tooltips and command timeouts
 - Connecting `ThingWsClient` to `wsUrl`, resetting the store on reconnect (`host.reset_store()`), feeding binary `0x01..0x05` frames to `host.apply_ws_frame(bytes)`, and sending `0x10` outbound frames
 
