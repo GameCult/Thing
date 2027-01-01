@@ -137,6 +137,9 @@ export class ImeBridge {
     ta.addEventListener("compositionend", this.onCompositionEnd);
     ta.addEventListener("input", this.onInput);
     ta.addEventListener("paste", this.onPaste);
+    if (this.focusFallback !== ta) {
+      this.focusFallback.addEventListener("paste", this.onPaste);
+    }
 
     options.container.appendChild(ta);
     this.textarea = ta;
@@ -253,6 +256,9 @@ export class ImeBridge {
     this.textarea.removeEventListener("compositionend", this.onCompositionEnd);
     this.textarea.removeEventListener("input", this.onInput);
     this.textarea.removeEventListener("paste", this.onPaste);
+    if (this.focusFallback !== this.textarea) {
+      this.focusFallback.removeEventListener("paste", this.onPaste);
+    }
     this.textarea.remove();
   }
 
@@ -309,9 +315,15 @@ export class ImeBridge {
   };
 
   private readonly onPaste = (ev: ClipboardEvent): void => {
+    if (ev.defaultPrevented) return;
+    if (!this.active && !this.wantsKeyboard()) return;
+    if (ev.target && ev.target !== this.textarea && ev.target !== this.focusFallback) return;
     const text = ev.clipboardData?.getData("text/plain");
     if (text && text.length > 0) {
       ev.preventDefault();
+      if (typeof ev.stopPropagation === "function") {
+        ev.stopPropagation();
+      }
       this.host.push_text(text);
       this.onDirty();
     }
