@@ -142,7 +142,7 @@ public sealed class AuthoringTests
                 }).Width(Val.Pct(100))
                   .Height(10)
                   .Bg(Rgba.Hex("#0f172a"))
-                  .Inset(top: host.Bind(x => x.TopPx), left: Val.Pct(10))
+                  .Inset(top: Val.Px(host.Bind(x => x.TopPx)), left: Val.Pct(10))
                   .HitMode(HitMode.DropTarget);
 
                 c.Path(120, 120, p => p
@@ -860,6 +860,219 @@ public sealed class AuthoringTests
         var decoded = (SurfaceDocument)CultDocumentMessagePackSerialization.DeserializeUntyped(
             typeof(SurfaceDocument), bytes, registry);
         Assert.That(decoded, Is.EqualTo(surface.Document));
+    }
+
+    [CultDocument("demo.metrics.v1", "demo.metrics.v1")]
+    [MessagePackObject]
+    public sealed class ParityMetrics
+    {
+        [Key(0)]
+        public string Name { get; set; } = string.Empty;
+
+        [Key(1)]
+        public double CpuPct { get; set; }
+
+        [Key(2)]
+        public double[] Samples { get; set; } = Array.Empty<double>();
+
+        [Key(3)]
+        public string Mode { get; set; } = "live";
+
+        [Key(4)]
+        public long AlertCount { get; set; }
+    }
+
+    [MessagePackObject]
+    public sealed class NumericKindsTelemetry
+    {
+        [Key(0)]
+        public double Dbl { get; set; }
+
+        [Key(1)]
+        public float Flt { get; set; }
+
+        [Key(2)]
+        public int IntVal { get; set; }
+
+        [Key(3)]
+        public long LongVal { get; set; }
+
+        [Key(4)]
+        public string Label { get; set; } = string.Empty;
+
+        [Key(5)]
+        public bool Flag { get; set; }
+    }
+
+    [Test]
+    public void H3dTypedBindExtensionsFormatsTransformsAndButtonArgWorkAndDropUntypedImplicits()
+    {
+        // Structural guard: untyped Bind has no implicit conversion to any Val* / ColorVal / DimensionVal / FillPaint,
+        // and DimensionVal has no implicit conversion from Bind<T> either.
+        static bool HasImplicitFrom(Type target, Type source) =>
+            target.GetMethods(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)
+                .Any(m => m.Name == "op_Implicit" && m.GetParameters() is [{ ParameterType: var p }] && p == source);
+
+        foreach (var target in new[]
+        {
+            typeof(ValString), typeof(ValBool), typeof(ValFiniteF64),
+            typeof(ValOpacity), typeof(ColorVal), typeof(DimensionVal), typeof(FillPaint),
+        })
+        {
+            Assert.That(HasImplicitFrom(target, typeof(Bind)), Is.False, $"{target.Name} must not accept untyped Bind");
+        }
+        Assert.That(HasImplicitFrom(typeof(DimensionVal), typeof(Bind<double>)), Is.False);
+        Assert.That(HasImplicitFrom(typeof(DimensionVal), typeof(Bind<int>)), Is.False);
+
+        var num = StateRef.Of<NumericKindsTelemetry>("demo.num", "num:1", "demo.num.v1");
+        var dblBind = num.Field(x => x.Dbl);
+        var fltBind = num.Bind(x => x.Flt);
+        var intBind = num.Bind(x => x.IntVal);
+        var longBind = num.Bind(x => x.LongVal);
+        var strBind = num.Bind(x => x.Label);
+        var boolBind = num.Bind(x => x.Flag);
+
+        // Implicit Bind<T> -> Bind still works cleanly
+        Bind rawDbl = dblBind;
+        Assert.That(rawDbl.Member.Steps[0], Is.EqualTo(new MemberName("Dbl")));
+
+        // Numeric Bind<T> -> ValFiniteF64, ValOpacity, Val.Px, Val.Pct, Val.Fr
+        ValFiniteF64 vf1 = dblBind;
+        ValFiniteF64 vf2 = fltBind;
+        ValFiniteF64 vf3 = intBind;
+        ValFiniteF64 vf4 = longBind;
+        Assert.That(new[] { vf1, vf2, vf3, vf4 }, Has.All.InstanceOf<ValFiniteF64Bind>());
+
+        ValOpacity op1 = dblBind;
+        ValOpacity op2 = fltBind;
+        ValOpacity op3 = intBind;
+        ValOpacity op4 = longBind;
+        Assert.That(new[] { op1, op2, op3, op4 }, Has.All.InstanceOf<ValOpacityBind>());
+
+        Assert.That(Val.Px(intBind), Is.InstanceOf<DimensionValPx>());
+        Assert.That(Val.Pct(fltBind), Is.InstanceOf<DimensionValPercent>());
+        Assert.That(Val.Fr(longBind), Is.InstanceOf<DimensionValFr>());
+
+        // String & color & bool conversions
+        ValString vs1 = strBind;
+        ValString vs2 = dblBind.FormatNumber(2, unit: "ms");
+        ValString vs3 = intBind.Duration();
+        ValString vs4 = longBind.Timestamp();
+        ValString vs5 = strBind.Affix("[", "]");
+        Assert.That(new[] { vs1, vs2, vs3, vs4, vs5 }, Has.All.InstanceOf<ValStringBind>());
+
+        ColorVal cv1 = strBind.AsColor();
+        ColorVal cv2 = strBind;
+        FillPaint fp1 = strBind.AsColor();
+        ValBool vb1 = boolBind;
+        Assert.That(cv1, Is.InstanceOf<ColorValBind>());
+        Assert.That(cv2, Is.InstanceOf<ColorValBind>());
+        Assert.That(fp1, Is.InstanceOf<SolidFill>());
+        Assert.That(vb1, Is.InstanceOf<ValBoolBind>());
+
+        // Mutual exclusion between format and transform (note: dblBind.FormatNumber(1).MapRange(...) is also a compile error!)
+        Assert.Throws<InvalidOperationException>(() => dblBind.MapRange(0, 1, 0, 10).FormatNumber(1));
+        Assert.Throws<InvalidOperationException>(() => dblBind.MapRange(0, 1, 0, 10).Gt(5));
+
+        // All numeric compare ops + string eq/neq + Button.Arg validation
+        var surface = Ui.Surface("demo.num", "h3d_ops", 1, "H3d Ops", ui =>
+        {
+            ui.Command("go");
+            ui.Col(c =>
+            {
+                c.Box().Visible(fltBind.Gt(1.0));
+                c.Box().Visible(intBind.Gte(2));
+                c.Box().Visible(longBind.Lt(10));
+                c.Box().Visible(dblBind.Lte(100.0));
+                c.Box().Visible(intBind.EqNum(5));
+                c.Box().Visible(longBind.NeqNum(0));
+                c.Box().Visible(strBind.EqStr("ok"));
+                c.Box().Visible(strBind.NeqStr("err"));
+                c.Button("Go", "go").Arg(strBind);
+                c.Repeat(StateRef.Records<NumericKindsTelemetry>("demo.num", "r:", "demo.num.v1"), "Id", r =>
+                    r.Box(k =>
+                    {
+                        k.Text(Val.Item<NumericKindsTelemetry, double>(x => x.Dbl, 1, unit: " dmg"));
+                    })
+                     .Translate(Val.Item<NumericKindsTelemetry, double>(x => x.Dbl), Val.Item<double>("Flt"))
+                     .ZOrder(Val.Item<NumericKindsTelemetry, int>(x => x.IntVal)));
+                Assert.Throws<InvalidOperationException>(() => c.Text("nope").Arg("bad"));
+            });
+        });
+        var root = (BoxNode)surface.Document.Root;
+        Assert.That(((ButtonNode)root.Children[8]).Arg, Is.InstanceOf<ValStringBind>());
+    }
+
+    [Test]
+    public void H3dCrossRuntimeParitySurfaceWithTransformsButtonArgStyleClassSelectedAndPlotMatchesBytes()
+    {
+        var metrics = StateRef.Of<ParityMetrics>("demo.dash", "metrics:main");
+        var surface = Ui.Surface("demo.dash", "h3d_parity", 1, "H3d Parity", ui =>
+        {
+            ui.Command("set_mode");
+            ui.StyleClass("pill", c => c
+                .Cursor(CursorIcon.Pointer)
+                .Bg(Rgba.Hex("#0f172a"))
+                .Radius(6.0)
+                .Hover(s => s.Bg(Rgba.Hex("#1f3b5c")))
+                .Selected(s => s.Border(1.0, Rgba.Hex("#38bdf8"))));
+
+            ui.Col(c =>
+            {
+                c.Text(metrics.Bind(x => x.Name), wrap: false).Ellipsis(true);
+                c.Text(metrics.Bind(x => x.CpuPct).FormatNumber(1, false, "%"));
+                c.Text(metrics.Bind(x => x.AlertCount).FormatNumber(0))
+                 .Visible(metrics.Bind(x => x.AlertCount).Gt(0));
+                c.Plot(metrics.Bind(x => x.Samples), PlotMark.Area)
+                 .Width(Val.Pct(100.0))
+                 .Height(Val.Px(40.0))
+                 .StrokePaint(metrics.Bind(x => x.CpuPct).ThresholdColor(
+                     Rgba.Hex("#38bdf8"),
+                     (80.0, Rgba.Hex("#fbbf24")),
+                     (95.0, Rgba.Hex("#fb7185"))))
+                 .FillPaint(Ui.Linear(0.0, 0.0, 0.0, 1.0,
+                     Ui.Stop(0.0, Rgba.Hex("#38bdf88c")),
+                     Ui.Stop(1.0, Rgba.Hex("#38bdf80a"))))
+                 .StrokeWidth(2.0)
+                 .Glow(0.0, 0.0, 5.0, new Rgba(56, 189, 248, 145))
+                 .Guides(new Rgba(125, 211, 252, 28))
+                 .PeakMarker(true)
+                 .ExtraSeries(Ui.PlotSeries(
+                     metrics.Bind(x => x.Samples),
+                     PlotMark.Line,
+                     strokePaint: Rgba.Hex("#fbbf24"),
+                     strokeWidth: 1.5));
+                c.Button("Live", "set_mode")
+                 .Arg("live")
+                 .Selected(metrics.Bind(x => x.Mode).EqStr("live"))
+                 .StyleClass("pill");
+                c.Button("Muted", "set_mode")
+                 .Arg("muted")
+                 .Selected(metrics.Bind(x => x.Mode).NeqStr("live"))
+                 .Visible(metrics.Bind(x => x.CpuPct).Lte(99.0))
+                 .StyleClass("pill");
+            }).Padding(12.0).Gap(8.0)
+              .Width(Val.Px(metrics.Bind(x => x.CpuPct).MapRange(0.0, 100.0, 120.0, 360.0)));
+        });
+
+        var bytes = surface.EncodePayload();
+        var registry = CultDocumentRegistry.ForTypes(new[]
+        {
+            typeof(SurfaceDocument),
+            typeof(CompositionDocument),
+            typeof(CommandInvocation),
+            typeof(CommandResult),
+            typeof(AssetCatalog),
+            typeof(WidgetManifest),
+        });
+        var decoded = (SurfaceDocument)CultDocumentMessagePackSerialization.DeserializeUntyped(
+            typeof(SurfaceDocument), bytes, registry);
+        Assert.That(decoded, Is.EqualTo(surface.Document));
+
+        var hex = Convert.ToHexString(bytes).ToLowerInvariant();
+        const string expectedH3dParityHex =
+            "98a964656d6f2e64617368aa6833645f70617269747901aa483364205061726974799200989da26e30920091c3920091cb3ff0000000000000c0c0920090920090c0c0c0c0c0c0dc001a92009092019092009092920091920091cb4020000000000000920091920091cb402000000000000094920091920091cb4028000000000000920091920091cb4028000000000000920091920091cb4028000000000000920091920091cb402800000000000094920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb000000000000000092920091920194920093a964656d6f2e64617368af64656d6f2e6d6574726963732e7631ac6d6574726963733a6d61696e9191920091a6437075506374c0920095cb0000000000000000cb4059000000000000cb405e000000000000cb4076800000000000c3920390929203909203909292039092039092009094c0c0c0c0920090920490920090920090920190cb0000000000000000cb3ff00000000000009203909090920090920390920390010194c0c094920091cb0000000000000000920091cb0000000000000000920091cb0000000000000000920091cb0000000000000000c09200909692019a9da26e31920091c3920091cb3ff0000000000000c0c0920090920090c0c0c0c0c0c0920194920093a964656d6f2e64617368af64656d6f2e6d6574726963732e7631ac6d6574726963733a6d61696e9191920091a44e616d65c0c0a4626f6479c2c0c29090c0c392019a9da26e32920091c3920091cb3ff0000000000000c0c0920090920090c0c0c0c0c0c0920194920093a964656d6f2e64617368af64656d6f2e6d6574726963732e7631ac6d6574726963733a6d61696e9191920091a643707550637492009301c2a125c0a4626f6479c3c0c29090c0c092019a9da26e33920194920093a964656d6f2e64617368af64656d6f2e6d6574726963732e7631ac6d6574726963733a6d61696e9191920091aa416c657274436f756e74c0920292920090cb0000000000000000920091cb3ff0000000000000c0c0920090920090c0c0c0c0c0c0920194920093a964656d6f2e64617368af64656d6f2e6d6574726963732e7631ac6d6574726963733a6d61696e9191920091aa416c657274436f756e7492009300c2c0c0a4626f6479c3c0c29090c0c0920adc00129da26e34920091c3920091cb3ff0000000000000c0c0920090920090c0c0c0c0c0c094920093a964656d6f2e64617368af64656d6f2e6d6574726963732e7631ac6d6574726963733a6d61696e9191920091a753616d706c6573c0c0920290c0c0c0c0920191920091cb4059000000000000920091920091cb4044000000000000c0c0920091920294920093a964656d6f2e64617368af64656d6f2e6d6574726963732e7631ac6d6574726963733a6d61696e9191920091a6437075506374c09201929438ccbdccf8ccff9292cb405400000000000094ccfbccbf24ccff92cb4057c0000000000094ccfb71cc85ccff920192920095cb0000000000000000cb0000000000000000cb0000000000000000cb3ff0000000000000c09292cb000000000000000092019438ccbdccf8cc8c92cb3ff000000000000092019438ccbdccf80a920091cb400000000000000094920091cb0000000000000000920091cb0000000000000000920091cb401400000000000092019438ccbdccf8cc919201947dccd3ccfc1cc3919594920093a964656d6f2e64617368af64656d6f2e6d6574726963732e7631ac6d6574726963733a6d61696e9191920091a753616d706c6573c0c0920090920091920194ccfbccbf24ccffc0920091cb3ff80000000000009203979da26e35920091c3920091cb3ff0000000000000c0c0920090920090c0c0c0c0920194920093a964656d6f2e64617368af64656d6f2e6d6574726963732e7631ac6d6574726963733a6d61696e9191920091a44d6f6465c0920392a46c697665c2a470696c6c9192019a9da26e36920091c3920091cb3ff0000000000000c0c0920090920090c0c0c0c0c0c0920091a44c697665a4626f6479c3c0c29090c0c0920091a87365745f6d6f6465920091c3c0c0920091a46c6976659203979da26e37920194920093a964656d6f2e64617368af64656d6f2e6d6574726963732e7631ac6d6574726963733a6d61696e9191920091a6437075506374c0920292920390cb4058c00000000000920091cb3ff0000000000000c0c0920090920090c0c0c0c0920194920093a964656d6f2e64617368af64656d6f2e6d6574726963732e7631ac6d6574726963733a6d61696e9191920091a44d6f6465c0920392a46c697665c3a470696c6c9192019a9da26e38920091c3920091cb3ff0000000000000c0c0920090920090c0c0c0c0c0c0920091a54d75746564a4626f6479c3c0c29090c0c0920091a87365745f6d6f6465920091c3c0c0920091a56d75746564c0c0c09194a87365745f6d6f6465b867616d6563756c742e7468696e67332e656d7074792e763190c0909193a470696c6c999200919201940f172accffc094cb4018000000000000cb4018000000000000cb4018000000000000cb4018000000000000c0c0c0c0c092019097999200919201941f3b5cccffc0c0c0c0c0c0c0c0c0c0c0c0c099c09292009192019438ccbdccf8ccffcb3ff0000000000000c0c0c0c0c0c0c0";
+        Assert.That(hex, Is.EqualTo(expectedH3dParityHex));
     }
 
     private static async Task<byte[]> ReceiveBinaryAsync(ClientWebSocket ws, CancellationToken ct)

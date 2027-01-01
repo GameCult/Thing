@@ -76,15 +76,33 @@ namespace GameCult.Thing.Contract.Authoring
         public string RecordKey { get; }
         public GameCult.Thing.Contract.StateRef Source { get; }
 
-        public Bind Bind<TProp>(Expression<Func<T, TProp>> selector, Format? format = null) =>
-            new(Source, ResolveMemberPath(selector), format);
+        public Bind<TProp> Bind<TProp>(Expression<Func<T, TProp>> selector) =>
+            new(new Bind(Source, ResolveMemberPath(selector), null));
 
-        public Bind Bind<TProp>(
+        public Bind<string> Bind<TProp>(Expression<Func<T, TProp>> selector, Format format) =>
+            new(new Bind(
+                Source,
+                ResolveMemberPath(selector),
+                format ?? throw new ArgumentNullException(nameof(format))));
+
+        public Bind<string> Bind<TProp>(
             Expression<Func<T, TProp>> selector,
             int precision,
             bool percent = false,
             string? unit = null) =>
-            new(Source, ResolveMemberPath(selector), new NumberFormat(precision, percent, unit));
+            new(new Bind(Source, ResolveMemberPath(selector), new NumberFormat(precision, percent, unit)));
+
+        public Bind<TProp> Field<TProp>(Expression<Func<T, TProp>> selector) => Bind(selector);
+
+        public Bind<string> Field<TProp>(Expression<Func<T, TProp>> selector, Format format) =>
+            Bind(selector, format);
+
+        public Bind<string> Field<TProp>(
+            Expression<Func<T, TProp>> selector,
+            int precision,
+            bool percent = false,
+            string? unit = null) =>
+            Bind(selector, precision, percent, unit);
 
         public CollectionSource Collection<TItem>(Expression<Func<T, TItem>> selector, Format? format = null) =>
             new CollectionSourceMember(Source, ResolveMemberPath(selector), format);

@@ -373,7 +373,7 @@ namespace GameCult.Thing.Contract.Authoring
         }
 
         public NodeBuilder TextInput(
-            Bind initial,
+            Bind<string> initial,
             CommandRef submit,
             ValString? placeholder = null,
             bool multiline = false,
@@ -382,7 +382,7 @@ namespace GameCult.Thing.Contract.Authoring
             TextInput(
                 submit,
                 placeholder,
-                initial ?? throw new ArgumentNullException(nameof(initial)),
+                (ValString)initial,
                 multiline,
                 inputKind,
                 id);
