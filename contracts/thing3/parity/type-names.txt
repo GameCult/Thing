@@ -261,6 +261,7 @@ StrokeJoinBevel
 StrokeJoinMiter
 StrokeJoinRound
 StrokeStyle
+StyleClass
 StyleOverride
 SurfaceDocument
 TextArg

@@ -13,8 +13,8 @@ use crate::{
     PathCircle, PathCubicTo, PathLine, PathLineTo, PathMoveTo, PathNode, PathOp, PathQuadTo,
     PathRect, PathRoundedRect, PlotMark, PlotNode, PlotSeries, Position, RadialGradient,
     RepeatNode, Role, SelectNode, Size2, SliderNode, SlotNode, StaticBorder, StaticDropShadow,
-    StrokeCap, StrokeJoin, StrokeStyle, StyleOverride, TextInputNode, TextNode, ToggleNode,
-    TranslateVal, UseNode,
+    StrokeCap, StrokeJoin, StrokeStyle, StyleClass, StyleOverride, TextInputNode, TextNode,
+    ToggleNode, TranslateVal, UseNode,
 };
 
 pub(crate) const AUTO_ID: &str = "__thing_auto_id__";
@@ -36,6 +36,8 @@ fn default_common() -> NodeCommon {
         translate: None,
         z_order: None,
         drag: None,
+        selected: None,
+        style_class: None,
     }
 }
 
@@ -132,7 +134,7 @@ impl IntoDragConfig for DragBuilder {
 }
 
 fn ensure_states(common: &mut NodeCommon) -> &mut InteractionStyles {
-    common.states.get_or_insert(InteractionStyles { hover: None, active: None, focus: None, disabled: None, drag_over: None, dragging: None })
+    common.states.get_or_insert(InteractionStyles { hover: None, active: None, focus: None, disabled: None, drag_over: None, dragging: None, selected: None })
 }
 
 macro_rules! impl_common_setters {
@@ -163,6 +165,9 @@ macro_rules! impl_common_setters {
             pub fn dragging(mut self, f: impl FnOnce(StyleOverrideBuilder) -> StyleOverrideBuilder) -> Self {
                 ensure_states(&mut self.common).dragging = Some(f(StyleOverrideBuilder::new()).build()); self
             }
+            pub fn selected_style(mut self, f: impl FnOnce(StyleOverrideBuilder) -> StyleOverrideBuilder) -> Self {
+                ensure_states(&mut self.common).selected = Some(f(StyleOverrideBuilder::new()).build()); self
+            }
             pub fn translate(mut self, x: impl IntoValF64, y: impl IntoValF64) -> Self {
                 self.common.translate = Some(TranslateVal { x: x.into_val_f64(), y: y.into_val_f64() }); self
             }
@@ -171,6 +176,12 @@ macro_rules! impl_common_setters {
             }
             pub fn drag(mut self, drag: impl IntoDragConfig) -> Self {
                 self.common.drag = Some(drag.into_drag_config()); self
+            }
+            pub fn selected(mut self, selected: impl IntoValBool) -> Self {
+                self.common.selected = Some(selected.into_val_bool()); self
+            }
+            pub fn style_class(mut self, name: impl Into<String>) -> Self {
+                self.common.style_class = Some(name.into()); self
             }
         })*
     };
@@ -211,6 +222,82 @@ impl StyleOverrideBuilder {
     pub fn path_stroke(mut self, fill: impl IntoStaticFillPaint) -> Self { self.slot().path_stroke_paint = Some(fill.into_static_fill_paint()); self }
     pub fn cursor(mut self, cursor: CursorIcon) -> Self { self.slot().cursor = Some(cursor); self }
     pub fn build(self) -> StyleOverride { self.0.expect("StyleOverride initialized") }
+}
+
+// ---------------------------------------------------------------------------
+// StyleClassBuilder (named reusable paint + interaction-state bundle)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug)]
+pub struct StyleClassBuilder {
+    name: String,
+    base: Option<StyleOverrideBuilder>,
+    states: Option<InteractionStyles>,
+}
+
+pub fn style_class(name: impl Into<String>) -> StyleClassBuilder {
+    StyleClassBuilder::new(name)
+}
+
+impl StyleClassBuilder {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self { name: name.into(), base: None, states: None }
+    }
+    fn base_slot(&mut self) -> &mut StyleOverrideBuilder {
+        self.base.get_or_insert_with(StyleOverrideBuilder::new)
+    }
+    fn states_slot(&mut self) -> &mut InteractionStyles {
+        self.states.get_or_insert(InteractionStyles {
+            hover: None, active: None, focus: None, disabled: None, drag_over: None, dragging: None, selected: None,
+        })
+    }
+    fn edit_base(mut self, f: impl FnOnce(StyleOverrideBuilder) -> StyleOverrideBuilder) -> Self {
+        let b = self.base.take().unwrap_or_else(StyleOverrideBuilder::new);
+        self.base = Some(f(b));
+        self
+    }
+    pub fn bg(self, fill: impl IntoStaticFillPaint) -> Self { self.edit_base(|b| b.bg(fill)) }
+    pub fn border(self, width: f64, fill: impl IntoStaticFillPaint) -> Self { self.edit_base(|b| b.border(width, fill)) }
+    pub fn radius(self, radii: impl IntoStaticCornerRadii) -> Self { self.edit_base(|b| b.radius(radii)) }
+    pub fn shadow(self, ox: f64, oy: f64, blur_px: f64, color: ColorRef) -> Self { self.edit_base(|b| b.shadow(ox, oy, blur_px, color)) }
+    pub fn opacity(self, opacity: f64) -> Self { self.edit_base(|b| b.opacity(opacity)) }
+    pub fn text_color(self, color: ColorRef) -> Self { self.edit_base(|b| b.text_color(color)) }
+    pub fn path_fill(self, fill: impl IntoStaticFillPaint) -> Self { self.edit_base(|b| b.path_fill(fill)) }
+    pub fn path_stroke(self, fill: impl IntoStaticFillPaint) -> Self { self.edit_base(|b| b.path_stroke(fill)) }
+    pub fn cursor(mut self, cursor: CursorIcon) -> Self {
+        let b = self.base_slot();
+        let next = std::mem::take(b).cursor(cursor);
+        *b = next;
+        self
+    }
+    pub fn hover(mut self, f: impl FnOnce(StyleOverrideBuilder) -> StyleOverrideBuilder) -> Self {
+        self.states_slot().hover = Some(f(StyleOverrideBuilder::new()).build()); self
+    }
+    pub fn active(mut self, f: impl FnOnce(StyleOverrideBuilder) -> StyleOverrideBuilder) -> Self {
+        self.states_slot().active = Some(f(StyleOverrideBuilder::new()).build()); self
+    }
+    pub fn focus(mut self, f: impl FnOnce(StyleOverrideBuilder) -> StyleOverrideBuilder) -> Self {
+        self.states_slot().focus = Some(f(StyleOverrideBuilder::new()).build()); self
+    }
+    pub fn disabled(mut self, f: impl FnOnce(StyleOverrideBuilder) -> StyleOverrideBuilder) -> Self {
+        self.states_slot().disabled = Some(f(StyleOverrideBuilder::new()).build()); self
+    }
+    pub fn drag_over(mut self, f: impl FnOnce(StyleOverrideBuilder) -> StyleOverrideBuilder) -> Self {
+        self.states_slot().drag_over = Some(f(StyleOverrideBuilder::new()).build()); self
+    }
+    pub fn dragging(mut self, f: impl FnOnce(StyleOverrideBuilder) -> StyleOverrideBuilder) -> Self {
+        self.states_slot().dragging = Some(f(StyleOverrideBuilder::new()).build()); self
+    }
+    pub fn selected(mut self, f: impl FnOnce(StyleOverrideBuilder) -> StyleOverrideBuilder) -> Self {
+        self.states_slot().selected = Some(f(StyleOverrideBuilder::new()).build()); self
+    }
+    pub fn build(self) -> StyleClass {
+        StyleClass {
+            name: self.name,
+            base: self.base.map(StyleOverrideBuilder::build),
+            states: self.states,
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -417,11 +504,13 @@ impl From<PathBuilder> for Node {
 pub struct TextBuilder {
     common: NodeCommon, content: crate::ValString, style_token: String, wrap: bool,
     max_lines: Option<Count>, selectable: bool, axes: Vec<FontAxis>, features: Vec<FontFeature>, palette: Option<Count>,
+    ellipsis: Option<bool>,
 }
 pub fn text(content: impl IntoValString) -> TextBuilder {
     TextBuilder {
         common: default_common(), content: content.into_val_string(), style_token: "body".into(),
         wrap: true, max_lines: None, selectable: false, axes: Vec::new(), features: Vec::new(), palette: None,
+        ellipsis: None,
     }
 }
 impl TextBuilder {
@@ -429,6 +518,7 @@ impl TextBuilder {
     pub fn wrap(mut self, wrap: bool) -> Self { self.wrap = wrap; self }
     pub fn max_lines(mut self, n: i32) -> Self { self.max_lines = Some(Count::try_new(n).expect("max_lines >= 0")); self }
     pub fn selectable(mut self, selectable: bool) -> Self { self.selectable = selectable; self }
+    pub fn ellipsis(mut self, ellipsis: bool) -> Self { self.ellipsis = Some(ellipsis); self }
     pub fn axis(mut self, tag: &str, value: f64) -> Self {
         self.axes.push(FontAxis { tag: FontTag::try_new(tag).expect("4-byte tag"), value: fin(value) }); self
     }
@@ -446,7 +536,7 @@ impl TextBuilder {
 }
 impl From<TextBuilder> for Node {
     fn from(t: TextBuilder) -> Self {
-        Node::Text(TextNode { common: t.common, content: t.content, style_token: t.style_token, wrap: t.wrap, max_lines: t.max_lines, selectable: t.selectable, axes: t.axes, features: t.features, palette: t.palette })
+        Node::Text(TextNode { common: t.common, content: t.content, style_token: t.style_token, wrap: t.wrap, max_lines: t.max_lines, selectable: t.selectable, axes: t.axes, features: t.features, palette: t.palette, ellipsis: t.ellipsis })
     }
 }
 

@@ -59,6 +59,7 @@ import {
   type StaticDropShadow,
   type StrokeCap,
   type StrokeJoin,
+  type StyleClass,
   type StyleOverride,
   type SurfaceDocument,
   type TranslateVal,
@@ -168,9 +169,23 @@ export interface NodeCommonInput {
   readonly disabled?: StyleOverrideInput;
   readonly dragOver?: StyleOverrideInput;
   readonly dragging?: StyleOverrideInput;
+  readonly selectedStyle?: StyleOverrideInput;
   readonly translate?: TranslateInput;
   readonly zOrder?: ValF64Input;
   readonly drag?: DragConfig | DragInput;
+  readonly selected?: ValBoolInput;
+  readonly styleClass?: string | null;
+}
+
+export interface StyleClassInput {
+  readonly base?: StyleOverrideInput;
+  readonly hover?: StyleOverrideInput;
+  readonly active?: StyleOverrideInput;
+  readonly focus?: StyleOverrideInput;
+  readonly disabled?: StyleOverrideInput;
+  readonly dragOver?: StyleOverrideInput;
+  readonly dragging?: StyleOverrideInput;
+  readonly selected?: StyleOverrideInput;
 }
 
 export type EdgesInput =
@@ -234,6 +249,7 @@ export interface TextInput extends NodeCommonInput {
   readonly wrap?: boolean;
   readonly maxLines?: number | null;
   readonly selectable?: boolean;
+  readonly ellipsis?: boolean | null;
   readonly axes?: readonly FontAxis[];
   readonly features?: readonly FontFeature[];
   readonly palette?: number | null;
@@ -302,6 +318,7 @@ export interface SurfaceInput {
   readonly root: Node;
   readonly commands?: readonly CommandDeclInput[];
   readonly shortcuts?: readonly ShortcutDeclInput[];
+  readonly styles?: readonly (StyleClass | (StyleClassInput & { readonly name: string }))[] | Record<string, StyleClassInput>;
 }
 
 export interface CompositionInput {
@@ -387,18 +404,46 @@ function resolveDragConfig(input?: DragConfig | DragInput): DragConfig | null {
   };
 }
 
+function buildStates(input: {
+  readonly hover?: StyleOverrideInput;
+  readonly active?: StyleOverrideInput;
+  readonly focus?: StyleOverrideInput;
+  readonly disabled?: StyleOverrideInput;
+  readonly dragOver?: StyleOverrideInput;
+  readonly dragging?: StyleOverrideInput;
+  readonly selected?: StyleOverrideInput;
+}): InteractionStyles | null {
+  return input.hover || input.active || input.focus || input.disabled || input.dragOver || input.dragging || input.selected
+    ? {
+        hover: input.hover ? buildStyleOverride(input.hover) : null,
+        active: input.active ? buildStyleOverride(input.active) : null,
+        focus: input.focus ? buildStyleOverride(input.focus) : null,
+        disabled: input.disabled ? buildStyleOverride(input.disabled) : null,
+        dragOver: input.dragOver ? buildStyleOverride(input.dragOver) : null,
+        dragging: input.dragging ? buildStyleOverride(input.dragging) : null,
+        selected: input.selected ? buildStyleOverride(input.selected) : null,
+      }
+    : null;
+}
+
+function buildStyleClass(name: string, input: StyleClassInput): StyleClass {
+  return {
+    name,
+    base: input.base ? buildStyleOverride(input.base) : null,
+    states: buildStates(input),
+  };
+}
+
 function buildCommon(input: NodeCommonInput): NodeCommon {
-  const states: InteractionStyles | null =
-    input.hover || input.active || input.focus || input.disabled || input.dragOver || input.dragging
-      ? {
-          hover: input.hover ? buildStyleOverride(input.hover) : null,
-          active: input.active ? buildStyleOverride(input.active) : null,
-          focus: input.focus ? buildStyleOverride(input.focus) : null,
-          disabled: input.disabled ? buildStyleOverride(input.disabled) : null,
-          dragOver: input.dragOver ? buildStyleOverride(input.dragOver) : null,
-          dragging: input.dragging ? buildStyleOverride(input.dragging) : null,
-        }
-      : null;
+  const states = buildStates({
+    hover: input.hover,
+    active: input.active,
+    focus: input.focus,
+    disabled: input.disabled,
+    dragOver: input.dragOver,
+    dragging: input.dragging,
+    selected: input.selectedStyle,
+  });
 
   return {
     id: input.id ?? AUTO_ID,
@@ -412,6 +457,8 @@ function buildCommon(input: NodeCommonInput): NodeCommon {
     translate: resolveTranslate(input.translate),
     zOrder: input.zOrder !== undefined ? toValF64(input.zOrder) : null,
     drag: resolveDragConfig(input.drag),
+    selected: input.selected !== undefined ? toValBool(input.selected) : null,
+    styleClass: input.styleClass ?? null,
   };
 }
 
@@ -655,6 +702,19 @@ export const ui = {
       command: s.command,
       allowRepeat: s.allowRepeat ?? false,
     }));
+    const styles: readonly StyleClass[] | null = (() => {
+      if (!input.styles) return null;
+      if (Array.isArray(input.styles)) {
+        const list = input.styles.map((entry) =>
+          "states" in entry && entry.states !== undefined && !("hover" in entry)
+            ? (entry as StyleClass)
+            : buildStyleClass(entry.name, entry as StyleClassInput),
+        );
+        return list.length > 0 ? list : null;
+      }
+      const entries = Object.entries(input.styles).map(([name, spec]) => buildStyleClass(name, spec));
+      return entries.length > 0 ? entries : null;
+    })();
     return {
       providerId: input.providerId,
       label: input.label,
@@ -663,6 +723,7 @@ export const ui = {
       root,
       commands,
       shortcuts,
+      styles,
     };
   },
 
@@ -729,6 +790,7 @@ export const ui = {
       axes: opts.axes ?? [],
       features: opts.features ?? [],
       palette: opts.palette ?? null,
+      ellipsis: opts.ellipsis ?? null,
     };
   },
 

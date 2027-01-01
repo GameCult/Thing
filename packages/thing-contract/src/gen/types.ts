@@ -228,7 +228,7 @@ export interface StyleOverride {
 }
 
 /**
- * Local renderer-owned visual state overrides (precedence: base < focus < hover < active < dragging < drag_over < disabled).
+ * Local renderer-owned visual state overrides (precedence: base < focus < hover < selected < active < dragging < drag_over < disabled).
  */
 export interface InteractionStyles {
   readonly hover: StyleOverride | null;
@@ -237,6 +237,16 @@ export interface InteractionStyles {
   readonly disabled: StyleOverride | null;
   readonly dragOver: StyleOverride | null;
   readonly dragging: StyleOverride | null;
+  readonly selected: StyleOverride | null;
+}
+
+/**
+ * Named reusable paint and interaction-state style declared once per SurfaceDocument.
+ */
+export interface StyleClass {
+  readonly name: string;
+  readonly base: StyleOverride | null;
+  readonly states: InteractionStyles | null;
 }
 
 export interface FontAxis {
@@ -453,6 +463,8 @@ export interface NodeCommon {
   readonly translate: TranslateVal | null;
   readonly zOrder: ValFiniteF64 | null;
   readonly drag: DragConfig | null;
+  readonly selected: ValBool | null;
+  readonly styleClass: string | null;
 }
 
 export interface BoxNode {
@@ -476,6 +488,7 @@ export interface TextNode {
   readonly axes: readonly FontAxis[];
   readonly features: readonly FontFeature[];
   readonly palette: Count | null;
+  readonly ellipsis: boolean | null;
 }
 
 export interface PathMoveTo {
@@ -1061,7 +1074,7 @@ export type ParamKind =
 
 export type Node =
   | { readonly kind: "Box"; readonly common: NodeCommon; readonly style: BoxStyle; readonly paint: Paint; readonly role: Role; readonly children: readonly Node[]; readonly onPointer: CommandRef | null; readonly onWheel: CommandRef | null; readonly tooltipNode: Node | null }
-  | { readonly kind: "Text"; readonly common: NodeCommon; readonly content: ValString; readonly styleToken: string; readonly wrap: boolean; readonly maxLines: Count | null; readonly selectable: boolean; readonly axes: readonly FontAxis[]; readonly features: readonly FontFeature[]; readonly palette: Count | null }
+  | { readonly kind: "Text"; readonly common: NodeCommon; readonly content: ValString; readonly styleToken: string; readonly wrap: boolean; readonly maxLines: Count | null; readonly selectable: boolean; readonly axes: readonly FontAxis[]; readonly features: readonly FontFeature[]; readonly palette: Count | null; readonly ellipsis: boolean | null }
   | { readonly kind: "Image"; readonly common: NodeCommon; readonly catalog: string; readonly asset: string; readonly fit: ImageFit; readonly alt: ValString; readonly tooltipNode: Node | null }
   | { readonly kind: "Button"; readonly common: NodeCommon; readonly content: readonly Node[]; readonly onActivate: CommandRef; readonly enabled: ValBool; readonly active: ValBool | null; readonly tooltipNode: Node | null }
   | { readonly kind: "Toggle"; readonly common: NodeCommon; readonly checked: ValBool; readonly onChange: CommandRef }
@@ -1119,6 +1132,7 @@ export interface SurfaceDocument {
   readonly root: Node;
   readonly commands: readonly CommandDecl[];
   readonly shortcuts: readonly ShortcutDecl[];
+  readonly styles: readonly StyleClass[] | null;
 }
 
 /**

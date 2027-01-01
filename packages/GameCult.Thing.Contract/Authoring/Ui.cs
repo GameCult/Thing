@@ -66,7 +66,8 @@ namespace GameCult.Thing.Contract.Authoring
                 title,
                 scope.Children[0].Build(),
                 ctx.Commands.ToImmutableArray(),
-                ctx.Shortcuts.ToImmutableArray());
+                ctx.Shortcuts.ToImmutableArray(),
+                ctx.Styles.Count > 0 ? ctx.Styles.ToImmutableArray() : null);
             return new ProviderSurface(doc);
         }
 
@@ -82,9 +83,9 @@ namespace GameCult.Thing.Contract.Authoring
             var ctx = new AuthoringContext();
             var scope = new UiScope(ctx);
             build(scope);
-            if (ctx.Commands.Count > 0 || ctx.Shortcuts.Count > 0)
+            if (ctx.Commands.Count > 0 || ctx.Shortcuts.Count > 0 || ctx.Styles.Count > 0)
             {
-                throw new InvalidOperationException("Compositions never own commands or shortcuts.");
+                throw new InvalidOperationException("Compositions never own commands, shortcuts, or style classes.");
             }
             if (scope.Children.Count != 1)
             {
@@ -198,6 +199,7 @@ namespace GameCult.Thing.Contract.Authoring
         private int _nextId;
         public List<CommandDecl> Commands { get; } = new();
         public List<ShortcutDecl> Shortcuts { get; } = new();
+        public List<StyleClass> Styles { get; } = new();
         public string ResolveId(string? explicitId) => explicitId ?? $"n{_nextId++}";
     }
 
@@ -244,6 +246,16 @@ namespace GameCult.Thing.Contract.Authoring
             bool allowRepeat = false) =>
             Shortcut(new ShortcutKeyChar(ch), command, modifiers, allowRepeat);
 
+        public UiScope StyleClass(string name, Action<StyleClassBuilder> configure)
+        {
+            if (string.IsNullOrEmpty(name)) throw new ArgumentException("StyleClass name cannot be null or empty.", nameof(name));
+            if (configure is null) throw new ArgumentNullException(nameof(configure));
+            var builder = new StyleClassBuilder(name);
+            configure(builder);
+            _ctx.Styles.Add(builder.Build());
+            return this;
+        }
+
         public NodeBuilder Col(Action<UiScope>? children = null, string? id = null) =>
             AddContainer(Display.Flex, Direction.Column, children, id);
 
@@ -262,7 +274,8 @@ namespace GameCult.Thing.Contract.Authoring
             bool wrap = true,
             int? maxLines = null,
             bool selectable = false,
-            string? id = null)
+            string? id = null,
+            bool? ellipsis = null)
         {
             var builder = new NodeBuilder(_ctx.ResolveId(id), NodeKind.Text, _ctx)
             {
@@ -271,6 +284,7 @@ namespace GameCult.Thing.Contract.Authoring
                 TextWrap = wrap,
                 TextMaxLines = maxLines,
                 TextSelectable = selectable,
+                TextEllipsis = ellipsis,
             };
             Children.Add(builder);
             return builder;
@@ -588,9 +602,12 @@ namespace GameCult.Thing.Contract.Authoring
         private StyleOverride? _disabled;
         private StyleOverride? _dragOver;
         private StyleOverride? _dragging;
+        private StyleOverride? _selectedStyle;
         private TranslateVal? _translate;
         private ValFiniteF64? _zOrder;
         private DragConfig? _drag;
+        private ValBool? _selected;
+        private string? _styleClass;
 
         // Box style
         internal Display BoxDisplay = Display.Flex;
@@ -638,6 +655,7 @@ namespace GameCult.Thing.Contract.Authoring
         internal bool TextWrap;
         internal int? TextMaxLines;
         internal bool TextSelectable;
+        internal bool? TextEllipsis;
         internal int? TextPalette;
         internal ImmutableArray<FontAxis> TextAxes = ImmutableArray<FontAxis>.Empty;
         internal ImmutableArray<FontFeature> TextFeatures = ImmutableArray<FontFeature>.Empty;
@@ -823,6 +841,12 @@ namespace GameCult.Thing.Contract.Authoring
 
         public NodeBuilder MaxLines(int? maxLines) { TextMaxLines = maxLines; return this; }
         public NodeBuilder Selectable(bool selectable = true) { TextSelectable = selectable; return this; }
+        public NodeBuilder Ellipsis(bool ellipsis = true)
+        {
+            if (Kind != NodeKind.Text) throw new InvalidOperationException($"Ellipsis is only supported on Text nodes (found {Kind}).");
+            TextEllipsis = ellipsis;
+            return this;
+        }
         public NodeBuilder WrapText(bool wrap = true) { TextWrap = wrap; return this; }
         public NodeBuilder Palette(int? palette) { TextPalette = palette; return this; }
         public NodeBuilder Axes(params FontAxis[] axes) { TextAxes = axes.ToImmutableArray(); return this; }
@@ -834,6 +858,7 @@ namespace GameCult.Thing.Contract.Authoring
         public NodeBuilder Disabled(Action<StyleOverrideBuilder> configure) { _disabled = BuildOverride(configure); return this; }
         public NodeBuilder DragOver(Action<StyleOverrideBuilder> configure) { _dragOver = BuildOverride(configure); return this; }
         public NodeBuilder Dragging(Action<StyleOverrideBuilder> configure) { _dragging = BuildOverride(configure); return this; }
+        public NodeBuilder SelectedStyle(Action<StyleOverrideBuilder> configure) { _selectedStyle = BuildOverride(configure); return this; }
         public NodeBuilder Translate(ValFiniteF64 x, ValFiniteF64 y)
         {
             _translate = new TranslateVal(
@@ -842,6 +867,8 @@ namespace GameCult.Thing.Contract.Authoring
             return this;
         }
         public NodeBuilder ZOrder(ValFiniteF64 zOrder) { _zOrder = zOrder ?? throw new ArgumentNullException(nameof(zOrder)); return this; }
+        public NodeBuilder Selected(ValBool selected) { _selected = selected ?? throw new ArgumentNullException(nameof(selected)); return this; }
+        public NodeBuilder StyleClass(string styleClass) { _styleClass = styleClass ?? throw new ArgumentNullException(nameof(styleClass)); return this; }
         public NodeBuilder Drag(DragConfig drag) { _drag = drag ?? throw new ArgumentNullException(nameof(drag)); return this; }
         public NodeBuilder Drag(
             ValString payload,
@@ -924,10 +951,10 @@ namespace GameCult.Thing.Contract.Authoring
 
         internal NodeCommon BuildCommon()
         {
-            InteractionStyles? states = _hover is null && _active is null && _focus is null && _disabled is null && _dragOver is null && _dragging is null
+            InteractionStyles? states = _hover is null && _active is null && _focus is null && _disabled is null && _dragOver is null && _dragging is null && _selectedStyle is null
                 ? null
-                : new InteractionStyles(_hover, _active, _focus, _disabled, _dragOver, _dragging);
-            return new NodeCommon(_id, _visible, _opacity, _a11yLabel, _tooltip, _hitMode, _cursor, states, _translate, _zOrder, _drag);
+                : new InteractionStyles(_hover, _active, _focus, _disabled, _dragOver, _dragging, _selectedStyle);
+            return new NodeCommon(_id, _visible, _opacity, _a11yLabel, _tooltip, _hitMode, _cursor, states, _translate, _zOrder, _drag, _selected, _styleClass);
         }
 
         Node INodeBuilder.Build() => Build();
@@ -958,7 +985,7 @@ namespace GameCult.Thing.Contract.Authoring
                     PointerCmd,
                     WheelCmd,
                     tooltipNode),
-                NodeKind.Text => new TextNode(common, TextContent, TextStyleToken, TextWrap, TextMaxLines, TextSelectable, TextAxes, TextFeatures, TextPalette),
+                NodeKind.Text => new TextNode(common, TextContent, TextStyleToken, TextWrap, TextMaxLines, TextSelectable, TextAxes, TextFeatures, TextPalette, TextEllipsis),
                 NodeKind.Image => new ImageNode(common, TextStyleToken, TextSecondaryStr, ImageFitVal, TextContent, tooltipNode),
                 NodeKind.Button => new ButtonNode(common, children, CommandPrimary!, BoolPrimary, BoolSecondary, tooltipNode),
                 NodeKind.Toggle => new ToggleNode(common, BoolPrimary, CommandPrimary!),
@@ -1062,8 +1089,11 @@ namespace GameCult.Thing.Contract.Authoring
         public PathBuilder Disabled(Action<StyleOverrideBuilder> configure) { _inner.Disabled(configure); return this; }
         public PathBuilder DragOver(Action<StyleOverrideBuilder> configure) { _inner.DragOver(configure); return this; }
         public PathBuilder Dragging(Action<StyleOverrideBuilder> configure) { _inner.Dragging(configure); return this; }
+        public PathBuilder SelectedStyle(Action<StyleOverrideBuilder> configure) { _inner.SelectedStyle(configure); return this; }
         public PathBuilder Translate(ValFiniteF64 x, ValFiniteF64 y) { _inner.Translate(x, y); return this; }
         public PathBuilder ZOrder(ValFiniteF64 zOrder) { _inner.ZOrder(zOrder); return this; }
+        public PathBuilder Selected(ValBool selected) { _inner.Selected(selected); return this; }
+        public PathBuilder StyleClass(string styleClass) { _inner.StyleClass(styleClass); return this; }
         public PathBuilder Drag(DragConfig drag) { _inner.Drag(drag); return this; }
         public PathBuilder Drag(
             ValString payload,
@@ -1124,5 +1154,61 @@ namespace GameCult.Thing.Contract.Authoring
 
         internal StyleOverride Build() =>
             new(_background, _border, _radii, _shadow, _opacity, _textColor, _pathFill, _pathStrokePaint, _cursor);
+    }
+
+    /// <summary>Fluent builder for named reusable <see cref="StyleClass"/> definitions on a surface.</summary>
+    public sealed class StyleClassBuilder
+    {
+        private readonly string _name;
+        private StyleOverrideBuilder? _base;
+        private StyleOverride? _hover;
+        private StyleOverride? _active;
+        private StyleOverride? _focus;
+        private StyleOverride? _disabled;
+        private StyleOverride? _dragOver;
+        private StyleOverride? _dragging;
+        private StyleOverride? _selected;
+
+        internal StyleClassBuilder(string name)
+        {
+            _name = name;
+        }
+
+        private StyleOverrideBuilder BaseSlot() => _base ??= new StyleOverrideBuilder();
+
+        public StyleClassBuilder Bg(StaticFillPaint fill) { BaseSlot().Bg(fill); return this; }
+        public StyleClassBuilder Border(double width, StaticFillPaint fill) { BaseSlot().Border(width, fill); return this; }
+        public StyleClassBuilder Radius(double all) { BaseSlot().Radius(all); return this; }
+        public StyleClassBuilder Radius(double tl, double tr, double br, double bl) { BaseSlot().Radius(tl, tr, br, bl); return this; }
+        public StyleClassBuilder Shadow(double offsetX, double offsetY, double blurPx, ColorRef color) { BaseSlot().Shadow(offsetX, offsetY, blurPx, color); return this; }
+        public StyleClassBuilder Opacity(double opacity) { BaseSlot().Opacity(opacity); return this; }
+        public StyleClassBuilder TextColor(ColorRef color) { BaseSlot().TextColor(color); return this; }
+        public StyleClassBuilder PathFill(StaticFillPaint fill) { BaseSlot().PathFill(fill); return this; }
+        public StyleClassBuilder PathStrokePaint(StaticFillPaint fill) { BaseSlot().PathStrokePaint(fill); return this; }
+        public StyleClassBuilder Cursor(CursorIcon cursor) { BaseSlot().Cursor(cursor); return this; }
+
+        public StyleClassBuilder Hover(Action<StyleOverrideBuilder> configure) { _hover = BuildOverride(configure); return this; }
+        public StyleClassBuilder Active(Action<StyleOverrideBuilder> configure) { _active = BuildOverride(configure); return this; }
+        public StyleClassBuilder Focus(Action<StyleOverrideBuilder> configure) { _focus = BuildOverride(configure); return this; }
+        public StyleClassBuilder Disabled(Action<StyleOverrideBuilder> configure) { _disabled = BuildOverride(configure); return this; }
+        public StyleClassBuilder DragOver(Action<StyleOverrideBuilder> configure) { _dragOver = BuildOverride(configure); return this; }
+        public StyleClassBuilder Dragging(Action<StyleOverrideBuilder> configure) { _dragging = BuildOverride(configure); return this; }
+        public StyleClassBuilder Selected(Action<StyleOverrideBuilder> configure) { _selected = BuildOverride(configure); return this; }
+
+        private static StyleOverride BuildOverride(Action<StyleOverrideBuilder> configure)
+        {
+            if (configure is null) throw new ArgumentNullException(nameof(configure));
+            var b = new StyleOverrideBuilder();
+            configure(b);
+            return b.Build();
+        }
+
+        internal StyleClass Build()
+        {
+            InteractionStyles? states = _hover is null && _active is null && _focus is null && _disabled is null && _dragOver is null && _dragging is null && _selected is null
+                ? null
+                : new InteractionStyles(_hover, _active, _focus, _disabled, _dragOver, _dragging, _selected);
+            return new StyleClass(_name, _base?.Build(), states);
+        }
     }
 }

@@ -2,13 +2,14 @@
 import { codecs, defineDocumentType, type SlotsCodec } from "@gamecult/cultcache-ts";
 import {
   countCodec,
+  immutableArray,
   nonNullImmutableArray,
   present,
   segmentCodec,
   versionCodec,
 } from "./domain";
 import type { SurfaceDocument, CompositionDocument, CommandInvocation, AssetCatalog, WidgetManifest } from "./types";
-import { assetEntryCodec, capturedInputCodec, commandDeclCodec, nodeCodec, paramDeclCodec, recordPayloadCodec, shortcutDeclCodec, widgetDescriptorCodec } from "./codecs";
+import { assetEntryCodec, capturedInputCodec, commandDeclCodec, nodeCodec, paramDeclCodec, recordPayloadCodec, shortcutDeclCodec, styleClassCodec, widgetDescriptorCodec } from "./codecs";
 
 export const surfaceDocumentCodec: SlotsCodec<SurfaceDocument> = codecs.slots<SurfaceDocument>({
   0: ["providerId", present(codecs.string)],
@@ -17,7 +18,8 @@ export const surfaceDocumentCodec: SlotsCodec<SurfaceDocument> = codecs.slots<Su
   3: ["title", present(codecs.string)],
   4: ["root", present(nodeCodec)],
   5: ["commands", nonNullImmutableArray(commandDeclCodec)],
-  6: ["shortcuts", nonNullImmutableArray(shortcutDeclCodec)]
+  6: ["shortcuts", nonNullImmutableArray(shortcutDeclCodec)],
+  7: ["styles", codecs.nullable(immutableArray(present(styleClassCodec))), null]
 }, "GameCult.Thing.Contract.SurfaceDocument");
 
 export const SURFACE_DOCUMENT_DOCUMENT_TYPE = "gamecult.thing3.surface";

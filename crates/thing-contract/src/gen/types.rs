@@ -382,7 +382,7 @@ pub struct StyleOverride {
     pub cursor: ::std::option::Option<super::types::CursorIcon>,
 }
 
-/// Local renderer-owned visual state overrides (precedence: base < focus < hover < active < dragging < drag_over < disabled).
+/// Local renderer-owned visual state overrides (precedence: base < focus < hover < selected < active < dragging < drag_over < disabled).
 #[derive(Clone, Debug, PartialEq, ::cultcache_rs::CultSlots)]
 #[cultcache(type_name = "GameCult.Thing.Contract.InteractionStyles")]
 pub struct InteractionStyles {
@@ -398,6 +398,20 @@ pub struct InteractionStyles {
     pub drag_over: ::std::option::Option<super::types::StyleOverride>,
     #[cultcache(key = 5, default)]
     pub dragging: ::std::option::Option<super::types::StyleOverride>,
+    #[cultcache(key = 6, default)]
+    pub selected: ::std::option::Option<super::types::StyleOverride>,
+}
+
+/// Named reusable paint and interaction-state style declared once per SurfaceDocument.
+#[derive(Clone, Debug, PartialEq, ::cultcache_rs::CultSlots)]
+#[cultcache(type_name = "GameCult.Thing.Contract.StyleClass")]
+pub struct StyleClass {
+    #[cultcache(key = 0)]
+    pub name: ::std::string::String,
+    #[cultcache(key = 1, default)]
+    pub base: ::std::option::Option<super::types::StyleOverride>,
+    #[cultcache(key = 2, default)]
+    pub states: ::std::option::Option<super::types::InteractionStyles>,
 }
 
 #[derive(Clone, Debug, PartialEq, ::cultcache_rs::CultSlots)]
@@ -754,6 +768,10 @@ pub struct NodeCommon {
     pub z_order: ::std::option::Option<super::types::ValFiniteF64>,
     #[cultcache(key = 10, default)]
     pub drag: ::std::option::Option<super::types::DragConfig>,
+    #[cultcache(key = 11, default)]
+    pub selected: ::std::option::Option<super::types::ValBool>,
+    #[cultcache(key = 12, default)]
+    pub style_class: ::std::option::Option<::std::string::String>,
 }
 
 #[derive(Clone, Debug, PartialEq, ::cultcache_rs::CultSlots)]
@@ -796,6 +814,8 @@ pub struct TextNode {
     pub features: ::std::vec::Vec<super::types::FontFeature>,
     #[cultcache(key = 8)]
     pub palette: ::std::option::Option<super::domain::Count>,
+    #[cultcache(key = 9, default)]
+    pub ellipsis: ::std::option::Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, ::cultcache_rs::CultSlots)]

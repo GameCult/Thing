@@ -1041,7 +1041,7 @@ namespace GameCult.Thing.Contract
     }
 
     /// <summary>
-    /// Local renderer-owned visual state overrides (precedence: base &lt; focus &lt; hover &lt; active &lt; dragging &lt; drag_over &lt; disabled).
+    /// Local renderer-owned visual state overrides (precedence: base &lt; focus &lt; hover &lt; selected &lt; active &lt; dragging &lt; drag_over &lt; disabled).
     /// </summary>
     [MessagePackObject(AllowPrivate = true)]
     public sealed partial class InteractionStyles : IEquatable<InteractionStyles>
@@ -1112,13 +1112,24 @@ namespace GameCult.Thing.Contract
                 _dragging = value;
             }
         }
+        [IgnoreMember]
+        private StyleOverride? _selected = null;
+        [Key(6)]
+        public StyleOverride? Selected
+        {
+            get => _selected;
+            private set
+            {
+                _selected = value;
+            }
+        }
 
         [SerializationConstructor]
         private InteractionStyles()
         {
         }
 
-        public InteractionStyles(StyleOverride? hover = null, StyleOverride? active = null, StyleOverride? focus = null, StyleOverride? disabled = null, StyleOverride? dragOver = null, StyleOverride? dragging = null)
+        public InteractionStyles(StyleOverride? hover = null, StyleOverride? active = null, StyleOverride? focus = null, StyleOverride? disabled = null, StyleOverride? dragOver = null, StyleOverride? dragging = null, StyleOverride? selected = null)
         {
             Hover = hover;
             Active = active;
@@ -1126,6 +1137,7 @@ namespace GameCult.Thing.Contract
             Disabled = disabled;
             DragOver = dragOver;
             Dragging = dragging;
+            Selected = selected;
         }
 
         public bool Equals(InteractionStyles? other)
@@ -1137,7 +1149,8 @@ namespace GameCult.Thing.Contract
                 && object.Equals(this.Focus, other.Focus)
                 && object.Equals(this.Disabled, other.Disabled)
                 && object.Equals(this.DragOver, other.DragOver)
-                && object.Equals(this.Dragging, other.Dragging);
+                && object.Equals(this.Dragging, other.Dragging)
+                && object.Equals(this.Selected, other.Selected);
         }
 
         public override bool Equals(object? obj) => obj is InteractionStyles other && Equals(other);
@@ -1151,11 +1164,80 @@ namespace GameCult.Thing.Contract
             __hash.Add(this.Disabled);
             __hash.Add(this.DragOver);
             __hash.Add(this.Dragging);
+            __hash.Add(this.Selected);
             return __hash.ToHashCode();
         }
 
         public static bool operator ==(InteractionStyles? left, InteractionStyles? right) => Equals(left, right);
         public static bool operator !=(InteractionStyles? left, InteractionStyles? right) => !Equals(left, right);
+    }
+
+    /// <summary>
+    /// Named reusable paint and interaction-state style declared once per SurfaceDocument.
+    /// </summary>
+    [MessagePackObject(AllowPrivate = true)]
+    public sealed partial class StyleClass : IEquatable<StyleClass>
+    {
+        [Key(0)]
+        public string Name { get; }
+        [IgnoreMember]
+        private StyleOverride? _base = null;
+        [Key(1)]
+        public StyleOverride? Base
+        {
+            get => _base;
+            private set
+            {
+                _base = value;
+            }
+        }
+        [IgnoreMember]
+        private InteractionStyles? _states = null;
+        [Key(2)]
+        public InteractionStyles? States
+        {
+            get => _states;
+            private set
+            {
+                _states = value;
+            }
+        }
+
+        [SerializationConstructor]
+        private StyleClass(string name)
+        {
+            Name = __CultgenDomain.Present(name, "Name");
+        }
+
+        public StyleClass(string name, StyleOverride? @base = null, InteractionStyles? states = null)
+        {
+            Name = __CultgenDomain.Present(name, "Name");
+            Base = @base;
+            States = states;
+        }
+
+        public bool Equals(StyleClass? other)
+        {
+            if (other is null) return false;
+            if (ReferenceEquals(this, other)) return true;
+            return string.Equals(this.Name, other.Name, StringComparison.Ordinal)
+                && object.Equals(this.Base, other.Base)
+                && object.Equals(this.States, other.States);
+        }
+
+        public override bool Equals(object? obj) => obj is StyleClass other && Equals(other);
+
+        public override int GetHashCode()
+        {
+            var __hash = new HashCode();
+            __hash.Add(this.Name, StringComparer.Ordinal);
+            __hash.Add(this.Base);
+            __hash.Add(this.States);
+            return __hash.ToHashCode();
+        }
+
+        public static bool operator ==(StyleClass? left, StyleClass? right) => Equals(left, right);
+        public static bool operator !=(StyleClass? left, StyleClass? right) => !Equals(left, right);
     }
 
     [MessagePackObject]
@@ -2123,6 +2205,28 @@ namespace GameCult.Thing.Contract
                 _drag = value;
             }
         }
+        [IgnoreMember]
+        private ValBool? _selected = null;
+        [Key(11)]
+        public ValBool? Selected
+        {
+            get => _selected;
+            private set
+            {
+                _selected = value;
+            }
+        }
+        [IgnoreMember]
+        private string? _styleClass = null;
+        [Key(12)]
+        public string? StyleClass
+        {
+            get => _styleClass;
+            private set
+            {
+                _styleClass = value;
+            }
+        }
 
         [SerializationConstructor]
         private NodeCommon(string id, ValBool visible, ValOpacity opacity, ValString? a11yLabel, ValString? tooltip, HitMode hitMode, CursorIcon cursor)
@@ -2136,7 +2240,7 @@ namespace GameCult.Thing.Contract
             Cursor = __CultgenDomain.Present(cursor, "Cursor");
         }
 
-        public NodeCommon(string id, ValBool visible, ValOpacity opacity, ValString? a11yLabel, ValString? tooltip, HitMode hitMode, CursorIcon cursor, InteractionStyles? states = null, TranslateVal? translate = null, ValFiniteF64? zOrder = null, DragConfig? drag = null)
+        public NodeCommon(string id, ValBool visible, ValOpacity opacity, ValString? a11yLabel, ValString? tooltip, HitMode hitMode, CursorIcon cursor, InteractionStyles? states = null, TranslateVal? translate = null, ValFiniteF64? zOrder = null, DragConfig? drag = null, ValBool? selected = null, string? styleClass = null)
         {
             Id = __CultgenDomain.Present(id, "Id");
             Visible = __CultgenDomain.Present(visible, "Visible");
@@ -2149,6 +2253,8 @@ namespace GameCult.Thing.Contract
             Translate = translate;
             ZOrder = zOrder;
             Drag = drag;
+            Selected = selected;
+            StyleClass = styleClass;
         }
 
         public bool Equals(NodeCommon? other)
@@ -2165,7 +2271,9 @@ namespace GameCult.Thing.Contract
                 && object.Equals(this.States, other.States)
                 && object.Equals(this.Translate, other.Translate)
                 && object.Equals(this.ZOrder, other.ZOrder)
-                && object.Equals(this.Drag, other.Drag);
+                && object.Equals(this.Drag, other.Drag)
+                && object.Equals(this.Selected, other.Selected)
+                && string.Equals(this.StyleClass, other.StyleClass, StringComparison.Ordinal);
         }
 
         public override bool Equals(object? obj) => obj is NodeCommon other && Equals(other);
@@ -2184,6 +2292,8 @@ namespace GameCult.Thing.Contract
             __hash.Add(this.Translate);
             __hash.Add(this.ZOrder);
             __hash.Add(this.Drag);
+            __hash.Add(this.Selected);
+            __hash.Add(this.StyleClass is null ? 0 : StringComparer.Ordinal.GetHashCode(this.StyleClass));
             return __hash.ToHashCode();
         }
 
@@ -8477,7 +8587,7 @@ namespace GameCult.Thing.Contract
         public static bool operator !=(BoxNode? left, BoxNode? right) => !Equals(left, right);
     }
 
-    [MessagePackObject]
+    [MessagePackObject(AllowPrivate = true)]
     public sealed partial class TextNode : Node, IEquatable<TextNode>
     {
         [Key(0)]
@@ -8498,9 +8608,20 @@ namespace GameCult.Thing.Contract
         public ImmutableArray<FontFeature> Features { get; }
         [Key(8)]
         public int? Palette { get; }
+        [IgnoreMember]
+        private bool? _ellipsis = null;
+        [Key(9)]
+        public bool? Ellipsis
+        {
+            get => _ellipsis;
+            private set
+            {
+                _ellipsis = value;
+            }
+        }
 
         [SerializationConstructor]
-        public TextNode(NodeCommon common, ValString content, string styleToken, bool wrap, int? maxLines, bool selectable, ImmutableArray<FontAxis> axes, ImmutableArray<FontFeature> features, int? palette)
+        private TextNode(NodeCommon common, ValString content, string styleToken, bool wrap, int? maxLines, bool selectable, ImmutableArray<FontAxis> axes, ImmutableArray<FontFeature> features, int? palette)
         {
             Common = __CultgenDomain.Present(common, "Common");
             Content = __CultgenDomain.Present(content, "Content");
@@ -8511,6 +8632,20 @@ namespace GameCult.Thing.Contract
             Axes = __CultgenDomain.NonNullItems(__CultgenDomain.PresentImmutableArray(axes, "Axes"), "Axes");
             Features = __CultgenDomain.NonNullItems(__CultgenDomain.PresentImmutableArray(features, "Features"), "Features");
             Palette = palette is { } __v_palette ? __CultgenDomain.ValidateCount(__v_palette) : (int?)null;
+        }
+
+        public TextNode(NodeCommon common, ValString content, string styleToken, bool wrap, int? maxLines, bool selectable, ImmutableArray<FontAxis> axes, ImmutableArray<FontFeature> features, int? palette, bool? ellipsis = null)
+        {
+            Common = __CultgenDomain.Present(common, "Common");
+            Content = __CultgenDomain.Present(content, "Content");
+            StyleToken = __CultgenDomain.Present(styleToken, "StyleToken");
+            Wrap = wrap;
+            MaxLines = maxLines is { } __v_maxLines ? __CultgenDomain.ValidateCount(__v_maxLines) : (int?)null;
+            Selectable = selectable;
+            Axes = __CultgenDomain.NonNullItems(__CultgenDomain.PresentImmutableArray(axes, "Axes"), "Axes");
+            Features = __CultgenDomain.NonNullItems(__CultgenDomain.PresentImmutableArray(features, "Features"), "Features");
+            Palette = palette is { } __v_palette ? __CultgenDomain.ValidateCount(__v_palette) : (int?)null;
+            Ellipsis = ellipsis;
         }
 
         public bool Equals(TextNode? other)
@@ -8525,7 +8660,8 @@ namespace GameCult.Thing.Contract
                 && this.Selectable == other.Selectable
                 && __CultgenDomain.ImmutableArrayEquals(this.Axes, other.Axes, EqualityComparer<FontAxis>.Default)
                 && __CultgenDomain.ImmutableArrayEquals(this.Features, other.Features, EqualityComparer<FontFeature>.Default)
-                && this.Palette == other.Palette;
+                && this.Palette == other.Palette
+                && this.Ellipsis == other.Ellipsis;
         }
 
         public override bool Equals(object? obj) => obj is TextNode other && Equals(other);
@@ -8542,6 +8678,7 @@ namespace GameCult.Thing.Contract
             __hash.Add(__CultgenDomain.ImmutableArrayHashCode(this.Axes, EqualityComparer<FontAxis>.Default));
             __hash.Add(__CultgenDomain.ImmutableArrayHashCode(this.Features, EqualityComparer<FontFeature>.Default));
             __hash.Add(this.Palette);
+            __hash.Add(this.Ellipsis);
             return __hash.ToHashCode();
         }
 

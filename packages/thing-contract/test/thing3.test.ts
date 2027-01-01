@@ -179,10 +179,13 @@ function commonFull(id: string, cursor: CursorIcon, hitMode: HitMode): NodeCommo
         cursor: { kind: "Move" },
       },
       dragging: null,
+      selected: null,
     },
     translate: null,
     zOrder: null,
     drag: null,
+    selected: null,
+    styleClass: null,
   };
 }
 
@@ -199,6 +202,8 @@ function commonMin(id: string): NodeCommon {
     translate: null,
     zOrder: null,
     drag: null,
+    selected: null,
+    styleClass: null,
   };
 }
 
@@ -294,6 +299,7 @@ function buildCanonicalSurface(): SurfaceDocument {
           axes: [{ tag: "wght", value: 600.0 }],
           features: [{ tag: "tnum", value: 1, start: 0, end: null }],
           palette: 0,
+          ellipsis: null,
         },
         {
           kind: "Image",
@@ -319,6 +325,7 @@ function buildCanonicalSurface(): SurfaceDocument {
               axes: [],
               features: [],
               palette: null,
+              ellipsis: null,
             },
           ],
           onActivate: cmdId,
@@ -380,6 +387,7 @@ function buildCanonicalSurface(): SurfaceDocument {
             axes: [],
             features: [],
             palette: null,
+            ellipsis: null,
           },
         },
         {
@@ -494,6 +502,7 @@ function buildCanonicalSurface(): SurfaceDocument {
       { key: { kind: "F", number: 12 }, modifiers: { shift: true, ctrl: true, alt: false, meta: false }, command: "act", allowRepeat: true },
       { key: { kind: "Char", ch: "k" }, modifiers: { shift: false, ctrl: false, alt: false, meta: false }, command: "act", allowRepeat: false },
     ],
+    styles: null,
   };
 }
 
@@ -528,6 +537,8 @@ function buildCanonicalComposition(): CompositionDocument {
         translate: null,
         zOrder: null,
         drag: null,
+        selected: null,
+        styleClass: null,
       },
       style: boxStyleDefault(),
       paint: {

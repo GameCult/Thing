@@ -16,7 +16,7 @@ import {
   spanDimCodec,
   versionCodec,
 } from "./domain";
-import type { ParamName, MemberName, MemberIndex, MemberPath, NumberFormat, AffixFormat, StateRef, Bind, RecordsSource, Size2, Edges, InsetVal, BoxStyle, ThemeToken, Rgba, LinearGradient, RadialGradient, StrokeStyle, GradientStop, Gradient, SolidFill, Border, CornerRadii, DropShadow, Paint, StaticGradientStop, StaticGradient, StaticSolidFill, StaticBorder, StaticCornerRadii, StaticDropShadow, StyleOverride, InteractionStyles, FontAxis, FontFeature, KeyModifiers, PointerHitTarget, PointerEventPayload, WheelEventPayload, DragConfig, DragEventPayload, FunctionKey, ShortcutDecl, CommandDecl, CommandIdRef, RecordPayload, TextValue, NumberValue, BoolValue, ChoiceValue, CapturedInput, PendingOutcome, CompletedOutcome, DeniedOutcome, FailedOutcome, OpenSurfaceEffect, OpenExternalEffect, AssetEntry, WidgetSpan, WidgetDescriptor, TranslateVal, NodeCommon, BoxNode, TextNode, PathMoveTo, PathLineTo, PathQuadTo, PathCubicTo, PathLine, PathRect, PathCircle, PathRoundedRect, PathArc, PathNode, ImageNode, ButtonNode, ToggleNode, SliderNode, TextInputNode, SelectOption, LiteralOptions, BoundOptions, SelectNode, RepeatNode, AnchorNode, OverlayNode, PlotSeries, PlotNode, EmbedNode, CompositionRef, UseNode, SlotNode, Arg, TextArg, NumberArg, BoolArg, CollectionArg, CommandArg, SlotArg, ColorArg, DimensionArg, OpacityArg, ParamDecl, DimensionValPx, DimensionValPercent, DimensionValFr, ShortcutKeyChar, ValStringConst, ValBoolConst, ValFiniteF64Const, ValOpacityConst, MemberStep, Format, StateSource, CollectionSource, DimensionVal, Display, Direction, FlexWrap, Position, Overflow, ItemAlign, ContentAlign, GridAutoFlow, ColorRef, ColorVal, StrokeCap, StrokeJoin, GradientUnits, GradientKind, FillPaint, StaticFillPaint, Role, CursorIcon, HitMode, PointerPhase, DragPhase, PointerButton, WheelUnit, ShortcutKey, CommandRef, InputValue, Outcome, Effect, PathOp, ImageFit, InputKind, OptionList, Anchor, PlotMark, ArgValue, ParamKind, Node, ValString, ValBool, ValFiniteF64, ValOpacity } from "./types";
+import type { ParamName, MemberName, MemberIndex, MemberPath, NumberFormat, AffixFormat, StateRef, Bind, RecordsSource, Size2, Edges, InsetVal, BoxStyle, ThemeToken, Rgba, LinearGradient, RadialGradient, StrokeStyle, GradientStop, Gradient, SolidFill, Border, CornerRadii, DropShadow, Paint, StaticGradientStop, StaticGradient, StaticSolidFill, StaticBorder, StaticCornerRadii, StaticDropShadow, StyleOverride, InteractionStyles, StyleClass, FontAxis, FontFeature, KeyModifiers, PointerHitTarget, PointerEventPayload, WheelEventPayload, DragConfig, DragEventPayload, FunctionKey, ShortcutDecl, CommandDecl, CommandIdRef, RecordPayload, TextValue, NumberValue, BoolValue, ChoiceValue, CapturedInput, PendingOutcome, CompletedOutcome, DeniedOutcome, FailedOutcome, OpenSurfaceEffect, OpenExternalEffect, AssetEntry, WidgetSpan, WidgetDescriptor, TranslateVal, NodeCommon, BoxNode, TextNode, PathMoveTo, PathLineTo, PathQuadTo, PathCubicTo, PathLine, PathRect, PathCircle, PathRoundedRect, PathArc, PathNode, ImageNode, ButtonNode, ToggleNode, SliderNode, TextInputNode, SelectOption, LiteralOptions, BoundOptions, SelectNode, RepeatNode, AnchorNode, OverlayNode, PlotSeries, PlotNode, EmbedNode, CompositionRef, UseNode, SlotNode, Arg, TextArg, NumberArg, BoolArg, CollectionArg, CommandArg, SlotArg, ColorArg, DimensionArg, OpacityArg, ParamDecl, DimensionValPx, DimensionValPercent, DimensionValFr, ShortcutKeyChar, ValStringConst, ValBoolConst, ValFiniteF64Const, ValOpacityConst, MemberStep, Format, StateSource, CollectionSource, DimensionVal, Display, Direction, FlexWrap, Position, Overflow, ItemAlign, ContentAlign, GridAutoFlow, ColorRef, ColorVal, StrokeCap, StrokeJoin, GradientUnits, GradientKind, FillPaint, StaticFillPaint, Role, CursorIcon, HitMode, PointerPhase, DragPhase, PointerButton, WheelUnit, ShortcutKey, CommandRef, InputValue, Outcome, Effect, PathOp, ImageFit, InputKind, OptionList, Anchor, PlotMark, ArgValue, ParamKind, Node, ValString, ValBool, ValFiniteF64, ValOpacity } from "./types";
 
 export const memberStepCodec: Codec<MemberStep | null> = codecs.union<MemberStep>("MemberStep", {
   [0]: ["Name", codecs.slots({
@@ -620,7 +620,8 @@ export const interactionStylesCodec: SlotsCodec<InteractionStyles> = codecs.slot
   2: ["focus", codecs.nullable(styleOverrideCodec), null],
   3: ["disabled", codecs.nullable(styleOverrideCodec), null],
   4: ["dragOver", codecs.nullable(styleOverrideCodec), null],
-  5: ["dragging", codecs.nullable(styleOverrideCodec), null]
+  5: ["dragging", codecs.nullable(styleOverrideCodec), null],
+  6: ["selected", codecs.nullable(styleOverrideCodec), null]
 }, "GameCult.Thing.Contract.InteractionStyles");
 
 export const translateValCodec: SlotsCodec<TranslateVal> = codecs.slots<TranslateVal>({
@@ -649,7 +650,9 @@ export const nodeCommonCodec: SlotsCodec<NodeCommon> = codecs.slots<NodeCommon>(
   7: ["states", codecs.nullable(interactionStylesCodec), null],
   8: ["translate", codecs.nullable(translateValCodec), null],
   9: ["zOrder", codecs.nullable(valFiniteF64Codec), null],
-  10: ["drag", codecs.nullable(dragConfigCodec), null]
+  10: ["drag", codecs.nullable(dragConfigCodec), null],
+  11: ["selected", codecs.nullable(valBoolCodec), null],
+  12: ["styleClass", codecs.nullable(codecs.string), null]
 }, "GameCult.Thing.Contract.NodeCommon");
 
 export const size2Codec: SlotsCodec<Size2> = codecs.slots<Size2>({
@@ -782,7 +785,8 @@ export const nodeCodec: Codec<Node | null> = codecs.union<Node>("Node", {
     5: ["selectable", present(codecs.boolean)],
     6: ["axes", nonNullImmutableArray(fontAxisCodec)],
     7: ["features", nonNullImmutableArray(fontFeatureCodec)],
-    8: ["palette", codecs.nullable(countCodec)]
+    8: ["palette", codecs.nullable(countCodec)],
+    9: ["ellipsis", codecs.nullable(codecs.boolean), null]
   }, "GameCult.Thing.Contract.TextNode")],
   [2]: ["Image", codecs.slots({
     0: ["common", present(nodeCommonCodec)],
@@ -968,6 +972,12 @@ export const staticSolidFillCodec: SlotsCodec<StaticSolidFill> = codecs.slots<St
   0: ["color", present(colorRefCodec)]
 }, "GameCult.Thing.Contract.StaticSolidFill");
 
+export const styleClassCodec: SlotsCodec<StyleClass> = codecs.slots<StyleClass>({
+  0: ["name", present(codecs.string)],
+  1: ["base", codecs.nullable(styleOverrideCodec), null],
+  2: ["states", codecs.nullable(interactionStylesCodec), null]
+}, "GameCult.Thing.Contract.StyleClass");
+
 export const keyModifiersCodec: SlotsCodec<KeyModifiers> = codecs.slots<KeyModifiers>({
   0: ["shift", present(codecs.boolean)],
   1: ["ctrl", present(codecs.boolean)],
@@ -1142,7 +1152,8 @@ export const textNodeCodec: SlotsCodec<TextNode> = codecs.slots<TextNode>({
   5: ["selectable", present(codecs.boolean)],
   6: ["axes", nonNullImmutableArray(fontAxisCodec)],
   7: ["features", nonNullImmutableArray(fontFeatureCodec)],
-  8: ["palette", codecs.nullable(countCodec)]
+  8: ["palette", codecs.nullable(countCodec)],
+  9: ["ellipsis", codecs.nullable(codecs.boolean), null]
 }, "GameCult.Thing.Contract.TextNode");
 
 export const pathMoveToCodec: SlotsCodec<PathMoveTo> = codecs.slots<PathMoveTo>({

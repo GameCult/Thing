@@ -19,6 +19,8 @@ pub struct SurfaceDocument {
     pub commands: ::std::vec::Vec<super::types::CommandDecl>,
     #[cultcache(key = 6, type_name = "System.Collections.Immutable.ImmutableArray<GameCult.Thing.Contract.ShortcutDecl>")]
     pub shortcuts: ::std::vec::Vec<super::types::ShortcutDecl>,
+    #[cultcache(key = 7, default, type_name = "System.Collections.Immutable.ImmutableArray<GameCult.Thing.Contract.StyleClass>")]
+    pub styles: ::std::option::Option<::std::vec::Vec<super::types::StyleClass>>,
 }
 
 /// A reusable UI subtree with typed parameters. Compositions never own commands.

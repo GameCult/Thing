@@ -12,7 +12,7 @@ namespace GameCult.Thing.Contract
     /// A provider's UI surface: tree of nodes, declared commands, and keyboard shortcuts.
     /// </summary>
     [CultDocument(DocumentType, SchemaVersion)]
-    [MessagePackObject]
+    [MessagePackObject(AllowPrivate = true)]
     public sealed partial class SurfaceDocument : IEquatable<SurfaceDocument>
     {
         public const string DocumentType = "gamecult.thing3.surface";
@@ -33,9 +33,20 @@ namespace GameCult.Thing.Contract
         public ImmutableArray<CommandDecl> Commands { get; }
         [Key(6)]
         public ImmutableArray<ShortcutDecl> Shortcuts { get; }
+        [IgnoreMember]
+        private ImmutableArray<StyleClass>? _styles = null;
+        [Key(7)]
+        public ImmutableArray<StyleClass>? Styles
+        {
+            get => _styles;
+            private set
+            {
+                _styles = value is { } __l_value ? __CultgenDomain.NonNullItems(__CultgenDomain.PresentImmutableArray(__l_value, "Styles"), "Styles") : (ImmutableArray<StyleClass>?)null;
+            }
+        }
 
         [SerializationConstructor]
-        public SurfaceDocument(string providerId, string label, long version, string title, Node root, ImmutableArray<CommandDecl> commands, ImmutableArray<ShortcutDecl> shortcuts)
+        private SurfaceDocument(string providerId, string label, long version, string title, Node root, ImmutableArray<CommandDecl> commands, ImmutableArray<ShortcutDecl> shortcuts)
         {
             ProviderId = __CultgenDomain.Present(providerId, "ProviderId");
             Label = __CultgenDomain.ValidateSegment(__CultgenDomain.Present(label, "Label"));
@@ -44,6 +55,18 @@ namespace GameCult.Thing.Contract
             Root = __CultgenDomain.Present(root, "Root");
             Commands = __CultgenDomain.NonNullItems(__CultgenDomain.PresentImmutableArray(commands, "Commands"), "Commands");
             Shortcuts = __CultgenDomain.NonNullItems(__CultgenDomain.PresentImmutableArray(shortcuts, "Shortcuts"), "Shortcuts");
+        }
+
+        public SurfaceDocument(string providerId, string label, long version, string title, Node root, ImmutableArray<CommandDecl> commands, ImmutableArray<ShortcutDecl> shortcuts, ImmutableArray<StyleClass>? styles = null)
+        {
+            ProviderId = __CultgenDomain.Present(providerId, "ProviderId");
+            Label = __CultgenDomain.ValidateSegment(__CultgenDomain.Present(label, "Label"));
+            Version = __CultgenDomain.ValidateVersion(version);
+            Title = __CultgenDomain.Present(title, "Title");
+            Root = __CultgenDomain.Present(root, "Root");
+            Commands = __CultgenDomain.NonNullItems(__CultgenDomain.PresentImmutableArray(commands, "Commands"), "Commands");
+            Shortcuts = __CultgenDomain.NonNullItems(__CultgenDomain.PresentImmutableArray(shortcuts, "Shortcuts"), "Shortcuts");
+            Styles = styles;
         }
 
         public bool Equals(SurfaceDocument? other)
@@ -56,7 +79,8 @@ namespace GameCult.Thing.Contract
                 && string.Equals(this.Title, other.Title, StringComparison.Ordinal)
                 && object.Equals(this.Root, other.Root)
                 && __CultgenDomain.ImmutableArrayEquals(this.Commands, other.Commands, EqualityComparer<CommandDecl>.Default)
-                && __CultgenDomain.ImmutableArrayEquals(this.Shortcuts, other.Shortcuts, EqualityComparer<ShortcutDecl>.Default);
+                && __CultgenDomain.ImmutableArrayEquals(this.Shortcuts, other.Shortcuts, EqualityComparer<ShortcutDecl>.Default)
+                && __CultgenDomain.NullableImmutableArrayEquals(this.Styles, other.Styles, EqualityComparer<StyleClass>.Default);
         }
 
         public override bool Equals(object? obj) => obj is SurfaceDocument other && Equals(other);
@@ -71,6 +95,7 @@ namespace GameCult.Thing.Contract
             __hash.Add(this.Root);
             __hash.Add(__CultgenDomain.ImmutableArrayHashCode(this.Commands, EqualityComparer<CommandDecl>.Default));
             __hash.Add(__CultgenDomain.ImmutableArrayHashCode(this.Shortcuts, EqualityComparer<ShortcutDecl>.Default));
+            __hash.Add(__CultgenDomain.NullableImmutableArrayHashCode(this.Styles, EqualityComparer<StyleClass>.Default));
             return __hash.ToHashCode();
         }
 

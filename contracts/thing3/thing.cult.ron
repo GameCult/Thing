@@ -434,7 +434,7 @@
         ),
         (
             name: "InteractionStyles",
-            doc: Some("Local renderer-owned visual state overrides (precedence: base < focus < hover < active < dragging < drag_over < disabled)."),
+            doc: Some("Local renderer-owned visual state overrides (precedence: base < focus < hover < selected < active < dragging < drag_over < disabled)."),
             slots: [
                 (key: 0, name: "hover", ty: Option(Named("StyleOverride")), default: Some(Null)),
                 (key: 1, name: "active", ty: Option(Named("StyleOverride")), default: Some(Null)),
@@ -442,6 +442,16 @@
                 (key: 3, name: "disabled", ty: Option(Named("StyleOverride")), default: Some(Null)),
                 (key: 4, name: "drag_over", ty: Option(Named("StyleOverride")), default: Some(Null)),
                 (key: 5, name: "dragging", ty: Option(Named("StyleOverride")), default: Some(Null)),
+                (key: 6, name: "selected", ty: Option(Named("StyleOverride")), default: Some(Null)),
+            ],
+        ),
+        (
+            name: "StyleClass",
+            doc: Some("Named reusable paint and interaction-state style declared once per SurfaceDocument."),
+            slots: [
+                (key: 0, name: "name", ty: String),
+                (key: 1, name: "base", ty: Option(Named("StyleOverride")), default: Some(Null)),
+                (key: 2, name: "states", ty: Option(Named("InteractionStyles")), default: Some(Null)),
             ],
         ),
 
@@ -706,6 +716,8 @@
                 (key: 8, name: "translate", ty: Option(Named("TranslateVal")), default: Some(Null)),
                 (key: 9, name: "z_order", ty: Option(Named("ValFiniteF64")), default: Some(Null)),
                 (key: 10, name: "drag", ty: Option(Named("DragConfig")), default: Some(Null)),
+                (key: 11, name: "selected", ty: Option(Named("ValBool")), default: Some(Null)),
+                (key: 12, name: "style_class", ty: Option(String), default: Some(Null)),
             ],
         ),
         (
@@ -733,6 +745,7 @@
                 (key: 6, name: "axes", ty: ImmutableArray(Named("FontAxis"))),
                 (key: 7, name: "features", ty: ImmutableArray(Named("FontFeature"))),
                 (key: 8, name: "palette", ty: Option(Named("Count"))),
+                (key: 9, name: "ellipsis", ty: Option(Bool), default: Some(Null)),
             ],
         ),
         (
@@ -1522,6 +1535,7 @@
                 (key: 4, name: "root", ty: Named("Node")),
                 (key: 5, name: "commands", ty: ImmutableArray(Named("CommandDecl"))),
                 (key: 6, name: "shortcuts", ty: ImmutableArray(Named("ShortcutDecl"))),
+                (key: 7, name: "styles", ty: Option(ImmutableArray(Named("StyleClass"))), default: Some(Null)),
             ],
         ),
         (

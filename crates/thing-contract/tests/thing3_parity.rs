@@ -155,10 +155,13 @@ fn common_full(id: &str, cursor: CursorIcon, hit_mode: HitMode) -> NodeCommon {
                 cursor: Some(CursorIcon::Move),
             }),
             dragging: None,
+            selected: None,
         }),
         translate: None,
         z_order: None,
         drag: None,
+        selected: None,
+        style_class: None,
     }
 }
 
@@ -175,6 +178,8 @@ fn common_min(id: &str) -> NodeCommon {
         translate: None,
         z_order: None,
         drag: None,
+        selected: None,
+        style_class: None,
     }
 }
 
@@ -432,6 +437,7 @@ fn canonical_surface() -> SurfaceDocument {
                     end: None,
                 }],
                 palette: Some(Count::try_new(0).unwrap()),
+                ellipsis: None,
             }),
             Node::Image(ImageNode {
                 common: common_min("img"),
@@ -453,6 +459,7 @@ fn canonical_surface() -> SurfaceDocument {
                     axes: vec![],
                     features: vec![],
                     palette: None,
+                    ellipsis: None,
                 })],
                 on_activate: cmd_id.clone(),
                 enabled: ValBool::Const(ValBoolConst { value: true }),
@@ -516,6 +523,7 @@ fn canonical_surface() -> SurfaceDocument {
                     axes: vec![],
                     features: vec![],
                     palette: None,
+                    ellipsis: None,
                 })),
             }),
             Node::Overlay(OverlayNode {
@@ -625,6 +633,7 @@ fn canonical_surface() -> SurfaceDocument {
                 allow_repeat: false,
             },
         ],
+        styles: None,
     }
 }
 
@@ -658,6 +667,8 @@ fn canonical_composition() -> CompositionDocument {
                 translate: None,
                 z_order: None,
                 drag: None,
+                selected: None,
+                style_class: None,
             },
             style: box_style_default(),
             paint: Paint {

@@ -355,6 +355,14 @@
           "default": null,
           "catalog_type_name": "System.Collections.Immutable.ImmutableArray<GameCult.Thing.Contract.ShortcutDecl>",
           "domain": null
+        },
+        "7": {
+          "name": "styles",
+          "wire_type": "option<immutable_array<ref:StyleClass>>",
+          "nullable": true,
+          "default": "Null",
+          "catalog_type_name": "System.Collections.Immutable.ImmutableArray<GameCult.Thing.Contract.StyleClass>",
+          "domain": null
         }
       },
       "arms": {},
@@ -3705,6 +3713,14 @@
           "default": "Null",
           "catalog_type_name": "GameCult.Thing.Contract.StyleOverride",
           "domain": null
+        },
+        "6": {
+          "name": "selected",
+          "wire_type": "option<ref:StyleOverride>",
+          "nullable": true,
+          "default": "Null",
+          "catalog_type_name": "GameCult.Thing.Contract.StyleOverride",
+          "domain": null
         }
       },
       "arms": {},
@@ -4187,6 +4203,14 @@
                       "NonNegative"
                     ]
                   }
+                },
+                "9": {
+                  "name": "ellipsis",
+                  "wire_type": "option<bool>",
+                  "nullable": true,
+                  "default": "Null",
+                  "catalog_type_name": "System.Nullable<System.Boolean>",
+                  "domain": null
                 }
               },
               "reserved_slots": []
@@ -5152,6 +5176,22 @@
           "nullable": true,
           "default": "Null",
           "catalog_type_name": "GameCult.Thing.Contract.DragConfig",
+          "domain": null
+        },
+        "11": {
+          "name": "selected",
+          "wire_type": "option<ref:ValBool>",
+          "nullable": true,
+          "default": "Null",
+          "catalog_type_name": "GameCult.Thing.Contract.ValBool",
+          "domain": null
+        },
+        "12": {
+          "name": "style_class",
+          "wire_type": "option<string>",
+          "nullable": true,
+          "default": "Null",
+          "catalog_type_name": "System.String",
           "domain": null
         }
       },
@@ -9106,6 +9146,42 @@
       "reserved_slots": [],
       "reserved_arms": []
     },
+    "gamecult.thing3::StyleClass": {
+      "kind": "Record",
+      "schema": null,
+      "schema_version": null,
+      "cs_type_name": "StyleClass",
+      "validate": false,
+      "slots": {
+        "0": {
+          "name": "name",
+          "wire_type": "string",
+          "nullable": false,
+          "default": null,
+          "catalog_type_name": "System.String",
+          "domain": null
+        },
+        "1": {
+          "name": "base",
+          "wire_type": "option<ref:StyleOverride>",
+          "nullable": true,
+          "default": "Null",
+          "catalog_type_name": "GameCult.Thing.Contract.StyleOverride",
+          "domain": null
+        },
+        "2": {
+          "name": "states",
+          "wire_type": "option<ref:InteractionStyles>",
+          "nullable": true,
+          "default": "Null",
+          "catalog_type_name": "GameCult.Thing.Contract.InteractionStyles",
+          "domain": null
+        }
+      },
+      "arms": {},
+      "reserved_slots": [],
+      "reserved_arms": []
+    },
     "gamecult.thing3::StyleOverride": {
       "kind": "Record",
       "schema": null,
@@ -9380,6 +9456,14 @@
               "NonNegative"
             ]
           }
+        },
+        "9": {
+          "name": "ellipsis",
+          "wire_type": "option<bool>",
+          "nullable": true,
+          "default": "Null",
+          "catalog_type_name": "System.Nullable<System.Boolean>",
+          "domain": null
         }
       },
       "arms": {},
