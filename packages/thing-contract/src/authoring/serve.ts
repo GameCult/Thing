@@ -11,6 +11,7 @@ import {
 } from "@gamecult/cultcache-ts";
 import {
   ASSET_CATALOG_SCHEMA_NAME,
+  COMMAND_INVOCATION_SCHEMA_NAME,
   COMPOSITION_DOCUMENT_SCHEMA_NAME,
   CommandResult,
   SURFACE_DOCUMENT_SCHEMA_NAME,
@@ -41,6 +42,15 @@ const DEFAULT_PONG_TIMEOUT_MS = 60_000;
 const DEFAULT_FRAME_TIMEOUT_MS = 15_000;
 const MAX_MEMBER_SLOT = 4096;
 const MAX_IN_FLIGHT_PER_CLIENT = 16;
+const SMALL_CHUNK_COALESCE_LIMIT = 64;
+const RESERVED_REMOVE_STATE_SCHEMAS = new Set<string>([
+  WIDGET_MANIFEST_SCHEMA_NAME,
+  SURFACE_DOCUMENT_SCHEMA_NAME,
+  COMPOSITION_DOCUMENT_SCHEMA_NAME,
+  ASSET_CATALOG_SCHEMA_NAME,
+  COMMAND_INVOCATION_SCHEMA_NAME,
+  CommandResult.SCHEMA_NAME,
+]);
 
 export interface ServeWidgetBind {
   readonly host: string;
@@ -80,7 +90,7 @@ export interface ServedWidget {
   readonly url: string;
   readonly port: number;
   emit<S extends object>(ref: TypedStateRef<S>, value: S): boolean;
-  removeState(schema: string, recordKey: string): void;
+  removeState(schema: string, recordKey: string): boolean;
   updateSurface(surface: SurfaceDocument): void;
   close(): Promise<void>;
 }
@@ -580,6 +590,79 @@ function buildCloseFrame(code: number, reason = ""): Buffer {
   return buildServerWsFrame(0x08, payload);
 }
 
+function validateWidgetManifest(providerId: string, manifest: WidgetManifest): void {
+  if (manifest.manifestVersion !== 1) {
+    throw new Error(`Unsupported widget manifest version ${manifest.manifestVersion}, expected 1.`);
+  }
+  if (!manifest.providerId || manifest.providerId.trim().length === 0 || manifest.providerId !== providerId) {
+    throw new Error(
+      `Widget manifest providerId '${manifest.providerId}' does not match provider '${providerId}'.`,
+    );
+  }
+  if (!manifest.displayName || manifest.displayName.trim().length === 0) {
+    throw new Error("Widget manifest displayName must be non-empty and non-whitespace.");
+  }
+
+  const seenIds = new Set<string>();
+  const seenSurfaceKeys = new Set<string>();
+  for (let i = 0; i < manifest.widgets.length; i++) {
+    const widget = manifest.widgets[i];
+    if (!widget.id || widget.id.trim().length === 0) {
+      throw new Error(`Widget[${i}] id must be non-empty and non-whitespace.`);
+    }
+    if (seenIds.has(widget.id)) {
+      throw new Error(`Duplicate widget id '${widget.id}'.`);
+    }
+    seenIds.add(widget.id);
+
+    if (!widget.title || widget.title.trim().length === 0) {
+      throw new Error(`Widget[${i}] ('${widget.id}') title must be non-empty and non-whitespace.`);
+    }
+    if (!widget.surfaceKey || widget.surfaceKey.trim().length === 0) {
+      throw new Error(`Widget[${i}] ('${widget.id}') surfaceKey must be non-empty and non-whitespace.`);
+    }
+    if (seenSurfaceKeys.has(widget.surfaceKey)) {
+      throw new Error(`Duplicate widget surfaceKey '${widget.surfaceKey}'.`);
+    }
+    seenSurfaceKeys.add(widget.surfaceKey);
+
+    if (providerOfSurfaceKey(widget.surfaceKey) !== providerId) {
+      throw new Error(
+        `Widget '${widget.id}' surfaceKey '${widget.surfaceKey}' is not owned by provider '${providerId}'.`,
+      );
+    }
+    if (
+      !widget.span ||
+      !Number.isInteger(widget.span.cols) ||
+      !Number.isInteger(widget.span.rows) ||
+      widget.span.cols < 1 ||
+      widget.span.cols > 6 ||
+      widget.span.rows < 1 ||
+      widget.span.rows > 6
+    ) {
+      throw new Error(`Widget '${widget.id}' invalid span ${widget.span?.cols}x${widget.span?.rows}.`);
+    }
+  }
+
+  const seenModalKeys = new Set<string>();
+  for (let i = 0; i < manifest.allowedModalKeys.length; i++) {
+    const key = manifest.allowedModalKeys[i];
+    if (!key || key.trim().length === 0) {
+      throw new Error(`allowedModalKeys[${i}] must be non-empty and non-whitespace.`);
+    }
+    if (seenModalKeys.has(key)) {
+      throw new Error(`Duplicate allowed modal key '${key}'.`);
+    }
+    seenModalKeys.add(key);
+    if (seenSurfaceKeys.has(key)) {
+      throw new Error(`Surface key '${key}' cannot appear in both widgets and allowedModalKeys.`);
+    }
+    if (providerOfSurfaceKey(key) !== providerId) {
+      throw new Error(`Allowed modal key '${key}' is not owned by provider '${providerId}'.`);
+    }
+  }
+}
+
 /**
  * Starts a Thing 3 WebSocket widget server using pure Node built-ins (`node:http` + `node:crypto`).
  * Sends `0x01` + `0x02` + `0x03` once on connect, byte-diffs `0x03` on `emit`, and routes `0x10` commands.
@@ -685,6 +768,10 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
         payload: documentPayloadBytes(encodeDocumentPayload(assetCatalogDocument, cat)),
       }),
     );
+  }
+
+  if (options.manifest) {
+    validateWidgetManifest(options.providerId, options.manifest);
   }
 
   const encodedManifestFrames = options.manifest
@@ -902,7 +989,7 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
       throw err;
     }
 
-    const pending: Buffer[] = head.length > 0 ? [Buffer.from(head)] : [];
+    let pending: Buffer[] = head.length > 0 ? [Buffer.from(head)] : [];
     let headOffset = 0;
     let pendingLen = head.length;
     let fragOpcode: number | null = null;
@@ -974,6 +1061,13 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
       if (chunk.length > 0) {
         pending.push(chunk);
         pendingLen += chunk.length;
+        if (pending.length >= SMALL_CHUNK_COALESCE_LIMIT) {
+          if (headOffset > 0) {
+            pending[0] = pending[0].subarray(headOffset);
+            headOffset = 0;
+          }
+          pending = [Buffer.concat(pending, pendingLen)];
+        }
       }
 
       while (!isSocketClosed() && pendingLen >= 2) {
@@ -1359,13 +1453,22 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
     return true;
   };
 
-  const removeState = (schema: string, recordKey: string): void => {
-    if (schema === WIDGET_MANIFEST_SCHEMA_NAME) {
+  const removeState = (schema: string, recordKey: string): boolean => {
+    if (!schema || schema.trim().length === 0) {
+      throw new Error("schema must be non-empty.");
+    }
+    if (!recordKey || recordKey.trim().length === 0) {
+      throw new Error("recordKey must be non-empty.");
+    }
+    if (RESERVED_REMOVE_STATE_SCHEMAS.has(schema)) {
       throw new Error(
-        `cannot remove ${WIDGET_MANIFEST_SCHEMA_NAME} via removeState; configure ServeWidgetOptions.manifest`,
+        `cannot remove reserved schema '${schema}' via removeState; configure it via ServeWidgetOptions`,
       );
     }
-    states.delete(`${schema}\0${recordKey}`);
+    const compositeKey = `${schema}\0${recordKey}`;
+    if (!states.delete(compositeKey)) {
+      return false;
+    }
     const frameBytes = encodeWsFrame({
       kind: "RemoveRecord",
       providerId: options.providerId,
@@ -1373,6 +1476,7 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
       recordKey,
     });
     for (const client of clients) sendBinaryWs(client, frameBytes, clients);
+    return true;
   };
 
   const updateSurface = (surface: SurfaceDocument): void => {

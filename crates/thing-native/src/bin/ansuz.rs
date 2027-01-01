@@ -19,7 +19,7 @@ Defaults:
   if present, else $ANSUZ_URL or ws://10.77.0.1:18890/ws.
 
 Options:
-  --url <ws://...>     Connect to a single Thing 3 WebSocket provider
+  --url <ws://|wss://...>  Connect to a single Thing 3 WebSocket provider
   --config <path>      Load multi-provider configuration from TOML file
   --demo               Run the offline dense bento showcase instead of connecting
   --font <path>        Register a font file (repeatable)
@@ -331,6 +331,20 @@ url = "ws://10.77.0.1:18890/ws?mode=widgets"
         .unwrap();
         assert_eq!(explicit.url.as_deref(), Some("ws://127.0.0.1:18890/ws"));
         assert!(!explicit.demo);
+
+        let explicit_wss = parse_ansuz_args_with(
+            ["--url", "wss://eureka.gamecult.org/ws"],
+            Some("https://bad"),
+            None,
+            false,
+            |_| unreachable!("url"),
+        )
+        .unwrap();
+        assert_eq!(
+            explicit_wss.url.as_deref(),
+            Some("wss://eureka.gamecult.org/ws")
+        );
+        assert!(!explicit_wss.demo);
 
         assert!(ANSUZ_USAGE.contains("ws://10.77.0.1:18890/ws"));
         assert!(ANSUZ_USAGE.contains("ANSUZ_URL"));

@@ -9,9 +9,13 @@ import {
   encodeDocumentPayload,
 } from "@gamecult/cultcache-ts";
 import {
+  ASSET_CATALOG_SCHEMA_NAME,
+  COMMAND_INVOCATION_SCHEMA_NAME,
+  COMPOSITION_DOCUMENT_SCHEMA_NAME,
   DRAG_EVENT_SCHEMA,
   EMPTY_PAYLOAD_SCHEMA,
   MAX_WS_FRAME_BYTES,
+  SURFACE_DOCUMENT_SCHEMA_NAME,
   WIDGET_MANIFEST_SCHEMA_NAME,
   CommandResult,
   commandInvocationDocument,
@@ -2977,6 +2981,289 @@ test("serveWidget H10a: continuation-fragment cap, partial-frame assembly timeou
 
     // Ensure key variable used cleanly (no lint/TS unused warnings)
     assert.ok(key.length > 0);
+  } finally {
+    await server.close();
+  }
+});
+
+test("serveWidget H11a: removeState contract guards/presence check, manifest startup validation, and small-chunk coalescing", async () => {
+  const metricRef = ui.state<{ Label: string }>("demo.h11a.v1", "k1", {
+    provider: "demo.h11a",
+    fields: { Label: "string" },
+  });
+  const surfaceA = ui.surface({
+    providerId: "demo.h11a",
+    label: "carda",
+    version: 1,
+    title: "Card A",
+    commands: ["act"],
+    root: ui.col([ui.text(bind(metricRef, "Label"))]),
+  });
+  const surfaceB = ui.surface({
+    providerId: "demo.h11a",
+    label: "cardb",
+    version: 1,
+    title: "Card B",
+    root: ui.col([ui.text("B")]),
+  });
+
+  // 1. Startup manifest validation rejects duplicate widget IDs, duplicate surface keys,
+  //    widget/modal key overlap, non-positive sizes, and empty id/title/surfaceKey.
+  await assert.rejects(() =>
+    serveWidget({
+      providerId: "demo.h11a",
+      bind: { host: "127.0.0.1", port: 0 },
+      surfaces: [surfaceA, surfaceB],
+      manifest: ui.manifest({
+        providerId: "demo.h11a",
+        displayName: "H11a",
+        cards: [
+          { surface: surfaceA, span: [1, 1], id: "dup" },
+          { surface: surfaceB, span: [1, 1], id: "dup" },
+        ],
+      }),
+    }),
+    /Duplicate widget id/,
+  );
+
+  await assert.rejects(() =>
+    serveWidget({
+      providerId: "demo.h11a",
+      bind: { host: "127.0.0.1", port: 0 },
+      surfaces: [surfaceA],
+      manifest: ui.manifest({
+        providerId: "demo.h11a",
+        displayName: "H11a",
+        cards: [
+          { surface: surfaceA, span: [1, 1], id: "c1" },
+          { surface: surfaceA, span: [1, 1], id: "c2" },
+        ],
+      }),
+    }),
+    /Duplicate widget surfaceKey/,
+  );
+
+  await assert.rejects(() =>
+    serveWidget({
+      providerId: "demo.h11a",
+      bind: { host: "127.0.0.1", port: 0 },
+      surfaces: [surfaceA],
+      manifest: ui.manifest({
+        providerId: "demo.h11a",
+        displayName: "H11a",
+        cards: [{ surface: surfaceA, span: [1, 1], id: "c1" }],
+        modals: [surfaceA],
+      }),
+    }),
+    /both widgets and allowedModalKeys/,
+  );
+
+  for (const badSpan of [
+    { cols: 0, rows: 1 },
+    { cols: 1, rows: 0 },
+    { cols: -1, rows: 2 },
+  ]) {
+    await assert.rejects(() =>
+      serveWidget({
+        providerId: "demo.h11a",
+        bind: { host: "127.0.0.1", port: 0 },
+        surface: surfaceA,
+        manifest: {
+          manifestVersion: 1,
+          providerId: "demo.h11a",
+          displayName: "H11a",
+          widgets: [
+            {
+              id: "c1",
+              title: "Card A",
+              surfaceKey: "thing:surface:demo.h11a.carda",
+              span: badSpan,
+              order: 0,
+            },
+          ],
+          allowedModalKeys: [],
+        },
+      }),
+    );
+  }
+
+  for (const badWidget of [
+    { id: " ", title: "Card A", surfaceKey: "thing:surface:demo.h11a.carda" },
+    { id: "c1", title: " ", surfaceKey: "thing:surface:demo.h11a.carda" },
+    { id: "c1", title: "Card A", surfaceKey: "" },
+  ]) {
+    await assert.rejects(() =>
+      serveWidget({
+        providerId: "demo.h11a",
+        bind: { host: "127.0.0.1", port: 0 },
+        surface: surfaceA,
+        manifest: {
+          manifestVersion: 1,
+          providerId: "demo.h11a",
+          displayName: "H11a",
+          widgets: [{ ...badWidget, span: { cols: 1, rows: 1 }, order: 0 }],
+          allowedModalKeys: [],
+        },
+      }),
+    );
+  }
+
+  // 2. removeState rejects all 5 contract schemas + WidgetManifest, and returns false without
+  //    broadcasting when absent, true + 0x04 when present.
+  const server = await serveWidget({
+    providerId: "demo.h11a",
+    bind: { host: "127.0.0.1", port: 0 },
+    surface: surfaceA,
+    manifest: ui.manifest({
+      providerId: "demo.h11a",
+      displayName: "H11a",
+      cards: [{ surface: surfaceA, span: [1, 1] }],
+    }),
+    states: [{ ref: metricRef, initial: { Label: "alive" } }],
+    onCommand: (inv) => CommandResult.completed(inv, 1, 1, false, null),
+  });
+
+  try {
+    for (const reserved of [
+      WIDGET_MANIFEST_SCHEMA_NAME,
+      SURFACE_DOCUMENT_SCHEMA_NAME,
+      COMPOSITION_DOCUMENT_SCHEMA_NAME,
+      ASSET_CATALOG_SCHEMA_NAME,
+      COMMAND_INVOCATION_SCHEMA_NAME,
+      CommandResult.SCHEMA_NAME,
+    ]) {
+      assert.throws(() => server.removeState(reserved, "any:key"), /reserved schema/);
+    }
+
+    const ws = new WebSocket(server.url);
+    const received: WsFrame[] = [];
+    ws.binaryType = "arraybuffer";
+    ws.addEventListener("message", (ev) => {
+      received.push(decodeWsFrame(new Uint8Array(ev.data as ArrayBuffer)));
+    });
+    await new Promise<void>((res, rej) => {
+      ws.addEventListener("open", () => res(), { once: true });
+      ws.addEventListener("error", rej, { once: true });
+    });
+    await new Promise((r) => setTimeout(r, 40));
+    const initialCount = received.length;
+
+    assert.equal(server.removeState("demo.h11a.v1", "missing"), false);
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(received.length, initialCount, "absent removeState must not broadcast 0x04");
+
+    assert.equal(server.removeState("demo.h11a.v1", "k1"), true);
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(received.length, initialCount + 1);
+    const rem = received[initialCount];
+    assert.equal(rem.kind, "RemoveRecord");
+    if (rem.kind === "RemoveRecord") {
+      assert.equal(rem.recordKey, "k1");
+    }
+
+    assert.equal(server.removeState("demo.h11a.v1", "k1"), false);
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(received.length, initialCount + 1);
+    ws.close();
+
+    // 3. Small-chunk coalescing: send a >200-byte CommandInvocation frame in 1-byte chunks
+    //    over a raw TCP socket and verify the server decodes it cleanly and replies.
+    const invBytes = documentPayloadBytes(
+      encodeDocumentPayload(commandInvocationDocument, {
+        invocationId: "inv-chunked-h11a-" + "x".repeat(120),
+        surfaceKey: "thing:surface:demo.h11a.carda",
+        surfaceVersion: 1,
+        command: "act",
+        payload: { schema: EMPTY_PAYLOAD_SCHEMA, bytes: Uint8Array.of(0x90) },
+        captured: [],
+        client: "c",
+        issuedAt: "2026-12-31T19:30:00Z",
+        delegation: null,
+        source: "btn",
+        items: [],
+        arg: null,
+      }),
+    );
+    const wirePayload = encodeWsFrame({
+      kind: "CommandInvocation",
+      providerId: "demo.h11a",
+      payload: invBytes,
+    });
+    const maskedWireFrame = buildMaskedClientWsFrame(0x82, wirePayload);
+    assert.ok(maskedWireFrame.byteLength >= 200, "expected >=200 bytes for 200x 1-byte chunk test");
+
+    const replyFrame = await new Promise<WsFrame>((resolve, reject) => {
+      const sock = net.connect(server.port, "127.0.0.1");
+      sock.setNoDelay(true);
+      const wsKey = crypto.randomBytes(16).toString("base64");
+      let upgraded = false;
+      let rx = Buffer.alloc(0);
+      const timer = setTimeout(() => {
+        sock.destroy();
+        reject(new Error("Timed out waiting for CommandResult over 1-byte chunks"));
+      }, 5000);
+
+      sock.on("connect", () => {
+        sock.write(
+          `GET /ws HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${wsKey}\r\nSec-WebSocket-Version: 13\r\n\r\n`,
+        );
+      });
+
+      sock.on("data", (d) => {
+        rx = Buffer.concat([rx, d]);
+        if (!upgraded) {
+          const end = rx.indexOf("\r\n\r\n");
+          if (end < 0) return;
+          upgraded = true;
+          rx = rx.subarray(end + 4);
+          void (async () => {
+            for (let i = 0; i < maskedWireFrame.length; i++) {
+              if (sock.destroyed) return;
+              sock.write(maskedWireFrame.subarray(i, i + 1));
+              await new Promise<void>((r) => setImmediate(r));
+            }
+          })();
+        }
+        while (rx.length >= 2) {
+          const op = rx[0] & 0x0f;
+          let len = rx[1] & 0x7f;
+          let off = 2;
+          if (len === 126) {
+            if (rx.length < 4) return;
+            len = rx.readUInt16BE(2);
+            off = 4;
+          } else if (len === 127) {
+            if (rx.length < 10) return;
+            len = Number(rx.readBigUInt64BE(2));
+            off = 10;
+          }
+          if (rx.length < off + len) return;
+          const frameBytes = rx.subarray(off, off + len);
+          rx = rx.subarray(off + len);
+          if (op === 0x02) {
+            const decoded = decodeWsFrame(new Uint8Array(frameBytes.buffer, frameBytes.byteOffset, frameBytes.byteLength));
+            if (decoded.kind === "AdmitContract" && decoded.schemaName === CommandResult.SCHEMA_NAME) {
+              clearTimeout(timer);
+              sock.destroy();
+              resolve(decoded);
+              return;
+            }
+          }
+        }
+      });
+
+      sock.on("error", (err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+    });
+
+    assert.equal(replyFrame.kind, "AdmitContract");
+    if (replyFrame.kind === "AdmitContract") {
+      const res = decodeDocumentPayload(commandResultDocument, documentPayloadFromBytes(replyFrame.payload));
+      assert.equal(res.invocationId, "inv-chunked-h11a-" + "x".repeat(120));
+      assert.equal(res.outcome.kind, "Completed");
+    }
   } finally {
     await server.close();
   }

@@ -2200,6 +2200,87 @@ public sealed class AuthoringTests
         await serverTask;
     }
 
+    [Test]
+    public async Task ThingProviderH11aRemoveStateGuardsAndManifestStartupValidation()
+    {
+        var hostRef = StateRef.Of<HostTelemetry>("ygg.h11a", "host:main");
+        var surfaceA = Ui.Surface("ygg.h11a", "carda", 1, "Card A", ui => ui.Col(c => c.Text(hostRef.Bind(x => x.StatusLabel))));
+        var surfaceB = Ui.Surface("ygg.h11a", "cardb", 1, "Card B", ui => ui.Col(c => c.Text("B")));
+
+        var provider = new ThingProvider("ygg.h11a", "H11a")
+            .AddSurface(surfaceA)
+            .AddCard(surfaceA, WidgetSpan.S1X1)
+            .AddState(hostRef, new HostTelemetry { StatusLabel = "present" });
+
+        // 1. RemoveStateAsync rejects ALL 5 Thing contract schemas in addition to WidgetManifest.
+        foreach (var reserved in new[]
+        {
+            WidgetManifest.SchemaName,
+            SurfaceDocument.SchemaName,
+            CompositionDocument.SchemaName,
+            AssetCatalog.SchemaName,
+            CommandInvocation.SchemaName,
+            CommandResult.SchemaName,
+        })
+        {
+            Assert.ThrowsAsync<ArgumentException>(async () =>
+                await provider.RemoveStateAsync(reserved, "any:key"));
+        }
+
+        // 2. RemoveStateAsync returns false without broadcasting 0x04 when absent, and true + broadcasts when present.
+        using var ws = new PolicyCloseTrackingWebSocket(slowSendDelayMs: 1);
+        using var wsCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var serveTask = provider.ServeAsync(ws, wsCts.Token);
+        await Task.Delay(50, wsCts.Token);
+        var beforeAbsent = ws.SentFrames.Count;
+
+        Assert.That(await provider.RemoveStateAsync(hostRef.SchemaName, "host:missing", wsCts.Token), Is.False);
+        await Task.Delay(30, wsCts.Token);
+        Assert.That(ws.SentFrames.Count, Is.EqualTo(beforeAbsent), "absent RemoveStateAsync must not broadcast 0x04");
+
+        Assert.That(await provider.RemoveStateAsync(hostRef.SchemaName, "host:main", wsCts.Token), Is.True);
+        await Task.Delay(40, wsCts.Token);
+        Assert.That(ws.SentFrames.Count, Is.EqualTo(beforeAbsent + 1));
+        var removedFrame = ThingWsFrame.Decode(ws.SentFrames[beforeAbsent]);
+        Assert.That(removedFrame, Is.InstanceOf<RemoveRecordWsFrame>());
+        Assert.That(((RemoveRecordWsFrame)removedFrame).RecordKey, Is.EqualTo("host:main"));
+
+        // Second removal of the same key returns false without broadcasting again.
+        Assert.That(await provider.RemoveStateAsync(hostRef.SchemaName, "host:main", wsCts.Token), Is.False);
+        await Task.Delay(30, wsCts.Token);
+        Assert.That(ws.SentFrames.Count, Is.EqualTo(beforeAbsent + 1));
+
+        ws.Abort();
+        await serveTask;
+
+        // 3. Startup manifest validation rejects duplicate widget IDs, duplicate surface keys,
+        //    widget/modal surface-key overlap, and whitespace display names.
+        var dupIdProvider = new ThingProvider("ygg.h11a", "DupId")
+            .AddCard(surfaceA, WidgetSpan.S1X1, id: "same")
+            .AddCard(surfaceB, WidgetSpan.S1X1, id: "same");
+        Assert.ThrowsAsync<InvalidOperationException>(async () =>
+            await dupIdProvider.ServeAsync("http://127.0.0.1:0/ws/"));
+        using var dummyWs1 = new PolicyCloseTrackingWebSocket();
+        Assert.Throws<InvalidOperationException>(() => dupIdProvider.ServeAsync(dummyWs1));
+
+        var dupSurfaceProvider = new ThingProvider("ygg.h11a", "DupSurface")
+            .AddCard(surfaceA, WidgetSpan.S1X1, id: "card-1")
+            .AddCard(surfaceA, WidgetSpan.S1X1, id: "card-2");
+        Assert.ThrowsAsync<InvalidOperationException>(async () =>
+            await dupSurfaceProvider.ServeAsync("http://127.0.0.1:0/ws/"));
+
+        var overlapProvider = new ThingProvider("ygg.h11a", "Overlap")
+            .AddCard(surfaceA, WidgetSpan.S1X1)
+            .AllowModal(surfaceA);
+        Assert.ThrowsAsync<InvalidOperationException>(async () =>
+            await overlapProvider.ServeAsync("http://127.0.0.1:0/ws/"));
+
+        var emptyDisplayProvider = new ThingProvider("ygg.h11a", "   ")
+            .AddSurface(surfaceA);
+        Assert.ThrowsAsync<InvalidOperationException>(async () =>
+            await emptyDisplayProvider.ServeAsync("http://127.0.0.1:0/ws/"));
+    }
+
     private static async Task<byte[]> ReceiveBinaryAsync(ClientWebSocket ws, CancellationToken ct)
     {
         var buffer = new byte[16 * 1024];

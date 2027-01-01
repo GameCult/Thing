@@ -389,25 +389,38 @@ namespace GameCult.Thing.Contract.Authoring
             }
         }
 
-        public async Task RemoveStateAsync(string schemaName, string recordKey, CancellationToken ct = default)
+        public async Task<bool> RemoveStateAsync(string schemaName, string recordKey, CancellationToken ct = default)
         {
             if (string.IsNullOrWhiteSpace(schemaName)) throw new ArgumentException("SchemaName required.", nameof(schemaName));
             if (string.IsNullOrWhiteSpace(recordKey)) throw new ArgumentException("RecordKey required.", nameof(recordKey));
-            if (string.Equals(schemaName, WidgetManifest.SchemaName, StringComparison.Ordinal))
+            if (IsReservedSchema(schemaName))
             {
                 throw new ArgumentException(
-                    $"Cannot remove {WidgetManifest.SchemaName} via RemoveStateAsync; configure WidgetManifest on ThingProvider.",
+                    $"Cannot remove reserved schema '{schemaName}' via RemoveStateAsync; configure it via ThingProvider.",
                     nameof(schemaName));
             }
 
-            var encoded = ThingWsFrame.Encode(new RemoveRecordWsFrame(ProviderId, schemaName, recordKey));
             await _broadcastLock.WaitAsync(ct).ConfigureAwait(false);
             try
             {
+                var key = (schemaName, recordKey);
+                lock (_gate)
+                {
+                    if (!_statePayloads.ContainsKey(key))
+                    {
+                        return false;
+                    }
+                }
+
+                var encoded = ThingWsFrame.Encode(new RemoveRecordWsFrame(ProviderId, schemaName, recordKey));
                 ThingProviderSession[] sessions;
                 lock (_gate)
                 {
-                    _statePayloads.Remove((schemaName, recordKey));
+                    if (!_statePayloads.Remove(key))
+                    {
+                        return false;
+                    }
+
                     sessions = _sessions.ToArray();
                 }
 
@@ -415,6 +428,8 @@ namespace GameCult.Thing.Contract.Authoring
                 {
                     session.TryEnqueue(encoded);
                 }
+
+                return true;
             }
             finally
             {
@@ -422,11 +437,17 @@ namespace GameCult.Thing.Contract.Authoring
             }
         }
 
-        public Task ServeAsync(WebSocket ws, CancellationToken ct = default) =>
-            new ThingProviderSession(this, widgetMode: false).ServeAsync(ws, ct);
+        public Task ServeAsync(WebSocket ws, CancellationToken ct = default)
+        {
+            ValidateManifest();
+            return new ThingProviderSession(this, widgetMode: false).ServeAsync(ws, ct);
+        }
 
-        public Task ServeAsync(WebSocket ws, bool widgetMode, CancellationToken ct = default) =>
-            new ThingProviderSession(this, widgetMode).ServeAsync(ws, ct);
+        public Task ServeAsync(WebSocket ws, bool widgetMode, CancellationToken ct = default)
+        {
+            ValidateManifest();
+            return new ThingProviderSession(this, widgetMode).ServeAsync(ws, ct);
+        }
 
         /// <summary>
         /// Serves Thing 3 WebSocket sessions over an explicit loopback <see cref="HttpListener"/> prefix
@@ -438,6 +459,7 @@ namespace GameCult.Thing.Contract.Authoring
             IReadOnlyCollection<string>? allowedOrigins = null,
             int? maxClients = null)
         {
+            ValidateManifest();
             var normalizedPrefix = NormalizeAndValidateLoopbackPrefix(httpPrefix);
             var boundUri = new Uri(normalizedPrefix, UriKind.Absolute);
             var normalizedWsPath = NormalizeHttpPath(boundUri.AbsolutePath);
@@ -703,6 +725,22 @@ namespace GameCult.Thing.Contract.Authoring
             catch (Exception ex)
             {
                 return CommandResult.Failed(invocation, 1, ex.Message);
+            }
+        }
+
+        private static bool IsReservedSchema(string schemaName) =>
+            string.Equals(schemaName, WidgetManifest.SchemaName, StringComparison.Ordinal)
+            || string.Equals(schemaName, SurfaceDocument.SchemaName, StringComparison.Ordinal)
+            || string.Equals(schemaName, CompositionDocument.SchemaName, StringComparison.Ordinal)
+            || string.Equals(schemaName, AssetCatalog.SchemaName, StringComparison.Ordinal)
+            || string.Equals(schemaName, CommandInvocation.SchemaName, StringComparison.Ordinal)
+            || string.Equals(schemaName, CommandResult.SchemaName, StringComparison.Ordinal);
+
+        private void ValidateManifest()
+        {
+            lock (_gate)
+            {
+                _manifest?.Validate(ProviderId, WidgetManifest.CanonicalRecordKey);
             }
         }
 

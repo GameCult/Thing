@@ -19,6 +19,8 @@ cargo run -p thing-native --bin ansuz -- --demo
 cargo run -p thing-native -- --url ws://127.0.0.1:18890/ws
 ```
 
+`thing-native` and `ansuz` support both `ws://` (loopback/WireGuard) and `wss://` (TLS-terminated reverse proxies like Caddy/nginx), while the built-in minimal servers (`serve_widget`, `ThingProvider`, `serveWidget`) speak plain `ws://` by default (terminate TLS at your reverse proxy or WireGuard).
+
 Use `Tab` and `Shift+Tab` to move keyboard focus, click controls or drag sliders with the mouse, hover controls for 450 ms to see native tooltips, and press `Escape` to dismiss overlays.
 
 ## Repository layout

@@ -77,7 +77,7 @@ Thing focuses on declarative, state-driven operator screens and omits several ca
 
 - **Web pages, scripting, and imperative provider trees:** Surfaces have no HTML parser, CSS cascade, DOM scripting, or embedded JS/Lua execution, and providers emit declarative `SurfaceDocument` values alongside plain `StateRecord` data (no imperative `.setText()` widget objects). Use an embedded browser view for arbitrary web content or a direct immediate-mode GUI for local-only debug overlays.
 - **Animation, client-side state, and platform accessibility trees:** `Core` holds uncommitted edits in local `Drafts` while the provider owns accepted state; animated 3D scenes belong in an `EmbedNode`; and `a11y_label` / `BoxNode.role` are resolved in the contract while platform accessibility tree output (such as AccessKit) is left for future host work.
-- **Network discovery and TLS:** `thing-core` and `thing-ffi` expose explicit `admit_*` and outbound frame APIs. `serve_widget`, `ThingProvider.ServeAsync`, and `serveWidget` refuse non-loopback binds by default, and `thing-native` accepts `ws://` endpoints only (use an external TLS proxy or custom host transport for `wss://` and authentication).
+- **Network discovery and TLS:** `thing-core` and `thing-ffi` expose explicit `admit_*` and outbound frame APIs. `serve_widget`, `ThingProvider.ServeAsync`, and `serveWidget` refuse non-loopback binds by default and speak plain `ws://` (terminate TLS at your reverse proxy or WireGuard); `thing-native` and `ansuz` support both `ws://` (loopback/WireGuard) and `wss://` (TLS-terminated reverse proxies like Caddy/nginx).
 
 Before adopting Thing 3, weigh these concrete setup requirements:
 
