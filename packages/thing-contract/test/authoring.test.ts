@@ -11,6 +11,7 @@ import {
 import {
   DRAG_EVENT_SCHEMA,
   EMPTY_PAYLOAD_SCHEMA,
+  MAX_WS_FRAME_BYTES,
   CommandResult,
   commandInvocationDocument,
   commandResultDocument,
@@ -1904,5 +1905,202 @@ test("serveWidget H5b: RFC 6455 upgrade headers, runtime FieldType validation, a
     }
   } finally {
     await server.close();
+  }
+});
+
+test("serveWidget H6a: atomic emit cache, startup pre-encode, 1011 provider error, empty surfaces deny, member slot cap", async () => {
+  interface BlobState {
+    readonly Data: Uint8Array;
+  }
+
+  // 1. members slot > 4096 rejected cleanly
+  const oversizedSlotRef = ui.state<{ A: number }>("demo.slotcap.v1", "slot:1", {
+    provider: "demo.h6a",
+    members: [{ slot: 4097, memberName: "A", typeName: "System.Int64" }],
+  });
+  const baseSurface = ui.surface({
+    providerId: "demo.h6a",
+    label: "main",
+    version: 1,
+    title: "H6a",
+    commands: ["act"],
+    root: ui.col([ui.text("ok")]),
+  });
+
+  await assert.rejects(
+    () =>
+      serveWidget({
+        providerId: "demo.h6a",
+        bind: { host: "127.0.0.1", port: 0 },
+        surface: baseSurface,
+        states: [{ ref: oversizedSlotRef, initial: { A: 1 } }],
+      }),
+    /exceeds valid range 0\.\.=4096/,
+  );
+
+  // 2. Startup pre-encode rejects oversized initial state before listening
+  const blobRef = ui.state<BlobState>("demo.blob.v1", "blob:1", {
+    provider: "demo.h6a",
+    fields: { Data: "bytes" },
+  });
+  const newBlobRef = ui.state<BlobState>("demo.newblob.v1", "blob:new", {
+    provider: "demo.h6a",
+    fields: { Data: "bytes" },
+  });
+  await assert.rejects(
+    () =>
+      serveWidget({
+        providerId: "demo.h6a",
+        bind: { host: "127.0.0.1", port: 0 },
+        surface: baseSurface,
+        states: [{ ref: blobRef, initial: { Data: new Uint8Array(MAX_WS_FRAME_BYTES) } }],
+      }),
+    /exceeds/,
+  );
+
+  // 3. Oversized emit does NOT poison cache (existing key & brand-new key/schema)
+  const initialBlob = Uint8Array.of(1, 2, 3);
+  const atomicServer = await serveWidget({
+    providerId: "demo.h6a",
+    bind: { host: "127.0.0.1", port: 0 },
+    surface: baseSurface,
+    states: [{ ref: blobRef, initial: { Data: initialBlob } }],
+  });
+  try {
+    assert.throws(
+      () => atomicServer.emit(blobRef, { Data: new Uint8Array(MAX_WS_FRAME_BYTES) }),
+      /exceeds/,
+    );
+    // Cache for existing key was not poisoned: re-emitting initialBlob still returns false
+    assert.equal(atomicServer.emit(blobRef, { Data: initialBlob }), false);
+
+    // Oversized emit on brand-new schema/key does not poison stateSchemas or states
+    assert.throws(
+      () => atomicServer.emit(newBlobRef, { Data: new Uint8Array(MAX_WS_FRAME_BYTES) }),
+      /exceeds/,
+    );
+
+    const ws = new WebSocket(atomicServer.url);
+    const next = createFrameQueue(ws);
+    await new Promise<void>((res, rej) => {
+      ws.addEventListener("open", () => res(), { once: true });
+      ws.addEventListener("error", rej, { once: true });
+    });
+    // Only 3 initial frames: blobRef SchemaCatalog, baseSurface AdmitContract, blobRef AdmitState (no newBlobRef leaked!)
+    const f1 = await next();
+    const f2 = await next();
+    const f3 = await next();
+    assert.equal(f1.kind, "SchemaCatalog");
+    assert.equal(f2.kind, "AdmitContract");
+    assert.equal(f3.kind, "AdmitState");
+
+    // Subsequent valid emit on newBlobRef emits SchemaCatalog + AdmitState
+    assert.equal(atomicServer.emit(newBlobRef, { Data: Uint8Array.of(9, 8) }), true);
+    const cat = await next();
+    const st = await next();
+    assert.equal(cat.kind, "SchemaCatalog");
+    if (cat.kind === "SchemaCatalog") assert.equal(cat.schemaName, "demo.newblob.v1");
+    assert.equal(st.kind, "AdmitState");
+    if (st.kind === "AdmitState") assert.equal(st.recordKey, "blob:new");
+    ws.close();
+  } finally {
+    await atomicServer.close();
+  }
+
+  // 4. Empty surfaces denies all invocations without invoking onCommand
+  let emptyCalls = 0;
+  const emptyServer = await serveWidget({
+    providerId: "demo.h6a",
+    bind: { host: "127.0.0.1", port: 0 },
+    surfaces: [],
+    onCommand: (inv) => {
+      emptyCalls++;
+      return CommandResult.completed(inv, 1, 1, false, null);
+    },
+  });
+  try {
+    const ws = new WebSocket(emptyServer.url);
+    const next = createFrameQueue(ws);
+    await new Promise<void>((res, rej) => {
+      ws.addEventListener("open", () => res(), { once: true });
+      ws.addEventListener("error", rej, { once: true });
+    });
+    const invBytes = documentPayloadBytes(
+      encodeDocumentPayload(commandInvocationDocument, {
+        invocationId: "inv-empty-1",
+        surfaceKey: "thing:surface:demo.h6a.any",
+        surfaceVersion: 1,
+        command: "act",
+        payload: { schema: EMPTY_PAYLOAD_SCHEMA, bytes: Uint8Array.of(0x90) },
+        captured: [],
+        client: "c",
+        issuedAt: "2026-12-31T19:30:00Z",
+        delegation: null,
+        source: "btn",
+        items: [],
+        arg: null,
+      }),
+    );
+    ws.send(encodeWsFrame({ kind: "CommandInvocation", providerId: "demo.h6a", payload: invBytes }));
+    const reply = await next();
+    assert.equal(reply.kind, "AdmitContract");
+    if (reply.kind === "AdmitContract") {
+      const res = decodeDocumentPayload(commandResultDocument, documentPayloadFromBytes(reply.payload));
+      assert.equal(res.invocationId, "inv-empty-1");
+      assert.equal(res.outcome.kind, "Denied");
+    }
+    assert.equal(emptyCalls, 0);
+    ws.close();
+  } finally {
+    await emptyServer.close();
+  }
+
+  // 5. Provider encode/internal failure closes with 1011 (NOT 1002), while invalid CommandInvocation closes with 1002
+  const errServer = await serveWidget({
+    providerId: "demo.h6a",
+    bind: { host: "127.0.0.1", port: 0 },
+    surface: baseSurface,
+    onCommand: () => {
+      // Returning an invalid CommandResult causes encodeDocumentPayload(commandResultDocument, ...) to throw
+      return { broken: true } as unknown as CommandResult;
+    },
+  });
+  try {
+    const validInvBytes = documentPayloadBytes(
+      encodeDocumentPayload(commandInvocationDocument, {
+        invocationId: "inv-1011",
+        surfaceKey: "thing:surface:demo.h6a.main",
+        surfaceVersion: 1,
+        command: "act",
+        payload: { schema: EMPTY_PAYLOAD_SCHEMA, bytes: Uint8Array.of(0x90) },
+        captured: [],
+        client: "c",
+        issuedAt: "2026-12-31T19:30:00Z",
+        delegation: null,
+        source: "btn",
+        items: [],
+        arg: null,
+      }),
+    );
+    assert.equal(
+      await rawWsConnectExpectCloseCode(errServer.port, "/", [
+        buildMaskedClientWsFrame(
+          0x82,
+          encodeWsFrame({ kind: "CommandInvocation", providerId: "demo.h6a", payload: validInvBytes }),
+        ),
+      ]),
+      1011,
+    );
+    assert.equal(
+      await rawWsConnectExpectCloseCode(errServer.port, "/", [
+        buildMaskedClientWsFrame(
+          0x82,
+          encodeWsFrame({ kind: "CommandInvocation", providerId: "demo.h6a", payload: Uint8Array.of(0xc0) }),
+        ),
+      ]),
+      1002,
+    );
+  } finally {
+    await errServer.close();
   }
 });

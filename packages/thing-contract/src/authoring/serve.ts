@@ -34,6 +34,8 @@ import { fieldTypeToCatalogMember, type FieldType, type TypedStateRef } from "./
 
 const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const MAX_WRITE_BUFFER_BYTES = 4 * 1024 * 1024;
+const MAX_MEMBER_SLOT = 4096;
+const MAX_IN_FLIGHT_PER_CLIENT = 16;
 
 export interface ServeWidgetBind {
   readonly host: string;
@@ -80,6 +82,12 @@ interface StateRegistration {
   readonly members: readonly CultCacheSchemaCatalogMember[];
   readonly encode: (value: object) => Uint8Array;
   payload: Uint8Array;
+  frame: Uint8Array;
+}
+
+interface StateSchemaEntry {
+  readonly members: readonly CultCacheSchemaCatalogMember[];
+  readonly frame: Uint8Array;
 }
 
 function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
@@ -229,8 +237,10 @@ function buildStateSchema<S extends object>(
     const slotEntries: [number, string][] = [];
 
     for (const m of ref.members) {
-      if (!Number.isInteger(m.slot) || m.slot < 0 || m.slot > 0x7fffffff) {
-        throw new Error(`State schema '${ref.schema}' member '${m.memberName}' has invalid slot ${String(m.slot)}.`);
+      if (!Number.isInteger(m.slot) || m.slot < 0 || m.slot > MAX_MEMBER_SLOT) {
+        throw new Error(
+          `State schema '${ref.schema}' member '${m.memberName}' slot ${String(m.slot)} exceeds valid range 0..=${MAX_MEMBER_SLOT}.`,
+        );
       }
       if (!m.memberName || m.memberName.trim().length === 0) {
         throw new Error(`State schema '${ref.schema}' slot ${m.slot} has an empty memberName.`);
@@ -280,6 +290,36 @@ function buildServerWsFrame(opcode: number, payload: Uint8Array): Buffer {
   return Buffer.concat([header, Buffer.from(payload.buffer, payload.byteOffset, payload.byteLength)]);
 }
 
+function closeSocketGracefully(
+  socket: Duplex,
+  code: number,
+  reason: string,
+  clients?: Set<Duplex>,
+  onTimer?: (timer: ReturnType<typeof setTimeout>) => void,
+): void {
+  clients?.delete(socket);
+  try {
+    if (!socket.destroyed && socket.writable) {
+      socket.write(buildCloseFrame(code, reason));
+    }
+  } catch {
+    // ignore write errors while closing socket
+  }
+  socket.once("finish", () => {
+    if (!socket.destroyed) socket.destroy();
+  });
+  const timer = setTimeout(() => {
+    if (!socket.destroyed) socket.destroy();
+  }, 250);
+  timer.unref();
+  onTimer?.(timer);
+  try {
+    if (!socket.destroyed) socket.end();
+  } catch {
+    if (!socket.destroyed) socket.destroy();
+  }
+}
+
 function sendBinaryWs(socket: Duplex, bytes: Uint8Array, clients?: Set<Duplex>): boolean {
   if (socket.destroyed || !socket.writable) {
     clients?.delete(socket);
@@ -287,8 +327,7 @@ function sendBinaryWs(socket: Duplex, bytes: Uint8Array, clients?: Set<Duplex>):
   }
   const frame = buildServerWsFrame(0x02, bytes);
   if (socket.writableLength > 0 && socket.writableLength + frame.length > MAX_WRITE_BUFFER_BYTES) {
-    clients?.delete(socket);
-    socket.destroy();
+    closeSocketGracefully(socket, 1008, "Slow consumer", clients);
     return false;
   }
   socket.write(frame);
@@ -398,34 +437,63 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
     publishedSurfaceKeys.add(surfaceKey(s.providerId, s.label));
   }
 
-  const encodedContracts: { schemaName: string; recordKey: string; payload: Uint8Array }[] = [];
+  const startupStamp = new Date().toISOString();
+  const encodedContractFrames: Uint8Array[] = [];
   for (const s of surfaces) {
-    encodedContracts.push({
-      schemaName: SURFACE_DOCUMENT_SCHEMA_NAME,
-      recordKey: surfaceKey(s.providerId, s.label),
-      payload: documentPayloadBytes(encodeDocumentPayload(surfaceDocumentDocument, s)),
-    });
+    encodedContractFrames.push(
+      encodeWsFrame({
+        kind: "AdmitContract",
+        providerId: options.providerId,
+        schemaName: SURFACE_DOCUMENT_SCHEMA_NAME,
+        recordKey: surfaceKey(s.providerId, s.label),
+        storedAt: startupStamp,
+        payload: documentPayloadBytes(encodeDocumentPayload(surfaceDocumentDocument, s)),
+      }),
+    );
   }
   for (const c of options.compositions ?? []) {
-    encodedContracts.push({
-      schemaName: COMPOSITION_DOCUMENT_SCHEMA_NAME,
-      recordKey: compositionKey(c.publisher, c.name, c.version),
-      payload: documentPayloadBytes(encodeDocumentPayload(compositionDocumentDocument, c)),
-    });
+    encodedContractFrames.push(
+      encodeWsFrame({
+        kind: "AdmitContract",
+        providerId: options.providerId,
+        schemaName: COMPOSITION_DOCUMENT_SCHEMA_NAME,
+        recordKey: compositionKey(c.publisher, c.name, c.version),
+        storedAt: startupStamp,
+        payload: documentPayloadBytes(encodeDocumentPayload(compositionDocumentDocument, c)),
+      }),
+    );
   }
   for (const cat of options.assetCatalogs ?? []) {
-    encodedContracts.push({
-      schemaName: ASSET_CATALOG_SCHEMA_NAME,
-      recordKey: assetCatalogKey(cat.providerId, cat.catalogId),
-      payload: documentPayloadBytes(encodeDocumentPayload(assetCatalogDocument, cat)),
-    });
+    encodedContractFrames.push(
+      encodeWsFrame({
+        kind: "AdmitContract",
+        providerId: options.providerId,
+        schemaName: ASSET_CATALOG_SCHEMA_NAME,
+        recordKey: assetCatalogKey(cat.providerId, cat.catalogId),
+        storedAt: startupStamp,
+        payload: documentPayloadBytes(encodeDocumentPayload(assetCatalogDocument, cat)),
+      }),
+    );
   }
 
-  const encodedManifest = options.manifest
-    ? documentPayloadBytes(encodeDocumentPayload(widgetManifestDocument, options.manifest))
+  const encodedManifestFrames = options.manifest
+    ? {
+        catalog: encodeWsFrame({
+          kind: "SchemaCatalog",
+          schemaName: WIDGET_MANIFEST_SCHEMA_NAME,
+          members: widgetManifestCodec.members,
+        }),
+        state: encodeWsFrame({
+          kind: "AdmitState",
+          providerId: options.providerId,
+          schemaName: WIDGET_MANIFEST_SCHEMA_NAME,
+          recordKey: "thing:widgets",
+          payload: documentPayloadBytes(encodeDocumentPayload(widgetManifestDocument, options.manifest)),
+        }),
+      }
     : null;
 
-  const stateSchemas = new Map<string, readonly CultCacheSchemaCatalogMember[]>();
+  const stateSchemas = new Map<string, StateSchemaEntry>();
   const states = new Map<string, StateRegistration>();
 
   const ensureStateEntry = <S extends object>(ref: TypedStateRef<S>, value: S): StateRegistration => {
@@ -433,13 +501,29 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
     let reg = states.get(compositeKey);
     if (!reg) {
       const built = buildStateSchema(ref);
-      stateSchemas.set(ref.schema, built.members);
+      const payload = built.encode(value);
+      const frame = encodeWsFrame({
+        kind: "AdmitState",
+        providerId: options.providerId,
+        schemaName: ref.schema,
+        recordKey: ref.key,
+        payload,
+      });
+      if (!stateSchemas.has(ref.schema)) {
+        const catFrame = encodeWsFrame({
+          kind: "SchemaCatalog",
+          schemaName: ref.schema,
+          members: built.members,
+        });
+        stateSchemas.set(ref.schema, { members: built.members, frame: catFrame });
+      }
       reg = {
         schema: ref.schema,
         key: ref.key,
         members: built.members,
         encode: built.encode,
-        payload: built.encode(value),
+        payload,
+        frame,
       };
       states.set(compositeKey, reg);
     }
@@ -452,11 +536,14 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
 
   const clients = new Set<Duplex>();
 
-  const dispatchInvocation = async (socket: Duplex, payloadBytes: Uint8Array): Promise<void> => {
-    const invocation = decodeDocumentPayload(commandInvocationDocument, documentPayloadFromBytes(payloadBytes));
+  const dispatchInvocation = async (
+    socket: Duplex,
+    invocation: CommandInvocation,
+    isClosed: () => boolean,
+  ): Promise<void> => {
     const ownsSurface =
       providerOfSurfaceKey(invocation.surfaceKey) === options.providerId &&
-      (publishedSurfaceKeys.size === 0 || publishedSurfaceKeys.has(invocation.surfaceKey));
+      publishedSurfaceKeys.has(invocation.surfaceKey);
     let result: CommandResult;
     if (!ownsSurface) {
       result = CommandResult.denied(invocation, 1, "surface not owned by provider", null);
@@ -478,11 +565,15 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
       storedAt: new Date().toISOString(),
       payload: resultBytes,
     });
-    sendBinaryWs(socket, frame, clients);
+    if (!isClosed()) {
+      sendBinaryWs(socket, frame, clients);
+    }
   };
 
   const attachClient = (socket: Duplex, head: Buffer): void => {
     let destroyTimer: ReturnType<typeof setTimeout> | undefined;
+    let socketClosed = false;
+    let inFlightCommands = 0;
     const cleanupClient = (): void => {
       clients.delete(socket);
       if (destroyTimer !== undefined) {
@@ -492,94 +583,53 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
     };
 
     socket.on("end", () => {
+      socketClosed = true;
       cleanupClient();
       if (!socket.destroyed) socket.destroy();
     });
-    socket.on("close", cleanupClient);
-    socket.on("error", cleanupClient);
+    socket.on("close", () => {
+      socketClosed = true;
+      cleanupClient();
+    });
+    socket.on("error", () => {
+      socketClosed = true;
+      cleanupClient();
+    });
 
     clients.add(socket);
     try {
-      const now = new Date().toISOString();
-
-      if (encodedManifest) {
-        if (
-          !sendBinaryWs(
-            socket,
-            encodeWsFrame({
-              kind: "SchemaCatalog",
-              schemaName: WIDGET_MANIFEST_SCHEMA_NAME,
-              members: widgetManifestCodec.members,
-            }),
-            clients,
-          )
-        ) {
+      if (encodedManifestFrames) {
+        if (!sendBinaryWs(socket, encodedManifestFrames.catalog, clients)) {
           cleanupClient();
           return;
         }
       }
-      for (const [schemaName, members] of stateSchemas) {
-        if (!sendBinaryWs(socket, encodeWsFrame({ kind: "SchemaCatalog", schemaName, members }), clients)) {
+      for (const schemaEntry of stateSchemas.values()) {
+        if (!sendBinaryWs(socket, schemaEntry.frame, clients)) {
           cleanupClient();
           return;
         }
       }
-      for (const c of encodedContracts) {
-        if (
-          !sendBinaryWs(
-            socket,
-            encodeWsFrame({
-              kind: "AdmitContract",
-              providerId: options.providerId,
-              schemaName: c.schemaName,
-              recordKey: c.recordKey,
-              storedAt: now,
-              payload: c.payload,
-            }),
-            clients,
-          )
-        ) {
+      for (const contractFrame of encodedContractFrames) {
+        if (!sendBinaryWs(socket, contractFrame, clients)) {
           cleanupClient();
           return;
         }
       }
-      if (encodedManifest) {
-        if (
-          !sendBinaryWs(
-            socket,
-            encodeWsFrame({
-              kind: "AdmitState",
-              providerId: options.providerId,
-              schemaName: WIDGET_MANIFEST_SCHEMA_NAME,
-              recordKey: "thing:widgets",
-              payload: encodedManifest,
-            }),
-            clients,
-          )
-        ) {
+      if (encodedManifestFrames) {
+        if (!sendBinaryWs(socket, encodedManifestFrames.state, clients)) {
           cleanupClient();
           return;
         }
       }
       for (const reg of states.values()) {
-        if (
-          !sendBinaryWs(
-            socket,
-            encodeWsFrame({
-              kind: "AdmitState",
-              providerId: options.providerId,
-              schemaName: reg.schema,
-              recordKey: reg.key,
-              payload: reg.payload,
-            }),
-            clients,
-          )
-        ) {
+        if (!sendBinaryWs(socket, reg.frame, clients)) {
           cleanupClient();
           return;
         }
       }
     } catch (err) {
+      socketClosed = true;
       cleanupClient();
       if (!socket.destroyed) socket.destroy();
       throw err;
@@ -593,15 +643,12 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
     let fragBytes = 0;
 
     const failSocket = (code: number, reason: string): void => {
-      clients.delete(socket);
-      try {
-        if (!socket.destroyed && socket.writable) {
-          socket.write(buildCloseFrame(code, reason));
-        }
-      } catch {
-        // ignore write errors while failing socket
-      }
-      socket.destroy();
+      if (socketClosed) return;
+      socketClosed = true;
+      cleanupClient();
+      closeSocketGracefully(socket, code, reason, clients, (timer) => {
+        destroyTimer = timer;
+      });
     };
 
     const peekByte = (idx: number): number => {
@@ -656,12 +703,13 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
     };
 
     const handleChunk = (chunk: Buffer): void => {
+      if (socketClosed) return;
       if (chunk.length > 0) {
         pending.push(chunk);
         pendingLen += chunk.length;
       }
 
-      while (pendingLen >= 2) {
+      while (!socketClosed && pendingLen >= 2) {
         const b0 = peekByte(0);
         const b1 = peekByte(1);
         const fin = (b0 & 0x80) !== 0;
@@ -733,8 +781,7 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
           if (opcode === 0x09) {
             if (!socket.destroyed && socket.writable) {
               if (socket.writableLength > MAX_WRITE_BUFFER_BYTES) {
-                cleanupClient();
-                socket.destroy();
+                failSocket(1008, "Slow consumer");
                 return;
               }
               socket.write(buildServerWsFrame(0x0a, payload));
@@ -797,7 +844,26 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
             failSocket(1002, "providerId mismatch");
             return;
           }
-          void dispatchInvocation(socket, frame.payload).catch(() => failSocket(1002, "Invalid CommandInvocation"));
+          let invocation: CommandInvocation;
+          try {
+            invocation = decodeDocumentPayload(
+              commandInvocationDocument,
+              documentPayloadFromBytes(frame.payload),
+            );
+          } catch {
+            failSocket(1002, "Invalid CommandInvocation");
+            return;
+          }
+          if (inFlightCommands >= MAX_IN_FLIGHT_PER_CLIENT) {
+            failSocket(1008, "Too many in-flight commands");
+            return;
+          }
+          inFlightCommands++;
+          void dispatchInvocation(socket, invocation, () => socketClosed)
+            .catch(() => failSocket(1011, "Internal provider error"))
+            .finally(() => {
+              inFlightCommands--;
+            });
         }
       }
     };
@@ -901,27 +967,48 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
     }
     const compositeKey = `${ref.schema}\0${ref.key}`;
     const existing = states.get(compositeKey);
-    let nextBytes: Uint8Array;
     if (!existing) {
+      const built = buildStateSchema(ref);
+      const nextBytes = built.encode(value);
+      const frameBytes = encodeWsFrame({
+        kind: "AdmitState",
+        providerId: options.providerId,
+        schemaName: ref.schema,
+        recordKey: ref.key,
+        payload: nextBytes,
+      });
       const isNewSchema = !stateSchemas.has(ref.schema);
-      const reg = ensureStateEntry(ref, value);
-      nextBytes = reg.payload;
-      if (isNewSchema) {
-        const catBytes = encodeWsFrame({
-          kind: "SchemaCatalog",
-          schemaName: reg.schema,
-          members: reg.members,
-        });
+      const catBytes = isNewSchema
+        ? encodeWsFrame({
+            kind: "SchemaCatalog",
+            schemaName: ref.schema,
+            members: built.members,
+          })
+        : null;
+
+      if (catBytes !== null) {
+        stateSchemas.set(ref.schema, { members: built.members, frame: catBytes });
+      }
+      states.set(compositeKey, {
+        schema: ref.schema,
+        key: ref.key,
+        members: built.members,
+        encode: built.encode,
+        payload: nextBytes,
+        frame: frameBytes,
+      });
+
+      if (catBytes !== null) {
         for (const client of clients) sendBinaryWs(client, catBytes, clients);
       }
-    } else {
-      nextBytes = existing.encode(value);
-      if (bytesEqual(existing.payload, nextBytes)) {
-        return false;
-      }
-      existing.payload = nextBytes;
+      for (const client of clients) sendBinaryWs(client, frameBytes, clients);
+      return true;
     }
 
+    const nextBytes = existing.encode(value);
+    if (bytesEqual(existing.payload, nextBytes)) {
+      return false;
+    }
     const frameBytes = encodeWsFrame({
       kind: "AdmitState",
       providerId: options.providerId,
@@ -929,6 +1016,8 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
       recordKey: ref.key,
       payload: nextBytes,
     });
+    existing.payload = nextBytes;
+    existing.frame = frameBytes;
     for (const client of clients) sendBinaryWs(client, frameBytes, clients);
     return true;
   };
