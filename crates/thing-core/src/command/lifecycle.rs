@@ -92,20 +92,22 @@ impl Commands {
                 self.live[at].deadline = now.plus_ms(self.timeout_for(lane));
             }
             Outcome::Completed(completed) => {
-                let effect = match &completed.effect {
-                    None => None,
-                    Some(effect) => match validate::effect(effect, trees(&surface), &self.live[at]) {
-                        Ok(effect) => Some(effect),
-                        Err(detail) => {
-                            self.malformed(at, &detail, now, &mut answered, port, ledger);
-                            return answered;
-                        }
-                    },
-                };
-                if completed.clear_drafts {
-                    drafts.clear_held(&surface, &self.live[at].held);
+                if !matches!(lane, Lane::LiveValue) {
+                    let effect = match &completed.effect {
+                        None => None,
+                        Some(effect) => match validate::effect(effect, trees(&surface), &self.live[at]) {
+                            Ok(effect) => Some(effect),
+                            Err(detail) => {
+                                self.malformed(at, &detail, now, &mut answered, port, ledger);
+                                return answered;
+                            }
+                        },
+                    };
+                    if completed.clear_drafts {
+                        drafts.clear_held(&surface, &self.live[at].held);
+                    }
+                    answered.effects.extend(effect);
                 }
-                answered.effects.extend(effect);
                 self.settle(at, State::Completed, None, now, port, ledger);
             }
             Outcome::Denied(denied) => {
@@ -156,8 +158,9 @@ impl Commands {
 
     /// Within a frame results apply before `tick` (`Core::frame` drains and applies, then ticks), so a
     /// result queued for the frame its deadline passes wins over the timeout.
-    /// Move every non-terminal invocation whose deadline has come to `TimedOut`. A deadline is
-    /// compared with the time given: a wall clock that went backward delays a timeout, never fires one early.
+    /// Move every non-terminal invocation whose deadline has come to `TimedOut`, and promote any elapsed
+    /// debounced `PendingStream::LiveValue` entries into `ready_streams`. A deadline is compared with
+    /// the time given: a wall clock that went backward delays a timeout, never fires one early.
     pub fn tick(&mut self, now: Timestamp, port: &mut dyn StatePort, ledger: &mut Ledger) -> Vec<Diagnostic> {
         self.expire(now);
         let mut diagnostics = Vec::new();
@@ -168,12 +171,38 @@ impl Commands {
                 self.settle(at, State::TimedOut, Some(Mark::TimedOut), now, port, ledger);
             }
         }
+        let mut due = Vec::new();
+        for (key, pending) in &self.pending_streams {
+            if let super::PendingStream::LiveValue { flush_at: Some(t), .. } = pending
+                && *t <= now
+                && !self.has_in_flight(key)
+            {
+                due.push(key.clone());
+            }
+        }
+        for key in due {
+            if !self.ready_streams.contains(&key) {
+                self.ready_streams.push(key);
+            }
+        }
         diagnostics
     }
 
-    /// The earliest deadline of an invocation still waiting; the frame's `next_wake`.
+    /// The earliest deadline of an invocation still waiting or debounced live-value stream; the frame's `next_wake`.
     pub fn next_deadline(&self) -> Option<Timestamp> {
-        self.live.iter().filter(|live| !live.state.is_terminal()).map(|live: &Live| live.deadline).min()
+        let live_min = self.live.iter().filter(|live| !live.state.is_terminal()).map(|live: &Live| live.deadline).min();
+        let debounce_min = self
+            .pending_streams
+            .iter()
+            .filter_map(|(key, pending)| match pending {
+                super::PendingStream::LiveValue { flush_at: Some(t), .. } if !self.has_in_flight(key) => Some(*t),
+                _ => None,
+            })
+            .min();
+        match (live_min, debounce_min) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
 
     /// A result core will not take: the invocation is `Malformed`, and nothing it carried runs.

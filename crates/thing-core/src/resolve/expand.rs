@@ -47,6 +47,8 @@ struct Scope {
     use_hit_mode: HitMode,
     use_cursor: CursorIcon,
     use_states: Option<InteractionStyles>,
+    use_translate: Option<TranslateVal>,
+    use_z_order: Option<ValFiniteF64>,
     args: HashMap<String, ArgValue>,
 }
 
@@ -476,6 +478,19 @@ impl<'a> Expander<'a> {
                     common.cursor
                 };
                 let states = scope.use_states.clone().or_else(|| common.states.clone());
+                let translate = match (&scope.use_translate, &common.translate) {
+                    (Some(tr), _) => Some(tr.clone()),
+                    (None, Some(tr)) => Some(TranslateVal {
+                        x: self.val_f64(&tr.x, Some(scope))?,
+                        y: self.val_f64(&tr.y, Some(scope))?,
+                    }),
+                    (None, None) => None,
+                };
+                let z_order = match (&scope.use_z_order, &common.z_order) {
+                    (Some(z), _) => Some(z.clone()),
+                    (None, Some(z)) => Some(self.val_f64(z, Some(scope))?),
+                    (None, None) => None,
+                };
                 Ok(NodeCommon {
                     id,
                     visible: scope.use_visible.clone(),
@@ -485,6 +500,8 @@ impl<'a> Expander<'a> {
                     hit_mode: scope.use_hit_mode,
                     cursor,
                     states,
+                    translate,
+                    z_order,
                 })
             }
             _ => {
@@ -492,6 +509,17 @@ impl<'a> Expander<'a> {
                 let opacity = self.val_opacity(&common.opacity, scope)?;
                 let a11y_label = common.a11y_label.as_ref().map(|label| self.val_string(label, scope)).transpose()?;
                 let tooltip = common.tooltip.as_ref().map(|tip| self.val_string(tip, scope)).transpose()?;
+                let translate = common
+                    .translate
+                    .as_ref()
+                    .map(|tr| {
+                        Ok(TranslateVal {
+                            x: self.val_f64(&tr.x, scope)?,
+                            y: self.val_f64(&tr.y, scope)?,
+                        })
+                    })
+                    .transpose()?;
+                let z_order = common.z_order.as_ref().map(|z| self.val_f64(z, scope)).transpose()?;
                 Ok(NodeCommon {
                     id,
                     visible,
@@ -501,6 +529,8 @@ impl<'a> Expander<'a> {
                     hit_mode: common.hit_mode,
                     cursor: common.cursor,
                     states: common.states.clone(),
+                    translate,
+                    z_order,
                 })
             }
         }
@@ -606,14 +636,16 @@ impl<'a> Expander<'a> {
                 let common = self.common(&s.common, scope, root)?;
                 let value = self.val_f64(&s.value, scope)?;
                 let commit = self.command(&s.commit, scope)?;
-                Node::Slider(SliderNode { common, value, commit, ..s.clone() })
+                let on_scrub = s.on_scrub.as_ref().map(|c| self.command(c, scope)).transpose()?;
+                Node::Slider(SliderNode { common, value, commit, on_scrub, ..s.clone() })
             }
             Node::TextInput(t) => {
                 let common = self.common(&t.common, scope, root)?;
                 let placeholder = self.val_string(&t.placeholder, scope)?;
                 let initial = self.val_string(&t.initial, scope)?;
                 let submit = self.command(&t.submit, scope)?;
-                Node::TextInput(TextInputNode { common, placeholder, initial, submit, ..t.clone() })
+                let on_change = t.on_change.as_ref().map(|c| self.command(c, scope)).transpose()?;
+                Node::TextInput(TextInputNode { common, placeholder, initial, submit, on_change, ..t.clone() })
             }
             Node::Select(s) => {
                 let common = self.common(&s.common, scope, root)?;
@@ -821,6 +853,8 @@ impl<'a> Expander<'a> {
             use_hit_mode: common.hit_mode,
             use_cursor: common.cursor,
             use_states: common.states.clone(),
+            use_translate: common.translate.clone(),
+            use_z_order: common.z_order.clone(),
             args,
         };
         self.stack.push(reference.clone());

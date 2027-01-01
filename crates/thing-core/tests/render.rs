@@ -596,6 +596,7 @@ fn a_control_layout_states_no_form_for_paints_the_placeholder() {
         placeholder: lit_text("type"),
         initial: lit_text("hi"),
         submit: command("dismiss"),
+        on_change: None,
     });
     let root = flat("root", BoxStyle { direction: Direction::Column, size: size2(px(160.0), px(160.0)), ..plain() }, vec![button, field]);
     let tree = bind(&mut MemState::new(), &surface_of(root)).expect("resolves");
@@ -673,6 +674,7 @@ fn random_documents_render_without_panic_balanced_and_equal() {
                     step: non_neg(1.0),
                     value: lit_number(sizes[(next() % 10) as usize]),
                     commit: command("dismiss"),
+                    on_scrub: None,
                 }),
                 (5, _) => image(&id, "x", [ImageFit::Fill, ImageFit::Contain, ImageFit::Cover, ImageFit::Unscaled][(next() % 4) as usize].clone()),
                 (6, _) => Node::Button(ButtonNode { common: common(&id), content: vec![], on_activate: command("dismiss"), enabled: lit_bool(next() % 2 == 0), active: None }),
@@ -683,6 +685,7 @@ fn random_documents_render_without_panic_balanced_and_equal() {
                     placeholder: lit_text("type here"),
                     initial: lit_text(["", "typed words"][(next() % 2) as usize]),
                     submit: command("dismiss"),
+                    on_change: None,
                 }),
                 (8 | 9, _) => Node::Plot(PlotNode { common: common(&id), series: series_bind("s"), mark: [PlotMark::Line, PlotMark::Area, PlotMark::Bar][(next() % 3) as usize].clone(), x_min: None, x_max: None, y_min: None, y_max: None, width: None, height: None, on_pointer: None, on_wheel: None }),
                 (2, d) if d < 3 => {
@@ -1100,7 +1103,7 @@ fn a_toggle_knob_follows_checked_and_a_slider_thumb_is_clamped() {
     assert_eq!(knob(&toggle(false)), rect(2.0, 2.0, 16.0, 16.0));
     assert_eq!(knob(&toggle(true)), rect(22.0, 2.0, 16.0, 16.0));
     let slider = |min: f64, max: f64, value: f64| {
-        let node = Node::Slider(SliderNode { common: common("s"), min: fin(min), max: fin(max), step: non_neg(1.0), value: lit_number(value), commit: command("dismiss") });
+        let node = Node::Slider(SliderNode { common: common("s"), min: fin(min), max: fin(max), step: non_neg(1.0), value: lit_number(value), commit: command("dismiss"), on_scrub: None });
         rendered(flat("root", plain(), vec![node]))
     };
     // A 160x20 slider: the thumb is 20 wide and travels 140.
@@ -1143,6 +1146,7 @@ fn a_placeholder_shows_only_while_the_input_is_empty_and_a_select_shows_its_labe
             placeholder: lit_text("type"),
             initial: lit_text(initial),
             submit: command("dismiss"),
+            on_change: None,
         });
         rendered(flat("root", plain(), vec![node]))
     };
@@ -1253,6 +1257,7 @@ fn a_pixels_control_draws_its_content_in_logical_px_at_any_scale() {
         placeholder: lit_text("type"),
         initial: lit_text("hi"),
         submit: command("dismiss"),
+        on_change: None,
     });
     let out = with_state(&mut MemState::new(), flat("root", plain(), vec![input]), &pixels(2.0));
     assert!(balanced(&out.ir));
@@ -1565,6 +1570,7 @@ fn text_input_caret_selection_and_composition_decorations() {
         placeholder: lit_text(""),
         initial: lit_text("abc\ndef"),
         submit: command("dismiss"),
+        on_change: None,
     });
     let mut ml_core = Core::new(Config::new("renderer.test"), Box::new(FixedMeasure::pixels()));
     let ml_doc = surface_of(flat("root", ml_style, vec![ml_node]));
@@ -1636,6 +1642,7 @@ fn text_input_caret_selection_and_composition_decorations() {
         placeholder: lit_text(""),
         initial: lit_text("l0\nl1\nl2\nl3\nl4"),
         submit: command("dismiss"),
+        on_change: None,
     });
     let sc_doc = surface_of(flat("root", scroll_style, vec![sc_node]));
     let mut sc_state = MemState::new();

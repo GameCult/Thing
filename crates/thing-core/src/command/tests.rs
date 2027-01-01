@@ -210,7 +210,8 @@ fn rendered_with(placed: Vec<(String, Rect)>) -> Rendered {
         ir: RenderIr::default(),
         placed: placed
             .into_iter()
-            .map(|(id, rect)| Placed { id, rect, visible: Some(rect), content: None })
+            .enumerate()
+            .map(|(laid_index, (id, rect))| Placed { id, rect, visible: Some(rect), content: None, laid_index })
             .collect(),
         diagnostics: vec![],
     }

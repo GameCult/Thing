@@ -564,6 +564,7 @@ fn slider_keys_step_page_home_end_snap_clamp_and_busy_block() {
             format: None,
         }),
         commit: command("set"),
+        on_scrub: None,
     });
     let nan_doc = surface(indented("root", vec![nan_slider]), vec![decl("set", &["level"])]);
     let mut nan_state = MemState::new();

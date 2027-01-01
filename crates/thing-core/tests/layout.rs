@@ -1297,6 +1297,7 @@ fn bordered(kind: &str) -> Node {
             placeholder: lit_text("type"),
             initial: lit_text("hi"),
             submit: command("dismiss"),
+            on_change: None,
         }),
         "select" => {
             let options = OptionList::Literal(LiteralOptions { options: vec![SelectOption { value: "a".into(), label: "Alpha".into() }] });

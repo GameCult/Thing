@@ -29,7 +29,17 @@ fn number(text: &str) -> Option<f64> {
 }
 
 /// The value one input sends: its draft when it has one of the right kind, else what it is bound to.
-fn value(tree: &BoundTree, drafts: &Drafts, surface: &str, laid: &str, node: &Node) -> Option<InputValue> {
+/// When `allow_partial_number` is true (`Lane::LiveValue`), a `TextInput` with `InputKind::Number`
+/// whose draft or initial text is not yet a valid finite number falls back to sending the raw
+/// `InputValue::Text` instead of returning `None`.
+fn value_with_mode(
+    tree: &BoundTree,
+    drafts: &Drafts,
+    surface: &str,
+    laid: &str,
+    node: &Node,
+    allow_partial_number: bool,
+) -> Option<InputValue> {
     let draft = drafts.get(surface, laid);
     let bound = |field| tree.value(laid, field);
     match node {
@@ -65,12 +75,61 @@ fn value(tree: &BoundTree, drafts: &Drafts, surface: &str, laid: &str, node: &No
                         Some(InputValue::Number(held)) => Some(held.value.get()).filter(|value| value.is_finite()),
                         _ => initial.and_then(number),
                     };
-                    typed.and_then(|value| FiniteF64::try_new(value).ok()).map(|value| InputValue::Number(NumberValue { value }))
+                    if let Some(value) = typed.and_then(|value| FiniteF64::try_new(value).ok()) {
+                        Some(InputValue::Number(NumberValue { value }))
+                    } else if allow_partial_number {
+                        let raw = match draft {
+                            Some(InputValue::Text(held)) => Some(held.value.clone()),
+                            _ => initial.map(str::to_string),
+                        }?;
+                        Some(InputValue::Text(TextValue { value: raw }))
+                    } else {
+                        None
+                    }
                 }
             }
         }
         _ => None,
     }
+}
+
+fn value(tree: &BoundTree, drafts: &Drafts, surface: &str, laid: &str, node: &Node) -> Option<InputValue> {
+    value_with_mode(tree, drafts, surface, laid, node, false)
+}
+
+/// Capture for `Lane::LiveValue` (`on_change` / `on_scrub`): resolves any declared `captures`
+/// (allowing partial `InputKind::Number` text on `self_laid`), and auto-attaches `self_declared`
+/// if not already listed.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn capture_live(
+    tree: &BoundTree,
+    drafts: &Drafts,
+    surface: &str,
+    scope: &[String],
+    decl: &CommandDecl,
+    self_laid: &str,
+    self_declared: &str,
+    self_node: &Node,
+) -> Result<Captured, String> {
+    let index = tree.index();
+    let mut captured = Captured { inputs: Vec::new(), held: Vec::new() };
+    let mut saw_self = false;
+    for declared in &decl.captures {
+        let laid = laid_id(&index, scope, declared).ok_or_else(|| declared.clone())?;
+        let node = index.get(&laid).ok_or_else(|| declared.clone())?;
+        let is_self = laid == self_laid;
+        if is_self {
+            saw_self = true;
+        }
+        let value = value_with_mode(tree, drafts, surface, &laid, node, is_self).ok_or_else(|| declared.clone())?;
+        captured.inputs.push(CapturedInput { node: declared.clone(), value });
+    }
+    if !saw_self {
+        let value = value_with_mode(tree, drafts, surface, self_laid, self_node, true)
+            .ok_or_else(|| self_declared.to_string())?;
+        captured.inputs.push(CapturedInput { node: self_declared.to_string(), value });
+    }
+    Ok(captured)
 }
 
 /// The captures of `decl`, in declared order, resolved from the scope of the activating node. The

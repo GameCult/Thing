@@ -1,7 +1,7 @@
 //! The walk: every source site of a node, read from the state port, a member path and a terminal
 //! type. Nothing here keeps a value: the port is the truth.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use thing_contract::*;
 
@@ -27,7 +27,7 @@ pub(super) type Unit = (String, UnitKey);
 #[derive(Default)]
 pub(super) struct Part {
     pub values: Vec<((String, Field), Bound)>,
-    pub reactive: Vec<((String, Want, Bind), Bound)>,
+    pub reactive: Vec<((String, Want, Bind), Bound, bool)>,
     pub instances: Vec<(String, Vec<Instance>)>,
     pub errors: Vec<(String, BindError)>,
     pub text_overrides: Vec<(String, TextOverrides)>,
@@ -250,6 +250,13 @@ fn sites(node: &Node) -> Vec<(Field, Site<'_>)> {
     if let Some(tip) = &common.tooltip {
         found.push((Field::Tooltip, Site::Text(tip)));
     }
+    if let Some(tr) = &common.translate {
+        found.push((Field::TranslateX, Site::Number(&tr.x)));
+        found.push((Field::TranslateY, Site::Number(&tr.y)));
+    }
+    if let Some(z) = &common.z_order {
+        found.push((Field::ZOrder, Site::Number(z)));
+    }
     match node {
         Node::Text(n) => found.push((Field::Content, Site::Text(&n.content))),
         Node::Image(n) => {
@@ -278,28 +285,28 @@ fn sites(node: &Node) -> Vec<(Field, Site<'_>)> {
     found
 }
 
-fn push_val_f64_bind<'n>(v: &'n ValFiniteF64, out: &mut Vec<(Want, &'n Bind)>) {
+fn push_val_f64_bind<'n>(v: &'n ValFiniteF64, needs_layout: bool, out: &mut Vec<(Want, &'n Bind, bool)>) {
     if let ValFiniteF64::Bind(b) = v {
-        out.push((Want::Number, b));
+        out.push((Want::Number, b, needs_layout));
     }
 }
 
-fn push_dim_bind<'n>(d: &'n DimensionVal, out: &mut Vec<(Want, &'n Bind)>) {
+fn push_dim_bind<'n>(d: &'n DimensionVal, needs_layout: bool, out: &mut Vec<(Want, &'n Bind, bool)>) {
     match d {
-        DimensionVal::Px(p) => push_val_f64_bind(&p.value, out),
-        DimensionVal::Percent(p) => push_val_f64_bind(&p.value, out),
-        DimensionVal::Fr(f) => push_val_f64_bind(&f.value, out),
+        DimensionVal::Px(p) => push_val_f64_bind(&p.value, needs_layout, out),
+        DimensionVal::Percent(p) => push_val_f64_bind(&p.value, needs_layout, out),
+        DimensionVal::Fr(f) => push_val_f64_bind(&f.value, needs_layout, out),
         DimensionVal::Auto | DimensionVal::Content => {}
     }
 }
 
-fn push_color_bind<'n>(c: &'n ColorVal, out: &mut Vec<(Want, &'n Bind)>) {
+fn push_color_bind<'n>(c: &'n ColorVal, out: &mut Vec<(Want, &'n Bind, bool)>) {
     if let ColorVal::Bind(b) = c {
-        out.push((Want::Color, b));
+        out.push((Want::Color, b, false));
     }
 }
 
-fn push_fill_bind<'n>(fill: &'n FillPaint, out: &mut Vec<(Want, &'n Bind)>) {
+fn push_fill_bind<'n>(fill: &'n FillPaint, out: &mut Vec<(Want, &'n Bind, bool)>) {
     match fill {
         FillPaint::Solid(s) => push_color_bind(&s.color, out),
         FillPaint::Gradient(g) => {
@@ -310,69 +317,70 @@ fn push_fill_bind<'n>(fill: &'n FillPaint, out: &mut Vec<(Want, &'n Bind)>) {
     }
 }
 
-fn push_radii_bind<'n>(r: &'n CornerRadii, out: &mut Vec<(Want, &'n Bind)>) {
-    push_val_f64_bind(&r.tl, out);
-    push_val_f64_bind(&r.tr, out);
-    push_val_f64_bind(&r.br, out);
-    push_val_f64_bind(&r.bl, out);
+fn push_radii_bind<'n>(r: &'n CornerRadii, out: &mut Vec<(Want, &'n Bind, bool)>) {
+    push_val_f64_bind(&r.tl, false, out);
+    push_val_f64_bind(&r.tr, false, out);
+    push_val_f64_bind(&r.br, false, out);
+    push_val_f64_bind(&r.bl, false, out);
 }
 
-fn push_shadow_bind<'n>(s: &'n DropShadow, out: &mut Vec<(Want, &'n Bind)>) {
-    push_val_f64_bind(&s.offset_x, out);
-    push_val_f64_bind(&s.offset_y, out);
-    push_val_f64_bind(&s.blur_px, out);
+fn push_shadow_bind<'n>(s: &'n DropShadow, out: &mut Vec<(Want, &'n Bind, bool)>) {
+    push_val_f64_bind(&s.offset_x, false, out);
+    push_val_f64_bind(&s.offset_y, false, out);
+    push_val_f64_bind(&s.blur_px, false, out);
     push_color_bind(&s.color, out);
 }
 
-/// Every reactive `Bind` in style/paint/dimension/path positions on `node`, deduplicated per `(Want, Bind)`.
-fn reactive_binds(node: &Node) -> Vec<(Want, &Bind)> {
+/// Every reactive `Bind` in style/paint/dimension/path positions on `node`, deduplicated per `(Want, Bind)`
+/// while preserving `needs_layout = true` if any occurrence affects layout.
+fn reactive_binds(node: &Node) -> Vec<(Want, &Bind, bool)> {
     let mut raw = Vec::new();
     match node {
         Node::Box(b) => {
-            push_dim_bind(&b.style.gap.width, &mut raw);
-            push_dim_bind(&b.style.gap.height, &mut raw);
-            push_dim_bind(&b.style.padding.top, &mut raw);
-            push_dim_bind(&b.style.padding.right, &mut raw);
-            push_dim_bind(&b.style.padding.bottom, &mut raw);
-            push_dim_bind(&b.style.padding.left, &mut raw);
-            push_dim_bind(&b.style.margin.top, &mut raw);
-            push_dim_bind(&b.style.margin.right, &mut raw);
-            push_dim_bind(&b.style.margin.bottom, &mut raw);
-            push_dim_bind(&b.style.margin.left, &mut raw);
-            push_dim_bind(&b.style.size.width, &mut raw);
-            push_dim_bind(&b.style.size.height, &mut raw);
-            push_dim_bind(&b.style.min_size.width, &mut raw);
-            push_dim_bind(&b.style.min_size.height, &mut raw);
-            push_dim_bind(&b.style.max_size.width, &mut raw);
-            push_dim_bind(&b.style.max_size.height, &mut raw);
+            push_dim_bind(&b.style.gap.width, true, &mut raw);
+            push_dim_bind(&b.style.gap.height, true, &mut raw);
+            push_dim_bind(&b.style.padding.top, true, &mut raw);
+            push_dim_bind(&b.style.padding.right, true, &mut raw);
+            push_dim_bind(&b.style.padding.bottom, true, &mut raw);
+            push_dim_bind(&b.style.padding.left, true, &mut raw);
+            push_dim_bind(&b.style.margin.top, true, &mut raw);
+            push_dim_bind(&b.style.margin.right, true, &mut raw);
+            push_dim_bind(&b.style.margin.bottom, true, &mut raw);
+            push_dim_bind(&b.style.margin.left, true, &mut raw);
+            push_dim_bind(&b.style.size.width, true, &mut raw);
+            push_dim_bind(&b.style.size.height, true, &mut raw);
+            push_dim_bind(&b.style.min_size.width, true, &mut raw);
+            push_dim_bind(&b.style.min_size.height, true, &mut raw);
+            push_dim_bind(&b.style.max_size.width, true, &mut raw);
+            push_dim_bind(&b.style.max_size.height, true, &mut raw);
             if let Some(d) = &b.style.inset.top {
-                push_dim_bind(d, &mut raw);
+                push_dim_bind(d, true, &mut raw);
             }
             if let Some(d) = &b.style.inset.right {
-                push_dim_bind(d, &mut raw);
+                push_dim_bind(d, true, &mut raw);
             }
             if let Some(d) = &b.style.inset.bottom {
-                push_dim_bind(d, &mut raw);
+                push_dim_bind(d, true, &mut raw);
             }
             if let Some(d) = &b.style.inset.left {
-                push_dim_bind(d, &mut raw);
+                push_dim_bind(d, true, &mut raw);
             }
-            push_dim_bind(&b.style.basis, &mut raw);
+            push_dim_bind(&b.style.basis, true, &mut raw);
             for d in &b.style.grid_columns {
-                push_dim_bind(d, &mut raw);
+                push_dim_bind(d, true, &mut raw);
             }
             for d in &b.style.grid_rows {
-                push_dim_bind(d, &mut raw);
+                push_dim_bind(d, true, &mut raw);
             }
-            push_dim_bind(&b.style.grid_auto_rows, &mut raw);
-            push_dim_bind(&b.style.grid_auto_fill_min, &mut raw);
+            push_dim_bind(&b.style.grid_auto_rows, true, &mut raw);
+            push_dim_bind(&b.style.grid_auto_fill_min, true, &mut raw);
 
             if let Some(bg) = &b.paint.background {
                 push_fill_bind(bg, &mut raw);
             }
             if let Some(border) = &b.paint.border {
                 push_fill_bind(&border.fill, &mut raw);
-                push_val_f64_bind(&border.width, &mut raw);
+                push_val_f64_bind(&border.width, true, &mut raw);
             }
             push_radii_bind(&b.paint.radii, &mut raw);
             if let Some(shadow) = &b.paint.shadow {
@@ -381,10 +389,10 @@ fn reactive_binds(node: &Node) -> Vec<(Want, &Bind)> {
         }
         Node::Plot(p) => {
             if let Some(w) = &p.width {
-                push_dim_bind(w, &mut raw);
+                push_dim_bind(w, true, &mut raw);
             }
             if let Some(h) = &p.height {
-                push_dim_bind(h, &mut raw);
+                push_dim_bind(h, true, &mut raw);
             }
         }
         Node::Path(p) => {
@@ -392,9 +400,9 @@ fn reactive_binds(node: &Node) -> Vec<(Want, &Bind)> {
                 match op {
                     PathOp::RoundedRect(rr) => push_radii_bind(&rr.radii, &mut raw),
                     PathOp::Arc(a) => {
-                        push_val_f64_bind(&a.end_rad, &mut raw);
+                        push_val_f64_bind(&a.end_rad, false, &mut raw);
                         if let Some(sw) = &a.stroke_width {
-                            push_val_f64_bind(sw, &mut raw);
+                            push_val_f64_bind(sw, false, &mut raw);
                         }
                     }
                     _ => {}
@@ -412,9 +420,17 @@ fn reactive_binds(node: &Node) -> Vec<(Want, &Bind)> {
         }
         _ => {}
     }
-    let mut seen = HashSet::new();
-    raw.retain(|&(want, bind)| seen.insert((want, bind)));
-    raw
+    let mut dedup: Vec<(Want, &Bind, bool)> = Vec::new();
+    let mut seen: HashMap<(Want, &Bind), usize> = HashMap::new();
+    for (want, bind, nl) in raw {
+        if let Some(&idx) = seen.get(&(want, bind)) {
+            dedup[idx].2 |= nl;
+        } else {
+            seen.insert((want, bind), dedup.len());
+            dedup.push((want, bind, nl));
+        }
+    }
+    dedup
 }
 
 pub(crate) fn common(node: &Node) -> Option<&NodeCommon> {
@@ -503,11 +519,11 @@ impl<'a> Walker<'a> {
                     self.end(unit);
                 }
             }
-            for (want, bind) in reactive_binds(node) {
+            for (want, bind, needs_layout) in reactive_binds(node) {
                 let unit = (id.clone(), UnitKey::Reactive(want, bind.clone()));
                 if self.selects(&unit) {
                     let value = self.bind(bind, want, None);
-                    self.part.reactive.push(((id.clone(), want, bind.clone()), value));
+                    self.part.reactive.push(((id.clone(), want, bind.clone()), value, needs_layout));
                     self.end(unit);
                 }
             }
@@ -531,9 +547,9 @@ impl<'a> Walker<'a> {
                 let value = self.eval(site, Some(item));
                 self.part.values.push(((id.clone(), field), value));
             }
-            for (want, bind) in reactive_binds(node) {
+            for (want, bind, needs_layout) in reactive_binds(node) {
                 let value = self.bind(bind, want, Some(item));
-                self.part.reactive.push(((id.clone(), want, bind.clone()), value));
+                self.part.reactive.push(((id.clone(), want, bind.clone()), value, needs_layout));
             }
             if let Node::Text(text_node) = node {
                 self.part.text_overrides.push((id.clone(), convert_text_overrides(text_node)));

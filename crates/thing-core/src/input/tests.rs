@@ -1131,7 +1131,7 @@ fn disabled_button_is_skipped_in_order_but_keeps_focus_until_next_traversal() {
 
 #[test]
 fn slider_press_ignores_zero_width_track_and_nan_x() {
-    let slider = Node::Slider(SliderNode { common: common("level"), min: fin(0.0), max: fin(100.0), step: non_neg(10.0), value: lit_number(0.0), commit: command("set") });
+    let slider = Node::Slider(SliderNode { common: common("level"), min: fin(0.0), max: fin(100.0), step: non_neg(10.0), value: lit_number(0.0), commit: command("set"), on_scrub: None });
     let zero_doc = surface(column("root", Some((0.0, 40.0)), Overflow::Visible, vec![slider]), vec![decl("set", &["level"])]);
     let mut zero_rig = Rig::new(Port::new(), &zero_doc, MODES[0]);
     zero_rig.click((0.0, 5.0));

@@ -53,6 +53,7 @@ fn input(id: &str, kind: InputKind, initial: &str, cmd: &str) -> Node {
         placeholder: lit_text(""),
         initial: lit_text(initial),
         submit: command(cmd),
+        on_change: None,
     })
 }
 
@@ -942,7 +943,7 @@ fn stranger() -> CommandInvocation {
 
 #[test]
 fn every_command_source_kind_fires_its_command_and_captures_its_own_draft_kind() {
-    let slider = Node::Slider(SliderNode { common: common("vol"), min: fin(0.0), max: fin(1.0), step: non_neg(0.1), value: lit_number(0.2), commit: command("go") });
+    let slider = Node::Slider(SliderNode { common: common("vol"), min: fin(0.0), max: fin(1.0), step: non_neg(0.1), value: lit_number(0.2), commit: command("go"), on_scrub: None });
     let select = Node::Select(SelectNode {
         common: common("pick"),
         options: OptionList::Literal(LiteralOptions { options: vec![SelectOption { value: "a".into(), label: "A".into() }] }),
@@ -1228,7 +1229,7 @@ fn a_typed_draft_edited_after_the_press_survives_the_completion() {
 // ----- a change is validated before it is drafted -----
 
 fn range_surface() -> SurfaceDocument {
-    let slider = Node::Slider(SliderNode { common: common("vol"), min: fin(0.0), max: fin(1.0), step: non_neg(0.1), value: lit_number(0.2), commit: command("go") });
+    let slider = Node::Slider(SliderNode { common: common("vol"), min: fin(0.0), max: fin(1.0), step: non_neg(0.1), value: lit_number(0.2), commit: command("go"), on_scrub: None });
     let select = Node::Select(SelectNode {
         common: common("pick"),
         options: OptionList::Literal(LiteralOptions { options: vec![SelectOption { value: "a".into(), label: "A".into() }] }),

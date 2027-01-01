@@ -40,6 +40,7 @@ pub(crate) enum Lane {
     PointerDiscrete,
     PointerMove,
     Wheel,
+    LiveValue,
 }
 
 /// Coalesced continuous stream kind.
@@ -47,6 +48,8 @@ pub(crate) enum Lane {
 pub(crate) enum StreamKind {
     Move,
     Wheel,
+    TextChange,
+    SliderScrub,
 }
 
 /// One in-flight / pending stream slot per `(surface_key, laid_node_id, stream_kind)` so `Repeat`
@@ -71,6 +74,11 @@ pub(crate) enum PendingStream {
         delta_y: f64,
         unit: WheelUnit,
         modifiers: KeyModifiers,
+    },
+    LiveValue {
+        laid_node: String,
+        command_id: String,
+        flush_at: Option<Timestamp>,
     },
 }
 
@@ -279,6 +287,7 @@ pub struct Commands {
     client: String,
     timeout_ms: u32,
     stream_timeout_ms: u32,
+    text_change_debounce_ms: u32,
     live: Vec<Live>,
     marks: HashMap<(String, String), Mark>,
     confirming: Option<Confirming>,
@@ -392,6 +401,7 @@ impl Commands {
             client: client.into(),
             timeout_ms,
             stream_timeout_ms,
+            text_change_debounce_ms: 0,
             live: Vec::new(),
             marks: HashMap::new(),
             confirming: None,
@@ -402,9 +412,13 @@ impl Commands {
         }
     }
 
+    pub fn set_text_change_debounce_ms(&mut self, ms: u32) {
+        self.text_change_debounce_ms = ms;
+    }
+
     pub(super) fn timeout_for(&self, lane: Lane) -> u32 {
         match lane {
-            Lane::PointerMove | Lane::Wheel => self.stream_timeout_ms,
+            Lane::PointerMove | Lane::Wheel | Lane::LiveValue => self.stream_timeout_ms,
             Lane::Control | Lane::PointerDiscrete => self.timeout_ms,
         }
     }
@@ -452,6 +466,13 @@ impl Commands {
         }
         if self.holds(tree, &act.node) {
             return Vec::new();
+        }
+        if matches!(act.kind, ActivationKind::Submit) {
+            self.drop_pending_live(&surface, &act.node, StreamKind::TextChange);
+        } else if matches!(located.node, Node::Slider(_))
+            && matches!(act.kind, ActivationKind::Change(InputValue::Number(_)))
+        {
+            self.drop_pending_live(&surface, &act.node, StreamKind::SliderScrub);
         }
         let Some(decl) = tree.resolved().document().commands.iter().find(|decl| decl.id == command.id) else {
             return vec![fault(&surface, Some(&act.node), Code::UndeclaredCommand, "the command is not declared")];
@@ -602,6 +623,117 @@ impl Commands {
         let key = (surface.to_string(), laid_node.to_string(), StreamKind::Move);
         self.pending_streams.remove(&key);
         self.ready_streams.retain(|k| k != &key);
+    }
+
+    /// Drop any queued `LiveValue` sample (`TextChange` or `SliderScrub`) for `(surface, laid_node)`
+    /// from both `pending_streams` and `ready_streams` so a stale live callback never races `submit`/`commit`/`cancel`.
+    pub(crate) fn drop_pending_live(&mut self, surface: &str, laid_node: &str, kind: StreamKind) {
+        let key = (surface.to_string(), laid_node.to_string(), kind);
+        self.pending_streams.remove(&key);
+        self.ready_streams.retain(|k| k != &key);
+    }
+
+    /// Coalesced live-value callback (`TextInput.on_change` or `Slider.on_scrub`) on `Lane::LiveValue`.
+    /// Never marks the control busy, ignores `clear_drafts`/`effect`, auto-attaches self capture, and
+    /// respects `text_change_debounce_ms` for `StreamKind::TextChange`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn activate_live_value(
+        &mut self,
+        laid_node: &str,
+        command_id: &str,
+        kind: StreamKind,
+        tree: &BoundTree,
+        drafts: &Drafts,
+        now: Timestamp,
+        ids: &mut dyn IdSource,
+        port: &mut dyn StatePort,
+        ledger: &mut Ledger,
+    ) -> Vec<Diagnostic> {
+        let document = tree.resolved().document();
+        let surface = document.record_key();
+        let key: StreamKey = (surface, laid_node.to_string(), kind);
+        let debounce_ms = if matches!(kind, StreamKind::TextChange) { self.text_change_debounce_ms } else { 0 };
+        if debounce_ms > 0 {
+            let flush_at = now.plus_ms(debounce_ms);
+            self.ready_streams.retain(|k| k != &key);
+            self.pending_streams.insert(
+                key,
+                PendingStream::LiveValue {
+                    laid_node: laid_node.to_string(),
+                    command_id: command_id.to_string(),
+                    flush_at: Some(flush_at),
+                },
+            );
+            return Vec::new();
+        }
+        if self.has_in_flight(&key) {
+            self.pending_streams.insert(
+                key,
+                PendingStream::LiveValue {
+                    laid_node: laid_node.to_string(),
+                    command_id: command_id.to_string(),
+                    flush_at: None,
+                },
+            );
+            return Vec::new();
+        }
+        self.pending_streams.remove(&key);
+        self.ready_streams.retain(|k| k != &key);
+        match self.prepare_live_value(tree, drafts, laid_node, command_id, key) {
+            Ok(prepared) => {
+                self.mint(prepared, now, ids, port, ledger);
+                Vec::new()
+            }
+            Err(diag) => vec![diag],
+        }
+    }
+
+    fn prepare_live_value(
+        &self,
+        tree: &BoundTree,
+        drafts: &Drafts,
+        laid_node: &str,
+        command_id: &str,
+        key: StreamKey,
+    ) -> Result<Prepared, Diagnostic> {
+        let document = tree.resolved().document();
+        let surface = document.record_key();
+        let Some(located) = tree.locate(laid_node) else {
+            return Err(refused(&surface, laid_node, "the node is not in the surface"));
+        };
+        let Some(decl) = document.commands.iter().find(|decl| decl.id == command_id) else {
+            return Err(fault(&surface, Some(laid_node), Code::UndeclaredCommand, "the command is not declared"));
+        };
+        if decl.confirm.is_some() || is_interaction_schema(&decl.payload_schema) {
+            return Err(refused(&surface, laid_node, "command is not a valid live value handler"));
+        }
+        let captured = capture::capture_live(
+            tree,
+            drafts,
+            &surface,
+            &located.prefixes,
+            decl,
+            laid_node,
+            &located.declared,
+            located.node,
+        )
+        .map_err(|node| fault(&surface, Some(&node), Code::CaptureUnavailable, "the captured input has no value to send"))?;
+        Ok(Prepared {
+            surface,
+            provider: document.provider_id.clone(),
+            version: document.version,
+            command: decl.id.clone(),
+            payload: RecordPayload { schema: decl.payload_schema.clone(), bytes: EMPTY_PAYLOAD.to_vec() },
+            captured: captured.inputs,
+            held: Vec::new(),
+            source: located.declared,
+            items: located.items,
+            lane: Lane::LiveValue,
+            stream_key: Some(key),
+            diag_node: Some(laid_node.to_string()),
+            issuing: None,
+            scope: located.prefixes,
+        })
     }
 
     /// Queue a deferred `PointerPhase::Cancel` (e.g. when a modal traps an active interactive press)
@@ -1093,6 +1225,36 @@ impl Commands {
                         Lane::Wheel,
                         Some(key),
                     ) {
+                        Ok(prepared) => self.mint(prepared, now, ids, port, ledger),
+                        Err(diag) => diagnostics.push(diag),
+                    }
+                }
+                PendingStream::LiveValue { laid_node, command_id, flush_at } => {
+                    if let Some(target_t) = flush_at
+                        && target_t > now
+                    {
+                        self.pending_streams.insert(
+                            key,
+                            PendingStream::LiveValue { laid_node, command_id, flush_at: Some(target_t) },
+                        );
+                        continue;
+                    }
+                    let Some(located) = shown_tree.locate(&laid_node) else {
+                        continue;
+                    };
+                    let matches_cmd = match (key.2, located.node) {
+                        (StreamKind::TextChange, Node::TextInput(n)) => {
+                            matches!(&n.on_change, Some(CommandRef::Id(r)) if r.id == command_id)
+                        }
+                        (StreamKind::SliderScrub, Node::Slider(n)) => {
+                            matches!(&n.on_scrub, Some(CommandRef::Id(r)) if r.id == command_id)
+                        }
+                        _ => false,
+                    };
+                    if !matches_cmd {
+                        continue;
+                    }
+                    match self.prepare_live_value(shown_tree, drafts, &laid_node, &command_id, key) {
                         Ok(prepared) => self.mint(prepared, now, ids, port, ledger),
                         Err(diag) => diagnostics.push(diag),
                     }

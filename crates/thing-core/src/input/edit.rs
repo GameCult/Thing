@@ -299,7 +299,7 @@ fn draft_string(drafts: &Drafts, surface: &str, node: &str) -> Option<String> {
     }
 }
 
-pub(crate) fn apply_on_node(tree: &BoundTree, drafts: &mut Drafts, node: &str, op: Op<'_>) {
+pub(crate) fn apply_on_node(tree: &BoundTree, drafts: &mut Drafts, node: &str, op: Op<'_>) -> bool {
     let surface = tree.resolved().document().record_key();
     let text = shown(tree, Some(drafts), node);
     let mut edit = drafts.edit(&surface, node).cloned().unwrap_or_else(|| Edit::at_end(&text));
@@ -314,6 +314,7 @@ pub(crate) fn apply_on_node(tree: &BoundTree, drafts: &mut Drafts, node: &str, o
         _ => None,
     };
     let is_break = matches!(op, Op::Move { .. } | Op::SelectAll);
+    let mut changed = false;
     if let Some(next) = apply(&text, &mut edit, op) {
         let coalesces = matches!((run_kind, edit.history.run), (Some(a), Some(b)) if a == b);
         if !coalesces {
@@ -326,10 +327,12 @@ pub(crate) fn apply_on_node(tree: &BoundTree, drafts: &mut Drafts, node: &str, o
         edit.history.redo.clear();
         edit.history.run = run_kind;
         drafts.set(&surface, node, InputValue::Text(TextValue { value: next }));
+        changed = true;
     } else if is_break {
         edit.history.break_run();
     }
     drafts.set_edit(&surface, node, Some(edit));
+    changed
 }
 
 pub(crate) fn break_run(tree: &BoundTree, drafts: &mut Drafts, node: &str) {
@@ -375,11 +378,11 @@ pub(crate) fn cut(tree: &BoundTree, drafts: &mut Drafts, node: &str) -> Option<S
     Some(copied)
 }
 
-fn step_history(tree: &BoundTree, drafts: &mut Drafts, node: &str, redo: bool) {
+fn step_history(tree: &BoundTree, drafts: &mut Drafts, node: &str, redo: bool) -> bool {
     let surface = tree.resolved().document().record_key();
-    let Some(mut edit) = drafts.edit(&surface, node).cloned() else { return };
+    let Some(mut edit) = drafts.edit(&surface, node).cloned() else { return false };
     let snap = if redo { edit.history.redo.pop_back() } else { edit.history.undo.pop_back() };
-    let Some(snap) = snap else { return };
+    let Some(snap) = snap else { return false };
     let cur_text = shown(tree, Some(drafts), node);
     let cur_snap = Snapshot {
         value: draft_string(drafts, &surface, node),
@@ -399,19 +402,20 @@ fn step_history(tree: &BoundTree, drafts: &mut Drafts, node: &str, redo: bool) {
     edit.goal_x = None;
     edit.history.break_run();
     drafts.set_edit(&surface, node, Some(edit));
+    next_text != cur_text
 }
 
-pub(crate) fn undo(tree: &BoundTree, drafts: &mut Drafts, node: &str) {
-    step_history(tree, drafts, node, false);
+pub(crate) fn undo(tree: &BoundTree, drafts: &mut Drafts, node: &str) -> bool {
+    step_history(tree, drafts, node, false)
 }
 
-pub(crate) fn redo(tree: &BoundTree, drafts: &mut Drafts, node: &str) {
-    step_history(tree, drafts, node, true);
+pub(crate) fn redo(tree: &BoundTree, drafts: &mut Drafts, node: &str) -> bool {
+    step_history(tree, drafts, node, true)
 }
 
-pub(crate) fn insert_text(tree: &BoundTree, drafts: &mut Drafts, node: &str, multiline: bool, raw: &str) {
+pub(crate) fn insert_text(tree: &BoundTree, drafts: &mut Drafts, node: &str, multiline: bool, raw: &str) -> bool {
     let clean = sanitize(raw, multiline);
-    apply_on_node(tree, drafts, node, Op::Insert(&clean));
+    apply_on_node(tree, drafts, node, Op::Insert(&clean))
 }
 
 pub(crate) fn compose(tree: &BoundTree, drafts: &mut Drafts, node: &str, raw: &str, cursor: Option<(u32, u32)>) {
@@ -915,6 +919,8 @@ mod tests {
             hit_mode: thing_contract::HitMode::Auto,
             cursor: thing_contract::CursorIcon::Default,
             states: None,
+            translate: None,
+            z_order: None,
         };
         let doc = SurfaceDocument {
             provider_id: "p.disp".into(),
@@ -933,6 +939,7 @@ mod tests {
                     placeholder: ValString::Const(ValStringConst { value: String::new() }),
                     initial: ValString::Const(ValStringConst { value: "abcd".into() }),
                     submit: CommandRef::Id(CommandIdRef { id: "go".into() }),
+                    on_change: None,
                 })],
                 on_pointer: None,
                 on_wheel: None,
@@ -1157,6 +1164,8 @@ mod tests {
             hit_mode: thing_contract::HitMode::Auto,
             cursor: thing_contract::CursorIcon::Default,
             states: None,
+            translate: None,
+            z_order: None,
         };
         let doc = SurfaceDocument {
             provider_id: "p.hist".into(),
@@ -1175,6 +1184,7 @@ mod tests {
                     placeholder: ValString::Const(ValStringConst { value: String::new() }),
                     initial: ValString::Const(ValStringConst { value: initial.into() }),
                     submit: CommandRef::Id(CommandIdRef { id: "go".into() }),
+                    on_change: None,
                 })],
                 on_pointer: None,
                 on_wheel: None,

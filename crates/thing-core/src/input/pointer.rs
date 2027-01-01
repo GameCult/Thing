@@ -4,7 +4,7 @@
 
 use thing_contract::{
     BoolValue, ChoiceValue, CommandRef, HitMode, InputValue, KeyModifiers, Node, NumberValue,
-    PointerEventPayload, PointerPhase, SliderNode,
+    PointerEventPayload, PointerPhase, SliderNode, TextInputNode,
 };
 
 use super::chooser;
@@ -17,8 +17,8 @@ use super::keys;
 use super::session::{SessionKind, SessionOverlay};
 use crate::bind::{Bound, BoundTree, Field, common};
 use crate::command::{
-    Activation, ActivationKind, Commands, QueuedCancel, compute_local_coords, fin, node_on_pointer, node_on_wheel,
-    sanitize_surface_coords,
+    Activation, ActivationKind, Commands, QueuedCancel, StreamKind, compute_local_coords, fin, node_on_pointer,
+    node_on_wheel, sanitize_surface_coords,
 };
 use crate::diagnostic::{Code, Diagnostic};
 use crate::layout::{LaidNode, LaidTree, Measure, Rect};
@@ -176,6 +176,52 @@ fn slider_value(slider: &SliderNode, rect: Rect, x: f32) -> Option<f64> {
     let along = f64::from((x - rect.x) / rect.w);
     let raw = min + along * (max - min);
     snap_slider(slider, raw)
+}
+
+pub(super) fn notify_text_change(
+    node: &str,
+    input: &TextInputNode,
+    seen: &Seen<'_>,
+    owners: &mut Owners<'_>,
+    now: Timestamp,
+) -> Vec<Diagnostic> {
+    let Some(CommandRef::Id(cmd)) = &input.on_change else {
+        return Vec::new();
+    };
+    owners.commands.activate_live_value(
+        node,
+        &cmd.id,
+        StreamKind::TextChange,
+        seen.tree,
+        owners.drafts,
+        now,
+        owners.ids,
+        owners.port,
+        owners.ledger,
+    )
+}
+
+fn notify_slider_scrub(
+    node: &str,
+    slider: &SliderNode,
+    seen: &Seen<'_>,
+    owners: &mut Owners<'_>,
+    now: Timestamp,
+) -> Vec<Diagnostic> {
+    let Some(CommandRef::Id(cmd)) = &slider.on_scrub else {
+        return Vec::new();
+    };
+    owners.commands.activate_live_value(
+        node,
+        &cmd.id,
+        StreamKind::SliderScrub,
+        seen.tree,
+        owners.drafts,
+        now,
+        owners.ids,
+        owners.port,
+        owners.ledger,
+    )
 }
 
 pub(super) fn toggle_activation(tree: &BoundTree, drafts: &Drafts, node: String) -> Activation {
@@ -339,7 +385,14 @@ impl Input {
                     commands.drop_pending_move(surface, &node);
                 }
             }
-            Some(Press::Drag { .. } | Press::Select { .. } | Press::SessionRow(_)) => {
+            Some(Press::Drag { node, .. }) => {
+                let node = node.clone();
+                self.pointer.press = None;
+                if let Some(surface) = surface {
+                    commands.drop_pending_live(surface, &node, StreamKind::SliderScrub);
+                }
+            }
+            Some(Press::Select { .. } | Press::SessionRow(_)) => {
                 self.pointer.press = None;
             }
             _ => {}
@@ -473,6 +526,7 @@ impl Input {
             Some(Press::Drag { node, prior }) => {
                 if let Some(surface) = surface {
                     drafts.restore(surface, &node, prior);
+                    commands.drop_pending_live(surface, &node, StreamKind::SliderScrub);
                 }
             }
             Some(Press::Pointer { node, .. }) => {
@@ -492,6 +546,7 @@ impl Input {
         match self.pointer.press.take() {
             Some(Press::Drag { node, prior }) => {
                 owners.drafts.restore(&surface, &node, prior);
+                owners.commands.drop_pending_live(&surface, &node, StreamKind::SliderScrub);
                 Vec::new()
             }
             Some(Press::Pointer { node, command, last_payload, .. }) => {
@@ -614,7 +669,7 @@ impl Input {
             }
             InputEvent::Text(text) => {
                 if owners.commands.confirming().is_none() {
-                    self.text(text, seen, owners);
+                    return self.text(text, seen, owners, now);
                 }
             }
             InputEvent::Compose { text, cursor } => {
@@ -626,11 +681,14 @@ impl Input {
         Vec::new()
     }
 
-    fn text(&self, text: &str, seen: &Seen<'_>, owners: &mut Owners<'_>) {
-        let Some(focused) = self.focus.node() else { return };
+    fn text(&self, text: &str, seen: &Seen<'_>, owners: &mut Owners<'_>, now: Timestamp) -> Vec<Diagnostic> {
+        let Some(focused) = self.focus.node() else { return Vec::new() };
         let index = seen.tree.index();
-        let Some(Node::TextInput(input)) = index.get(focused).copied() else { return };
-        edit::insert_text(seen.tree, owners.drafts, focused, input.multiline, text);
+        let Some(Node::TextInput(input)) = index.get(focused).copied() else { return Vec::new() };
+        if edit::insert_text(seen.tree, owners.drafts, focused, input.multiline, text) {
+            return notify_text_change(focused, input, seen, owners, now);
+        }
+        Vec::new()
     }
 
     fn compose(&self, text: &str, cursor: Option<(u32, u32)>, seen: &Seen<'_>, owners: &mut Owners<'_>) {
@@ -774,7 +832,12 @@ impl Input {
                                 return None;
                             }
                             let prior = owners.drafts.get(surface, &hit.node).cloned();
-                            owners.drafts.set(surface, &hit.node, InputValue::Number(NumberValue { value: fin(value) }));
+                            let next_val = InputValue::Number(NumberValue { value: fin(value) });
+                            let changed = prior.as_ref() != Some(&next_val);
+                            owners.drafts.set(surface, &hit.node, next_val);
+                            if changed {
+                                said.extend(notify_slider_scrub(&hit.node, slider, seen, owners, now));
+                            }
                             Some(Press::Drag { node: hit.node, prior })
                         })
                     }
@@ -881,7 +944,12 @@ impl Input {
                     return vec![held];
                 }
                 if let Some(value) = placed_rect(seen.rendered, node).and_then(|rect| slider_value(slider, rect, at.0)) {
-                    owners.drafts.set(surface, node, InputValue::Number(NumberValue { value: fin(value) }));
+                    let next_val = InputValue::Number(NumberValue { value: fin(value) });
+                    let changed = owners.drafts.get(surface, node) != Some(&next_val);
+                    owners.drafts.set(surface, node, next_val);
+                    if changed {
+                        return notify_slider_scrub(node, slider, seen, owners, now);
+                    }
                 }
             }
             Some(Press::Select { node, anchor }) => {

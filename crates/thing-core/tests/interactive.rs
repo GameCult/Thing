@@ -104,6 +104,7 @@ fn text_input(id: &str, initial: &str, cmd: &str) -> Node {
         placeholder: lit_text(""),
         initial: lit_text(initial),
         submit: command(cmd),
+        on_change: None,
     })
 }
 
@@ -115,6 +116,7 @@ fn slider(id: &str, cmd: &str) -> Node {
         step: non_neg(10.0),
         value: lit_number(50.0),
         commit: command(cmd),
+        on_scrub: None,
     })
 }
 

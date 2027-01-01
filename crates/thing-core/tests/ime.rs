@@ -122,6 +122,7 @@ fn single_input_doc(id: &str, initial: &str, multiline: bool) -> SurfaceDocument
         placeholder: lit_text(""),
         initial: lit_text(initial),
         submit: command("go"),
+        on_change: None,
     });
     surface(indented("root", vec![ti]), vec![decl("go", &[id])])
 }
@@ -204,6 +205,7 @@ fn drag_selects_and_reveals_past_bounds_and_shift_click_extends() {
         placeholder: lit_text(""),
         initial: lit_text(text),
         submit: command("go"),
+        on_change: None,
     });
     let mut box_node = column("wrap", Some((100.0, 48.0)), Overflow::Visible, vec![ti]);
     if let Node::Box(b) = &mut box_node {
@@ -253,6 +255,7 @@ fn press_on_border_padding_places_at_nearest_end_ends_compose_and_respects_selec
         placeholder: lit_text(""),
         initial: lit_text("hello"),
         submit: command("go"),
+        on_change: None,
     });
     let choice = Node::Select(SelectNode {
         common: common("choice"),
@@ -318,6 +321,7 @@ fn ime_request_lifecycle_and_none_cases() {
                     placeholder: lit_text("type here"),
                     initial: lit_text(""),
                     submit: command("go"),
+                    on_change: None,
                 }),
                 button("btn", "go", 120.0, 40.0),
             ],
@@ -505,6 +509,7 @@ fn scrolled_single_and_multiline_click_and_ime_caret_parity() {
             placeholder: lit_text(""),
             initial: lit_text(long),
             submit: command("go"),
+            on_change: None,
         }),
     ]);
     if let Node::Box(b) = &mut box_node {
@@ -528,6 +533,7 @@ fn scrolled_single_and_multiline_click_and_ime_caret_parity() {
         placeholder: lit_text(""),
         initial: lit_text(lines_text),
         submit: command("go"),
+        on_change: None,
     });
     let doc2 = surface(
         indented("root", vec![fixed("spacer", 120.0, 100.0), ti2]),
@@ -622,6 +628,7 @@ fn press_select_drops_on_modal_trap_tab_departure_and_node_kind_change_or_remova
             placeholder: lit_text(""),
             initial: lit_text("abcdefghij"),
             submit: command("go"),
+            on_change: None,
         })
     };
     let doc = surface(
@@ -750,6 +757,7 @@ fn ime_suppressed_when_clipped_by_ancestor_scroller_or_clip_and_restored_on_scro
         placeholder: lit_text(""),
         initial: lit_text("hello"),
         submit: command("go"),
+        on_change: None,
     });
     let pane = column(
         "pane",
@@ -805,6 +813,7 @@ fn ime_suppressed_when_clipped_by_ancestor_scroller_or_clip_and_restored_on_scro
         placeholder: lit_text(""),
         initial: lit_text("L0\nL1\nL2\nL3"),
         submit: command("go"),
+        on_change: None,
     });
     let mut root_y = column("root", None, Overflow::Visible, vec![column("clip_box", Some((160.0, 200.0)), Overflow::Clip, vec![multi.clone()])]);
     if let Node::Box(b) = &mut root_y {
@@ -842,6 +851,7 @@ fn ime_suppressed_when_clipped_by_ancestor_scroller_or_clip_and_restored_on_scro
         placeholder: lit_text(""),
         initial: lit_text("0123456789ABCDEF"),
         submit: command("go"),
+        on_change: None,
     });
     let mut wide_wrap_probe = column("wide-wrap", Some((160.0, 48.0)), Overflow::Visible, vec![wide.clone()]);
     if let Node::Box(b) = &mut wide_wrap_probe {

@@ -29,6 +29,9 @@ pub struct Config {
     /// How long a coalesced stream invocation (`PointerMove` or `Wheel`) waits before timing out and
     /// unblocking the next pending sample.
     pub stream_timeout_ms: u32,
+    /// Debounce window (in ms) for `TextInputNode.on_change` live-value callbacks (`0` disables
+    /// debouncing and relies purely on in-flight coalescing).
+    pub text_change_debounce_ms: u32,
     /// The kind of host core runs in (`renderer.web`, `renderer.native`), written to every invocation. It
     /// is never a caller identity: core has no identity to write, the transport sets it.
     pub client: String,
@@ -40,6 +43,7 @@ impl Config {
             limits: Limits::default(),
             invocation_timeout_ms: 15_000,
             stream_timeout_ms: 500,
+            text_change_debounce_ms: 0,
             client: client.into(),
         }
     }
@@ -108,6 +112,7 @@ pub struct Core {
     last_scale: f32,
     last_session: Option<SessionOverlay>,
     layout_dirty: bool,
+    reconcile_dirty: bool,
     layout_count: u64,
     /// Whether the most recent `draw` actually rendered commands (false on `LayoutError::Frame`,
     /// where `last` is still kept as fallback for a subsequent `LayoutError::OutOfRange`).
@@ -118,6 +123,8 @@ impl Core {
     pub fn new(config: Config, mut measure: Box<dyn Measure>) -> Self {
         let theme = Theme::std();
         measure.set_theme(&theme);
+        let mut commands = Commands::new(config.client, config.invocation_timeout_ms, config.stream_timeout_ms);
+        commands.set_text_change_debounce_ms(config.text_change_debounce_ms);
         Self {
             measure,
             resolver: Resolver::new(config.limits.clone()),
@@ -125,7 +132,7 @@ impl Core {
             ledger: Ledger::new(),
             scroll: ScrollOffsets::default(),
             theme,
-            commands: Commands::new(config.client, config.invocation_timeout_ms, config.stream_timeout_ms),
+            commands,
             drafts: Drafts::new(),
             input: Input::new(),
             notes: Vec::new(),
@@ -137,6 +144,7 @@ impl Core {
             last_scale: 1.0,
             last_session: None,
             layout_dirty: true,
+            reconcile_dirty: true,
             layout_count: 0,
             last_drawn: false,
         }
@@ -343,10 +351,13 @@ impl Core {
             }
             let applied = self.binder.apply(change, port, &mut self.ledger);
             rebound |= !applied.dirty.is_empty();
-            if let Some(shown) = &self.shown
-                && applied.dirty.contains_key(shown.key.as_str())
-            {
-                self.layout_dirty = true;
+            if let Some(shown) = &self.shown {
+                if applied.needs_layout.contains(shown.key.as_str()) {
+                    self.layout_dirty = true;
+                }
+                if applied.dirty.contains_key(shown.key.as_str()) {
+                    self.reconcile_dirty = true;
+                }
             }
             diagnostics.extend(applied.diagnostics);
             let binder = &self.binder;
@@ -605,7 +616,7 @@ impl Core {
             }
         } else {
             let (drawn_tree, laid, _) = self.last.take().expect("last is Some when !need_layout");
-            if self.input.needs_reconcile() {
+            if self.reconcile_dirty || self.input.needs_reconcile() {
                 let candidate = drawn_tree.as_ref().unwrap_or(bound);
                 self.input.reconcile(candidate, &laid, &mut self.scroll, &mut self.drafts, &mut self.commands);
             }
@@ -662,6 +673,7 @@ impl Core {
         self.last_scale = scale;
         self.last_session = self.input.session().cloned();
         self.layout_dirty = false;
+        self.reconcile_dirty = false;
         self.last_drawn = true;
         (ir, ime, true)
     }
@@ -795,6 +807,8 @@ mod tests {
                 hit_mode: thing_contract::HitMode::Auto,
                 cursor: CursorIcon::Default,
                 states: None,
+                translate: None,
+                z_order: None,
             },
             options: OptionList::Literal(LiteralOptions {
                 options: vec![
@@ -951,6 +965,8 @@ mod tests {
                 hit_mode: thing_contract::HitMode::Auto,
                 cursor: CursorIcon::Default,
                 states: None,
+                translate: None,
+                z_order: None,
             },
             anchor: Anchor::Viewport,
             modal: true,
@@ -1022,6 +1038,8 @@ mod tests {
                 hit_mode: thing_contract::HitMode::Auto,
                 cursor: CursorIcon::Default,
                 states: None,
+                translate: None,
+                z_order: None,
             },
             anchor: Anchor::Viewport,
             modal: true,
@@ -1035,6 +1053,7 @@ mod tests {
             placeholder: lit_text(""),
             initial: lit_text("hello"),
             submit: command("other"),
+            on_change: None,
         });
         let doc_a = doc(
             "unit-a",

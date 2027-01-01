@@ -69,6 +69,14 @@ fn control_command_ref(node: &Node) -> Option<&CommandRef> {
     }
 }
 
+fn live_command_ref(node: &Node) -> Option<(&'static str, &CommandRef)> {
+    match node {
+        Node::TextInput(n) => n.on_change.as_ref().map(|c| ("on_change", c)),
+        Node::Slider(n) => n.on_scrub.as_ref().map(|c| ("on_scrub", c)),
+        _ => None,
+    }
+}
+
 /// Nodes in the subtree, the node itself included.
 pub(super) fn size(node: &Node) -> usize {
     super::grow(|| 1 + children(node).iter().map(size).sum::<usize>())
@@ -203,6 +211,28 @@ pub(super) fn check(
                     decl.payload_schema,
                 ),
             ));
+        }
+        if let Some((slot, CommandRef::Id(cmd))) = live_command_ref(node)
+            && let Some(decl) = decls.get(cmd.id.as_str())
+        {
+            if decl.confirm.is_some() {
+                found.push(fault(
+                    Code::InvalidInteraction,
+                    node_id,
+                    format!("{slot} command '{}' must not declare confirm", cmd.id),
+                ));
+            }
+            if is_interaction_schema(&decl.payload_schema) {
+                found.push(fault(
+                    Code::InvalidInteraction,
+                    node_id,
+                    format!(
+                        "{slot} command '{}' must not use interaction payload schema '{}'",
+                        cmd.id,
+                        decl.payload_schema,
+                    ),
+                ));
+            }
         }
         let child_ignored = in_ignored
             || (!matches!(node, Node::Repeat(_)) && common(node).is_some_and(|c| c.hit_mode == HitMode::Ignore));

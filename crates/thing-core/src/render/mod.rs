@@ -116,13 +116,15 @@ impl<'a> Session<'a> {
 
 /// A laid node as it is on screen. `rect` is the scrolled border box in logical px (cells);
 /// `visible` is `rect` cut by the clips open around it, `None` when nothing of it shows;
-/// `content` is a laid control's logical content box (`None` for non-controls and Slider).
+/// `content` is a laid control's logical content box (`None` for non-controls and Slider);
+/// `laid_index` is this node's index in `LaidTree.nodes`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Placed {
     pub id: String,
     pub rect: Rect,
     pub visible: Option<Rect>,
     pub content: Option<Rect>,
+    pub laid_index: usize,
 }
 
 /// The frame: IR in paint order, `placed` in the same order, and the diagnostics of the
@@ -166,6 +168,7 @@ pub fn render(tree: &BoundTree, laid: &LaidTree, input: &RenderInput, text: &mut
     for (i, node) in laid.nodes.iter().enumerate() {
         ids.entry(&node.id).or_insert(i);
     }
+    let count = laid.nodes.len();
     let mut painter = Painter {
         tree,
         laid,
@@ -173,16 +176,18 @@ pub fn render(tree: &BoundTree, laid: &LaidTree, input: &RenderInput, text: &mut
         nodes,
         ids,
         k,
-        shift: Vec::with_capacity(laid.nodes.len()),
-        inner: Vec::with_capacity(laid.nodes.len()),
-        effective_opacity: Vec::with_capacity(laid.nodes.len()),
-        inherited_text_color: Vec::with_capacity(laid.nodes.len()),
-        pushed: vec![(false, false, false); laid.nodes.len()],
+        shift: vec![(0.0, 0.0); count],
+        node_shift: vec![(0.0, 0.0); count],
+        inner: vec![(0.0, 0.0); count],
+        effective_opacity: vec![1.0; count],
+        inherited_text_color: vec![None; count],
+        pushed: vec![(false, false, false); count],
         stack: Vec::new(),
         clips: Vec::new(),
-        out: Rendered { ir: RenderIr::default(), placed: Vec::new(), diagnostics: laid.diagnostics.clone() },
+        out: Rendered { ir: RenderIr::default(), placed: Vec::with_capacity(count), diagnostics: laid.diagnostics.clone() },
     };
-    for i in 0..laid.nodes.len() {
+    let paint_order = painter.build_paint_order();
+    for i in paint_order {
         painter.enter(i, text);
     }
     while let Some(top) = painter.stack.pop() {
@@ -211,9 +216,10 @@ struct Painter<'a> {
     nodes: HashMap<&'a String, &'a Node>,
     ids: HashMap<&'a String, usize>,
     k: f32,
-    /// Per laid node so far: the device translation it is drawn under, and the one its children
-    /// are drawn under (that minus its own clamped offset).
+    /// Per laid node (indexed by `laid_idx`): the inherited device translation, the node's own
+    /// translated shift (`shift + translate`), and the child shift (`node_shift - scroll`).
     shift: Vec<(f32, f32)>,
+    node_shift: Vec<(f32, f32)>,
     inner: Vec<(f32, f32)>,
     /// Per laid node so far: effective composed opacity in [0.0, 1.0].
     effective_opacity: Vec<f32>,
@@ -1011,6 +1017,98 @@ impl<'a> Painter<'a> {
         out
     }
 
+    fn resolve_z_order(&mut self, id: &str, node: Option<&'a Node>) -> f64 {
+        let Some(z) = node.and_then(common).and_then(|c| c.z_order.as_ref()) else {
+            return 0.0;
+        };
+        match self.tree.resolve_z_order(id, z) {
+            ResolvedVal::Missing => 0.0,
+            ResolvedVal::Value(v) => {
+                if v.is_finite() {
+                    if v == 0.0 { 0.0 } else { v }
+                } else {
+                    self.style_invalid(id, "z_order");
+                    0.0
+                }
+            }
+        }
+    }
+
+    fn resolve_translate(&mut self, id: &str, tr: &thing_contract::TranslateVal) -> (f32, f32) {
+        let (rx, ry) = self.tree.resolve_translate(id, tr);
+        let mut invalid = false;
+        let mut axis = |v: ResolvedVal<f64>| -> f32 {
+            match v {
+                ResolvedVal::Missing => 0.0,
+                ResolvedVal::Value(d) => {
+                    let f = d as f32;
+                    let px = f * self.k;
+                    if d.is_finite() && f.is_finite() && px.is_finite() {
+                        if px == 0.0 { 0.0 } else { px }
+                    } else {
+                        invalid = true;
+                        0.0
+                    }
+                }
+            }
+        };
+        let x = axis(rx);
+        let y = axis(ry);
+        if invalid {
+            self.style_invalid(id, "translate");
+        }
+        (x, y)
+    }
+
+    /// Build paint order as a pre-order DFS over `LaidTree`, stably sorting siblings sharing the
+    /// same parent by `(z_order, laid_index)`. Top-level roots (`parent: None`, i.e. document root
+    /// and overlays) keep their original order and never cross modal boundaries.
+    fn build_paint_order(&mut self) -> Vec<usize> {
+        let count = self.laid.nodes.len();
+        let mut roots = Vec::new();
+        let mut children_of = vec![Vec::new(); count];
+        for (idx, laid_node) in self.laid.nodes.iter().enumerate() {
+            match laid_node.parent {
+                None => roots.push(idx),
+                Some(p) => children_of[p as usize].push(idx),
+            }
+        }
+        for kids in &mut children_of {
+            if kids.len() > 1
+                && kids.iter().any(|&idx| {
+                    self.nodes
+                        .get(&self.laid.nodes[idx].id)
+                        .copied()
+                        .and_then(common)
+                        .is_some_and(|c| c.z_order.is_some())
+                })
+            {
+                let mut keyed: Vec<(usize, f64)> = kids
+                    .iter()
+                    .map(|&idx| {
+                        let id = &self.laid.nodes[idx].id;
+                        let node = self.nodes.get(id).copied();
+                        let z = self.resolve_z_order(id, node);
+                        (idx, z)
+                    })
+                    .collect();
+                keyed.sort_by(|&(a, za), &(b, zb)| za.total_cmp(&zb).then_with(|| a.cmp(&b)));
+                for (dst, (idx, _)) in kids.iter_mut().zip(keyed) {
+                    *dst = idx;
+                }
+            }
+        }
+        let mut order = Vec::with_capacity(count);
+        let mut dfs: Vec<usize> = roots.into_iter().rev().collect();
+        while let Some(idx) = dfs.pop() {
+            order.push(idx);
+            for &child in children_of[idx].iter().rev() {
+                dfs.push(child);
+            }
+        }
+        order
+    }
+
     fn enter(&mut self, i: usize, text: &mut dyn Measure) {
         let tree = self.laid;
         let laid = &tree.nodes[i];
@@ -1025,19 +1123,25 @@ impl<'a> Painter<'a> {
         let node = self.nodes.get(&laid.id).copied();
         let shift = match (parent, node) {
             (Some(p), _) => self.inner[p],
-            // An overlay root is carried by what its anchor is carried by, never by the anchor's own scroll.
+            // An overlay root is carried by what its anchor is carried by (including translate), never by the anchor's own scroll.
             (None, Some(Node::Overlay(o))) => match &o.anchor {
                 Anchor::Node(anchor) => match self.ids.get(&anchor.node) {
-                    Some(&a) if a < i => self.shift[a],
+                    Some(&a) if a < i => self.node_shift[a],
                     _ => (0.0, 0.0),
                 },
                 Anchor::Viewport => (0.0, 0.0),
             },
             (None, _) => (0.0, 0.0),
         };
+        let tr = node
+            .and_then(common)
+            .and_then(|c| c.translate.as_ref())
+            .map_or((0.0, 0.0), |tr| self.resolve_translate(&laid.id, tr));
+        let node_shift = (shift.0 + tr.0, shift.1 + tr.1);
         let own = self.input.scroll.of(laid);
-        self.shift.push(shift);
-        self.inner.push((shift.0 - own.0, shift.1 - own.1));
+        self.shift[i] = shift;
+        self.node_shift[i] = node_shift;
+        self.inner[i] = (node_shift.0 - own.0, node_shift.1 - own.1);
 
         let merged = self.merged_override(&laid.id, node);
         let parent_opacity = parent.map_or(1.0, |p| self.effective_opacity[p]);
@@ -1048,7 +1152,7 @@ impl<'a> Painter<'a> {
                 .map_or(1.0, |c| self.resolve_own_opacity(&laid.id, &c.opacity)),
         };
         let effective = (parent_opacity * own_opacity).clamp(0.0, 1.0);
-        self.effective_opacity.push(effective);
+        self.effective_opacity[i] = effective;
 
         let base_inherited = match (parent, node) {
             (_, Some(Node::Overlay(_) | Node::Button(_) | Node::TextInput(_) | Node::Select(_))) | (None, _) => None,
@@ -1058,12 +1162,12 @@ impl<'a> Painter<'a> {
             Some(c) => Some(self.static_color(&laid.id, c)),
             None => base_inherited,
         };
-        self.inherited_text_color.push(node_text_color);
+        self.inherited_text_color[i] = node_text_color;
 
-        let rect = self.logical(laid.rect, shift);
+        let rect = self.logical(laid.rect, node_shift);
         let visible = self.clips.iter().try_fold(rect, |seen, clip| meet(seen, *clip));
-        let control = laid.control.map(|c| LaidControl { content: self.logical(c.content, shift) });
-        self.out.placed.push(Placed { id: laid.id.clone(), rect, visible, content: control.map(|c| c.content) });
+        let control = laid.control.map(|c| LaidControl { content: self.logical(c.content, node_shift) });
+        self.out.placed.push(Placed { id: laid.id.clone(), rect, visible, content: control.map(|c| c.content), laid_index: i });
         self.stack.push(i);
         let Some(node) = node else { return };
 
@@ -1071,7 +1175,7 @@ impl<'a> Painter<'a> {
             // Effective opacity 0.0 skips drawing the node and its descendants, while still
             // tracking clip boxes on `self.clips` so `Placed::visible` stays accurate for hit.rs.
             if let (Some(padding), Node::Box(_)) = (laid.clip, node) {
-                let clip = self.logical(padding, shift);
+                let clip = self.logical(padding, node_shift);
                 self.clips.push(clip);
                 self.pushed[i] = (false, true, false);
             }
@@ -1101,7 +1205,7 @@ impl<'a> Painter<'a> {
         // Focus ring: after its own paint (and mark ring), before its children and own clip.
         if self.input.session.focus.is_some_and(|focus| focus.visible && focus.window && &focus.node == &&laid.id) {
             let ring = match (laid.max_scroll, laid.clip) {
-                (Some(_), Some(padding)) => self.logical(padding, shift),
+                (Some(_), Some(padding)) => self.logical(padding, node_shift),
                 _ => rect,
             };
             let color = self.named(&laid.id, "thing.focus");
@@ -1115,7 +1219,7 @@ impl<'a> Painter<'a> {
             });
         }
         let (clip_pushed, ir_clip_pushed) = if let (Some(padding), Node::Box(_)) = (laid.clip, node) {
-            let clip = self.logical(padding, shift);
+            let clip = self.logical(padding, node_shift);
             let radii = box_radii.unwrap_or(CornerRadii::ZERO).inset(box_border_width);
             self.out.ir.push_op(RenderOp::ClipPush { rect: clip, radii });
             self.clips.push(clip);
@@ -1350,7 +1454,7 @@ impl<'a> Painter<'a> {
             if let (Some(padding), Some(max)) = (node.clip, node.max_scroll) {
                 let offset = self.input.scroll.of(node);
                 let thickness = self.input.theme.scrollbar.max(0.0) * self.k;
-                let shift = self.shift[i];
+                let shift = self.node_shift[i];
                 let thumb = self.named(&node.id, "thing.scrollbar.thumb");
                 if max.1 > 0.0 && padding.w > 0.0 && padding.h > 0.0 {
                     let (y, h) = thumb_span(padding.y, padding.h, max.1, offset.1);
@@ -1458,6 +1562,8 @@ mod tests {
                     hit_mode: HitMode::Auto,
                     cursor: CursorIcon::Default,
                     states: None,
+                    translate: None,
+                    z_order: None,
                 },
                 content: thing_contract::ValString::Const(thing_contract::ValStringConst { value: "x".into() }),
                 style_token: "body".into(),

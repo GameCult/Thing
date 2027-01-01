@@ -396,6 +396,7 @@ fn scrollable_chooser_reveals_highlight_on_keys_and_alt_down_does_not_leak() {
         step: non_neg(10.0),
         value: lit_number(0.0),
         commit: command("set"),
+        on_scrub: None,
     });
     let doc = surface(
         column(

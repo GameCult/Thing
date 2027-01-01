@@ -122,7 +122,7 @@ pub fn indented(id: &str, children: Vec<Node>) -> Node {
 }
 
 pub fn controls_surface() -> SurfaceDocument {
-    let slider = Node::Slider(SliderNode { common: common("level"), min: fin(0.0), max: fin(100.0), step: non_neg(10.0), value: lit_number(0.0), commit: command("set") });
+    let slider = Node::Slider(SliderNode { common: common("level"), min: fin(0.0), max: fin(100.0), step: non_neg(10.0), value: lit_number(0.0), commit: command("set"), on_scrub: None });
     let toggle = Node::Toggle(ToggleNode { common: common("flag"), checked: lit_bool(false), on_change: command("flip") });
     surface(
         indented("root", vec![button("a", "go", 160.0, 48.0), button("b", "go", 160.0, 48.0), toggle, slider]),
@@ -167,7 +167,7 @@ pub fn nonmodal_surface(anchor: Anchor) -> SurfaceDocument {
 // ----- the cases the mutants found open -----
 
 pub fn lone_slider(min: f64, max: f64, step: f64) -> SurfaceDocument {
-    let slider = Node::Slider(SliderNode { common: common("level"), min: fin(min), max: fin(max), step: non_neg(step), value: lit_number(min), commit: command("set") });
+    let slider = Node::Slider(SliderNode { common: common("level"), min: fin(min), max: fin(max), step: non_neg(step), value: lit_number(min), commit: command("set"), on_scrub: None });
     surface(indented("root", vec![slider]), vec![decl("set", &["level"])])
 }
 
@@ -196,6 +196,7 @@ pub fn fields() -> (Node, Node) {
         placeholder: lit_text(""),
         initial: lit_text("x"),
         submit: command("go"),
+        on_change: None,
     });
     let select = Node::Select(SelectNode {
         common: common("choice"),

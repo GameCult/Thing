@@ -162,6 +162,7 @@ fn text_input(id: &str, initial: &str, multiline: bool, input_kind: InputKind) -
         placeholder: lit_text(""),
         initial: lit_text(initial),
         submit: command("go"),
+        on_change: None,
     })
 }
 

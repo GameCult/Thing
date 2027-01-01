@@ -16,7 +16,7 @@ pub(crate) use walk::common;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use thing_contract::{AssetEntry, Bind, ColorVal, Opacity, Rgba, SelectOption, ValFiniteF64, ValOpacity};
+use thing_contract::{AssetEntry, Bind, ColorVal, Opacity, Rgba, SelectOption, TranslateVal, ValFiniteF64, ValOpacity};
 
 use crate::diagnostic::{Code, Diagnostic};
 use crate::port::{Address, Change, Interest, Ledger, StatePort};
@@ -42,6 +42,9 @@ pub enum Field {
     Options,
     Series,
     Asset,
+    TranslateX,
+    TranslateY,
+    ZOrder,
 }
 
 impl Field {
@@ -63,7 +66,22 @@ impl Field {
             Field::Options => "options",
             Field::Series => "series",
             Field::Asset => "asset",
+            Field::TranslateX => "translate.x",
+            Field::TranslateY => "translate.y",
+            Field::ZOrder => "z_order",
         }
+    }
+
+    pub(crate) fn needs_layout(self) -> bool {
+        matches!(
+            self,
+            Field::Visible
+                | Field::Content
+                | Field::Placeholder
+                | Field::Initial
+                | Field::Selected
+                | Field::Asset
+        )
     }
 }
 
@@ -174,6 +192,37 @@ impl BoundTree {
         }
     }
 
+    pub(crate) fn resolve_translate(&self, node: &str, tr: &TranslateVal) -> (ResolvedVal<f64>, ResolvedVal<f64>) {
+        let x = match &tr.x {
+            ValFiniteF64::Const(c) => ResolvedVal::Value(c.value.get()),
+            ValFiniteF64::Bind(_) => match self.value(node, Field::TranslateX) {
+                Some(Bound::Number(n)) => ResolvedVal::Value(*n),
+                _ => ResolvedVal::Missing,
+            },
+            ValFiniteF64::Param(_) => ResolvedVal::Missing,
+        };
+        let y = match &tr.y {
+            ValFiniteF64::Const(c) => ResolvedVal::Value(c.value.get()),
+            ValFiniteF64::Bind(_) => match self.value(node, Field::TranslateY) {
+                Some(Bound::Number(n)) => ResolvedVal::Value(*n),
+                _ => ResolvedVal::Missing,
+            },
+            ValFiniteF64::Param(_) => ResolvedVal::Missing,
+        };
+        (x, y)
+    }
+
+    pub(crate) fn resolve_z_order(&self, node: &str, z: &ValFiniteF64) -> ResolvedVal<f64> {
+        match z {
+            ValFiniteF64::Const(c) => ResolvedVal::Value(c.value.get()),
+            ValFiniteF64::Bind(_) => match self.value(node, Field::ZOrder) {
+                Some(Bound::Number(n)) => ResolvedVal::Value(*n),
+                _ => ResolvedVal::Missing,
+            },
+            ValFiniteF64::Param(_) => ResolvedVal::Missing,
+        }
+    }
+
     pub(crate) fn resolve_color<'a>(&self, node: &str, color: &'a ColorVal) -> Result<ResolvedColor, &'a str> {
         match color {
             ColorVal::Token(token) => Err(&token.name),
@@ -268,11 +317,12 @@ impl BoundTree {
 }
 
 /// What one bind or apply changed: per surface key, the node ids whose value changed (appeared,
-/// vanished or differed) or whose Repeat instance set changed; and the diagnostics of sites that
-/// entered an error or changed error code.
+/// vanished or differed) or whose Repeat instance set changed; which surfaces need a layout pass;
+/// and the diagnostics of sites that entered an error or changed error code.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Applied {
     pub dirty: BTreeMap<String, Vec<String>>,
+    pub needs_layout: HashSet<String>,
     pub diagnostics: Vec<Diagnostic>,
 }
 
@@ -280,6 +330,7 @@ pub struct Applied {
 struct Owned {
     values: Vec<(String, Field)>,
     reactive: Vec<(String, Want, Bind)>,
+    reactive_layout: HashSet<(String, Want, Bind)>,
     repeats: Vec<String>,
     text_overrides: Vec<String>,
     ids: Vec<String>,
@@ -327,10 +378,10 @@ impl Surface {
         port: &mut dyn StatePort,
         ledger: &mut Ledger,
         only: Option<&HashSet<Unit>>,
-    ) -> (Vec<String>, Vec<Diagnostic>) {
+    ) -> (Vec<String>, bool, Vec<Diagnostic>) {
         let before = self.interests();
         let mut old_values: HashMap<(String, Field), Bound> = HashMap::new();
-        let mut old_reactive: HashMap<(String, Want, Bind), Bound> = HashMap::new();
+        let mut old_reactive: HashMap<(String, Want, Bind), (Bound, bool)> = HashMap::new();
         let mut old_keys: HashMap<String, Vec<String>> = HashMap::new();
         let mut old_errors: HashMap<String, Code> = HashMap::new();
         let retired: Vec<Unit> = match only {
@@ -345,8 +396,9 @@ impl Surface {
                 }
             }
             for key in owned.reactive {
+                let r_nl = owned.reactive_layout.contains(&key);
                 if let Some(bound) = self.bound.reactive.remove(&key) {
-                    old_reactive.insert(key, bound);
+                    old_reactive.insert(key, (bound, r_nl));
                 }
             }
             for repeat in owned.repeats {
@@ -374,6 +426,7 @@ impl Surface {
 
         let mut diagnostics = Vec::new();
         let mut dirty: Vec<String> = Vec::new();
+        let mut needs_layout = false;
         let mut note = |node: &str, code: Code, detail: &str, was: Option<Code>| {
             if was != Some(code) {
                 diagnostics.push(Diagnostic { code, surface: self.key.clone(), node: Some(node.to_string()), detail: detail.to_string() });
@@ -383,6 +436,7 @@ impl Surface {
             let mut owned = Owned {
                 values: Vec::new(),
                 reactive: Vec::new(),
+                reactive_layout: HashSet::new(),
                 repeats: Vec::new(),
                 text_overrides: Vec::new(),
                 ids: part.ids,
@@ -393,6 +447,9 @@ impl Surface {
                 let old = old_values.remove(&key);
                 if old.as_ref() != Some(&bound) {
                     dirty.push(key.0.clone());
+                    if key.1.needs_layout() {
+                        needs_layout = true;
+                    }
                 }
                 if let Bound::Error(error) = &bound {
                     note(&key.0, error.code, &error.detail, match &old {
@@ -403,16 +460,22 @@ impl Surface {
                 owned.values.push(key.clone());
                 self.bound.values.insert(key, bound);
             }
-            for (key, bound) in part.reactive {
+            for (key, bound, r_needs_layout) in part.reactive {
                 let old = old_reactive.remove(&key);
-                if old.as_ref() != Some(&bound) {
+                if old.as_ref().map(|(b, _)| b) != Some(&bound) {
                     dirty.push(key.0.clone());
+                    if r_needs_layout || old.as_ref().is_some_and(|(_, old_nl)| *old_nl) {
+                        needs_layout = true;
+                    }
                 }
                 if let Bound::Error(error) = &bound {
                     note(&key.0, error.code, &error.detail, match &old {
-                        Some(Bound::Error(was)) => Some(was.code),
+                        Some((Bound::Error(was), _)) => Some(was.code),
                         _ => None,
                     });
+                }
+                if r_needs_layout {
+                    owned.reactive_layout.insert(key.clone());
                 }
                 owned.reactive.push(key.clone());
                 self.bound.reactive.insert(key, bound);
@@ -425,6 +488,7 @@ impl Surface {
                 let keys: Vec<String> = instances.iter().map(|instance| instance.key.clone()).collect();
                 if old_keys.remove(&repeat).as_ref() != Some(&keys) {
                     dirty.push(repeat.clone());
+                    needs_layout = true;
                 }
                 owned.repeats.push(repeat.clone());
                 self.bound.instances.insert(repeat, instances);
@@ -436,15 +500,28 @@ impl Surface {
             self.parts.insert(unit, owned);
         }
         // What the retired units held and the new ones no longer do has vanished.
-        dirty.extend(old_values.into_keys().map(|(node, _)| node));
-        dirty.extend(old_reactive.into_keys().map(|(node, _, _)| node));
-        dirty.extend(old_keys.into_keys());
+        for (node, field) in old_values.into_keys() {
+            dirty.push(node);
+            if field.needs_layout() {
+                needs_layout = true;
+            }
+        }
+        for (key, (_, old_nl)) in old_reactive {
+            dirty.push(key.0);
+            if old_nl {
+                needs_layout = true;
+            }
+        }
+        for repeat in old_keys.into_keys() {
+            dirty.push(repeat);
+            needs_layout = true;
+        }
 
         ledger.diff(port, &before, &self.interests());
         let mut seen = HashSet::new();
         dirty.retain(|node| seen.insert(node.clone()));
         dirty.sort();
-        (dirty, diagnostics)
+        (dirty, needs_layout, diagnostics)
     }
 
     fn matching(&self, address: &Address) -> HashSet<Unit> {
@@ -483,8 +560,16 @@ impl Binder {
         surface.bound.tree = tree;
         surface.bound.text_overrides.clear();
         surface.tree_ids = ids;
-        let (dirty, diagnostics) = surface.run(&self.limits, port, ledger, None);
-        Applied { dirty: BTreeMap::from([(key, dirty)]).into_iter().filter(|(_, ids)| !ids.is_empty()).collect(), diagnostics }
+        let (dirty, needs_layout_flag, diagnostics) = surface.run(&self.limits, port, ledger, None);
+        let mut needs_layout = HashSet::new();
+        if needs_layout_flag {
+            needs_layout.insert(key.clone());
+        }
+        Applied {
+            dirty: BTreeMap::from([(key, dirty)]).into_iter().filter(|(_, ids)| !ids.is_empty()).collect(),
+            needs_layout,
+            diagnostics,
+        }
     }
 
     /// One drained change: nothing is read unless a held interest matches its address; then each
@@ -504,9 +589,12 @@ impl Binder {
             if units.is_empty() {
                 continue;
             }
-            let (dirty, diagnostics) = surface.run(&self.limits, port, ledger, Some(&units));
+            let (dirty, needs_layout_flag, diagnostics) = surface.run(&self.limits, port, ledger, Some(&units));
             if !dirty.is_empty() {
-                applied.dirty.insert(key, dirty);
+                applied.dirty.insert(key.clone(), dirty);
+            }
+            if needs_layout_flag {
+                applied.needs_layout.insert(key);
             }
             applied.diagnostics.extend(diagnostics);
         }

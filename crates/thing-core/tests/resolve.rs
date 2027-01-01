@@ -689,6 +689,8 @@ fn the_expanded_root_takes_the_uses_visibility_and_label() {
                 hit_mode: thing_contract::HitMode::Auto,
                 cursor: CursorIcon::Default,
                 states: None,
+                translate: None,
+                z_order: None,
             },
             composition: reference("c"),
             args,
@@ -733,6 +735,7 @@ fn a_param_left_in_any_position_outside_a_composition_refuses() {
         step: non_neg(0.1),
         value: ValFiniteF64::Param(param("n")),
         commit: command("real"),
+        on_scrub: None,
     });
     let enabled = Node::Button(ButtonNode {
         common: common("b"),
@@ -1423,6 +1426,7 @@ fn non_pointer_wheel_sites_reject_interaction_schemas() {
                     step: non_neg(0.1),
                     value: val_f64(0.5),
                     commit: command("bad"),
+                    on_scrub: None,
                 }),
                 vec![],
             ),
@@ -1435,6 +1439,7 @@ fn non_pointer_wheel_sites_reject_interaction_schemas() {
                     placeholder: lit_text(""),
                     initial: lit_text(""),
                     submit: command("bad"),
+                    on_change: None,
                 }),
                 vec![],
             ),

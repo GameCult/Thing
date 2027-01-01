@@ -540,6 +540,7 @@ fn text_color_inheritance_descendants_overlay_barrier_and_control_tokens() {
         placeholder: lit_text(""),
         initial: lit_text("C"),
         submit: command("cmd"),
+        on_change: None,
     });
     let styled_ti = Node::TextInput(TextInputNode {
         common: NodeCommon {
@@ -554,6 +555,7 @@ fn text_color_inheritance_descendants_overlay_barrier_and_control_tokens() {
         placeholder: lit_text(""),
         initial: lit_text("D"),
         submit: command("cmd"),
+        on_change: None,
     });
     let plain_sel = Node::Select(SelectNode {
         common: common("plain-sel"),
@@ -758,6 +760,7 @@ fn drag_over_positive_predicate_activation_suppression_and_clearing() {
         step: non_neg(1.0),
         value: val_f64(5.0),
         commit: command("cmd"),
+        on_scrub: None,
     });
     let ti = Node::TextInput(TextInputNode {
         common: common("ti"),
@@ -766,6 +769,7 @@ fn drag_over_positive_predicate_activation_suppression_and_clearing() {
         placeholder: lit_text(""),
         initial: lit_text("hello"),
         submit: command("cmd"),
+        on_change: None,
     });
     let sel = Node::Select(SelectNode {
         common: common("sel"),
@@ -1204,6 +1208,7 @@ fn soul_cut2a_medium_fixes_and_runtime_val_bind_negatives() {
                 step: non_neg(1.0),
                 value: ValFiniteF64::Bind(bind_member("bad", "Val")),
                 commit: command("go"),
+                on_scrub: None,
             })],
             on_pointer: None,
             on_wheel: None,

@@ -2,7 +2,7 @@
 //! confirmation gating, session chooser, modal Escape dismissal, Tab traversal, TextInput editing,
 //! surface-level keyboard shortcuts, focused control activation, Slider stepping, and key scrolling.
 
-use thing_contract::{CharKey, FunctionKey, FunctionKeyNumber, InputValue, Node, NumberValue, ShortcutKey, ShortcutKeyChar};
+use thing_contract::{CharKey, FunctionKey, FunctionKeyNumber, InputValue, Node, NumberValue, ShortcutKey, ShortcutKeyChar, TextInputNode};
 
 use super::chooser;
 use super::drafts::current;
@@ -10,7 +10,7 @@ use super::edit::{self, Dir, Op, Unit, VisualMove};
 use super::event::{Key, Modifiers};
 use super::focus::Focus;
 use super::hit;
-use super::pointer::{Owners, ScrollMove, Seen, line_px, scroll_along, snap_slider, to_contract_modifiers, toggle_activation};
+use super::pointer::{Owners, ScrollMove, Seen, line_px, notify_text_change, scroll_along, snap_slider, to_contract_modifiers, toggle_activation};
 use super::session::SessionOverlay;
 use crate::bind::{Bound, Field};
 use crate::command::{Activation, ActivationKind, fin};
@@ -238,7 +238,7 @@ pub(super) fn key(
     // 6. Focused TextInput: edit first; unconsumed non-AltGr Ctrl/Meta/F-key chord falls through
     // to document.shortcuts ONLY when floor == 0.
     if let Some((focused, Node::TextInput(input))) = focused_pair {
-        if let Some(said) = text_input_key(focus, key, modifiers, repeat, input.multiline, &focused, seen, owners, now) {
+        if let Some(said) = text_input_key(focus, key, modifiers, repeat, input, &focused, seen, owners, now) {
             return said;
         }
         let is_altgr = modifiers.ctrl && modifiers.alt;
@@ -306,12 +306,13 @@ fn text_input_key(
     key: Key,
     modifiers: Modifiers,
     repeat: bool,
-    multiline: bool,
+    input: &TextInputNode,
     focused: &str,
     seen: &Seen<'_>,
     owners: &mut Owners<'_>,
     now: Timestamp,
 ) -> Option<Vec<Diagnostic>> {
+    let multiline = input.multiline;
     let has_cmd_mod = modifiers.ctrl || modifiers.alt || modifiers.meta;
     let cmd = (modifiers.ctrl || modifiers.meta) && !modifiers.alt;
     let is_submit = if multiline {
@@ -330,19 +331,25 @@ fn text_input_key(
     }
     if multiline && key == Key::Enter && !has_cmd_mod {
         focus.show_visible();
-        edit::apply_on_node(seen.tree, owners.drafts, focused, Op::Insert("\n"));
+        if edit::apply_on_node(seen.tree, owners.drafts, focused, Op::Insert("\n")) {
+            return Some(notify_text_change(focused, input, seen, owners, now));
+        }
         return Some(Vec::new());
     }
     if cmd && !modifiers.shift && matches!(key, Key::Char('z' | 'Z')) {
         focus.show_visible();
-        edit::undo(seen.tree, owners.drafts, focused);
+        if edit::undo(seen.tree, owners.drafts, focused) {
+            return Some(notify_text_change(focused, input, seen, owners, now));
+        }
         return Some(Vec::new());
     }
     if (cmd && !modifiers.shift && matches!(key, Key::Char('y' | 'Y')))
         || (cmd && modifiers.shift && matches!(key, Key::Char('z' | 'Z')))
     {
         focus.show_visible();
-        edit::redo(seen.tree, owners.drafts, focused);
+        if edit::redo(seen.tree, owners.drafts, focused) {
+            return Some(notify_text_change(focused, input, seen, owners, now));
+        }
         return Some(Vec::new());
     }
     if cmd && !modifiers.shift && matches!(key, Key::Char('c' | 'C') | Key::Insert) {
@@ -356,6 +363,7 @@ fn text_input_key(
         if let Some(cut) = edit::cut(seen.tree, owners.drafts, focused) {
             focus.show_visible();
             *owners.clipboard = Some(cut);
+            return Some(notify_text_change(focused, input, seen, owners, now));
         }
         return Some(Vec::new());
     }
@@ -400,7 +408,9 @@ fn text_input_key(
         _ => return None,
     };
     focus.show_visible();
-    edit::apply_on_node(seen.tree, owners.drafts, focused, op);
+    if edit::apply_on_node(seen.tree, owners.drafts, focused, op) {
+        return Some(notify_text_change(focused, input, seen, owners, now));
+    }
     Some(Vec::new())
 }
 

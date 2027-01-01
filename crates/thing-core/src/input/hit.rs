@@ -197,18 +197,18 @@ pub(super) fn reach(
     let top = rendered
         .placed
         .iter()
-        .enumerate()
-        .skip(floor)
         .rev()
-        .find(|(i, placed)| {
-            !ignored(*i)
-                && !transparent(*i)
+        .find(|placed| {
+            let i = placed.laid_index;
+            i >= floor
+                && !ignored(i)
+                && !transparent(i)
                 && placed.visible.is_some_and(|seen| covers(seen, point, k))
-                && !in_ignored_subtree(laid, index, *i)
-                && index.get(&laid.nodes[*i].id).copied().is_some_and(|node| node_claims_surface(tree, &laid.nodes[*i], node, k))
+                && !in_ignored_subtree(laid, index, i)
+                && index.get(&laid.nodes[i].id).copied().is_some_and(|node| node_claims_surface(tree, &laid.nodes[i], node, k))
         });
     match (top, modal) {
-        (Some((i, _)), _) => Some(Reach::Node(i)),
+        (Some(placed), _) => Some(Reach::Node(placed.laid_index)),
         (None, Some(m)) => Some(Reach::Scrim(m)),
         (None, None) => None,
     }

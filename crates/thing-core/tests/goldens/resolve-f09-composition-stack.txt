@@ -28,6 +28,8 @@ SurfaceDocument {
                 hit_mode: Auto,
                 cursor: Default,
                 states: None,
+                translate: None,
+                z_order: None,
             },
             style: BoxStyle {
                 display: Flex,
@@ -240,6 +242,8 @@ SurfaceDocument {
                             hit_mode: Auto,
                             cursor: Default,
                             states: None,
+                            translate: None,
+                            z_order: None,
                         },
                         style: BoxStyle {
                             display: Flex,
@@ -482,6 +486,8 @@ SurfaceDocument {
                                         hit_mode: Auto,
                                         cursor: Default,
                                         states: None,
+                                        translate: None,
+                                        z_order: None,
                                     },
                                     content: Const(
                                         ValStringConst {
@@ -518,6 +524,8 @@ SurfaceDocument {
                                         hit_mode: Auto,
                                         cursor: Default,
                                         states: None,
+                                        translate: None,
+                                        z_order: None,
                                     },
                                     content: Bind(
                                         Bind {
@@ -577,6 +585,8 @@ SurfaceDocument {
                             hit_mode: Auto,
                             cursor: Default,
                             states: None,
+                            translate: None,
+                            z_order: None,
                         },
                         style: BoxStyle {
                             display: Flex,
@@ -789,6 +799,8 @@ SurfaceDocument {
                                         hit_mode: Auto,
                                         cursor: Default,
                                         states: None,
+                                        translate: None,
+                                        z_order: None,
                                     },
                                     content: Const(
                                         ValStringConst {
@@ -825,6 +837,8 @@ SurfaceDocument {
                                         hit_mode: Auto,
                                         cursor: Default,
                                         states: None,
+                                        translate: None,
+                                        z_order: None,
                                     },
                                     collection: Records(
                                         RecordsSource {
@@ -865,6 +879,8 @@ SurfaceDocument {
                                                 hit_mode: Auto,
                                                 cursor: Default,
                                                 states: None,
+                                                translate: None,
+                                                z_order: None,
                                             },
                                             content: Bind(
                                                 Bind {
@@ -913,6 +929,8 @@ SurfaceDocument {
                                         hit_mode: Auto,
                                         cursor: Default,
                                         states: None,
+                                        translate: None,
+                                        z_order: None,
                                     },
                                     content: [
                                         Text(
@@ -936,6 +954,8 @@ SurfaceDocument {
                                                     hit_mode: Auto,
                                                     cursor: Default,
                                                     states: None,
+                                                    translate: None,
+                                                    z_order: None,
                                                 },
                                                 content: Const(
                                                     ValStringConst {
@@ -986,6 +1006,8 @@ SurfaceDocument {
                                         hit_mode: Auto,
                                         cursor: Default,
                                         states: None,
+                                        translate: None,
+                                        z_order: None,
                                     },
                                     style: BoxStyle {
                                         display: Flex,
@@ -1198,6 +1220,8 @@ SurfaceDocument {
                                                     hit_mode: Auto,
                                                     cursor: Default,
                                                     states: None,
+                                                    translate: None,
+                                                    z_order: None,
                                                 },
                                                 content: Const(
                                                     ValStringConst {
@@ -1234,6 +1258,8 @@ SurfaceDocument {
                                                     hit_mode: Auto,
                                                     cursor: Default,
                                                     states: None,
+                                                    translate: None,
+                                                    z_order: None,
                                                 },
                                                 collection: Records(
                                                     RecordsSource {
@@ -1274,6 +1300,8 @@ SurfaceDocument {
                                                             hit_mode: Auto,
                                                             cursor: Default,
                                                             states: None,
+                                                            translate: None,
+                                                            z_order: None,
                                                         },
                                                         content: Bind(
                                                             Bind {
@@ -1322,6 +1350,8 @@ SurfaceDocument {
                                                     hit_mode: Auto,
                                                     cursor: Default,
                                                     states: None,
+                                                    translate: None,
+                                                    z_order: None,
                                                 },
                                                 content: [
                                                     Text(
@@ -1345,6 +1375,8 @@ SurfaceDocument {
                                                                 hit_mode: Auto,
                                                                 cursor: Default,
                                                                 states: None,
+                                                                translate: None,
+                                                                z_order: None,
                                                             },
                                                             content: Const(
                                                                 ValStringConst {
@@ -1395,6 +1427,8 @@ SurfaceDocument {
                                                     hit_mode: Auto,
                                                     cursor: Default,
                                                     states: None,
+                                                    translate: None,
+                                                    z_order: None,
                                                 },
                                                 content: Const(
                                                     ValStringConst {

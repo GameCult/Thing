@@ -110,6 +110,7 @@ fn single_input_doc(id: &str, initial: &str, multiline: bool, input_kind: InputK
         placeholder: lit_text("empty"),
         initial: lit_text(initial),
         submit: command("go"),
+        on_change: None,
     });
     surface(indented("root", vec![ti]), vec![decl("go", &[id])])
 }
@@ -122,6 +123,7 @@ fn two_inputs_and_button_doc() -> SurfaceDocument {
         placeholder: lit_text(""),
         initial: lit_text("one"),
         submit: command("go"),
+        on_change: None,
     });
     let second = Node::TextInput(TextInputNode {
         common: common("second"),
@@ -130,6 +132,7 @@ fn two_inputs_and_button_doc() -> SurfaceDocument {
         placeholder: lit_text(""),
         initial: lit_text("two"),
         submit: command("go"),
+        on_change: None,
     });
     surface(indented("root", vec![first, second, button("btn", "go", 160.0, 48.0)]), vec![decl("go", &["first"]), decl("dismiss", &[])])
 }
@@ -330,6 +333,7 @@ fn all_keys_ignored_while_composing_even_inside_modal() {
                             placeholder: lit_text(""),
                             initial: lit_text("xy"),
                             submit: command("go"),
+                            on_change: None,
                         }),
                         button("cancel", "cancel", 160.0, 48.0),
                     ],
@@ -378,6 +382,7 @@ fn repeat_chords_focus_visible_and_key_scroll_fallthrough() {
         placeholder: lit_text(""),
         initial: lit_text("abcd"),
         submit: command("go"),
+        on_change: None,
     });
     let pane = column("pane", Some((240.0, 120.0)), Overflow::Scroll, vec![ti, fixed("pad", 240.0, 400.0)]);
     let doc = surface(column("root", None, Overflow::Visible, vec![pane]), vec![decl("go", &["field"])]);
@@ -490,6 +495,7 @@ fn repeat_chords_focus_visible_and_key_scroll_fallthrough() {
         placeholder: lit_text(""),
         initial: lit_text("abcd"),
         submit: command("go"),
+        on_change: None,
     });
     let sl_pane = column("pane", Some((240.0, 120.0)), Overflow::Scroll, vec![sl_ti, fixed("pad", 240.0, 400.0)]);
     let sl_scroll_doc = surface(column("root", None, Overflow::Visible, vec![sl_pane]), vec![decl("go", &["field"])]);
@@ -693,6 +699,7 @@ fn node_kind_change_same_id_clears_stale_compose_and_unblocks_keys() {
         placeholder: lit_text(""),
         initial: lit_text("abc"),
         submit: command("go"),
+        on_change: None,
     });
     let doc1 = surface(
         indented("root", vec![ti, button("b2", "act2", 160.0, 48.0)]),
@@ -735,6 +742,7 @@ fn node_kind_change_same_id_clears_stale_compose_and_unblocks_keys() {
                     placeholder: lit_text(""),
                     initial: lit_text("back"),
                     submit: command("go"),
+                    on_change: None,
                 }),
                 button("b2", "act2", 160.0, 48.0),
             ],
@@ -817,6 +825,7 @@ fn sized_input_doc(id: &str, initial: &str, multiline: bool, w_px: f64, h_px: f6
         placeholder: lit_text(""),
         initial: lit_text(initial),
         submit: command("go"),
+        on_change: None,
     });
     let mut wrap_style = BoxStyle {
         display: Display::Flex,
@@ -1011,6 +1020,7 @@ fn sized_input_with_submit_doc(id: &str, initial: &str, multiline: bool, w_px: f
         placeholder: lit_text(""),
         initial: lit_text(initial),
         submit: command("go"),
+        on_change: None,
     });
     let mut wrap_style = BoxStyle {
         display: Display::Flex,
@@ -1049,6 +1059,7 @@ fn flex_input_doc(id: &str, initial: &str, multiline: bool) -> SurfaceDocument {
         placeholder: lit_text(""),
         initial: lit_text(initial),
         submit: command("go"),
+        on_change: None,
     });
     let (container_dir, container_h, root_h) = if multiline {
         (Direction::Row, pct(100.0), pct(100.0))

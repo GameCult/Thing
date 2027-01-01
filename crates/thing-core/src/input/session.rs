@@ -71,6 +71,8 @@ fn common(id: String) -> NodeCommon {
         hit_mode: thing_contract::HitMode::Auto,
         cursor: CursorIcon::Default,
         states: None,
+        translate: None,
+        z_order: None,
     }
 }
 
