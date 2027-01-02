@@ -921,20 +921,26 @@ impl Core {
             clipboard: &mut clipboard,
         };
         let floor = hit::modal_floor(laid, &tree.index(), &rendered.hidden_by_host);
-        let session_visible = self.input.session().is_some_and(|s| {
-            !rendered.hidden_by_host.contains(&s.owner)
-                && !rendered.hidden_by_host.contains(&s.overlay_id())
-        });
-        let session_hidden = self.input.session().is_some() && !session_visible;
-        let block_modal_or_session = session_visible || floor > 0;
         for event in events {
+            let session_visible = self.input.session().is_some_and(|s| {
+                !rendered.hidden_by_host.contains(&s.owner)
+                    && !rendered.hidden_by_host.contains(&s.overlay_id())
+            });
+            let session_hidden = self.input.session().is_some() && !session_visible;
+            let block_modal_or_session = session_visible || floor > 0;
             let focus_hidden = !block_modal_or_session
                 && (session_hidden
                     || self
                         .input
                         .focus_view()
                         .is_some_and(|fv| rendered.hidden_by_host.contains(fv.node)));
+            let allow_tab = matches!(
+                event,
+                InputEvent::Key { key: crate::input::Key::Tab, modifiers, .. }
+                    if !modifiers.ctrl && !modifiers.alt && !modifiers.meta
+            );
             if focus_hidden
+                && !allow_tab
                 && matches!(
                     event,
                     InputEvent::Key { .. } | InputEvent::Text(_) | InputEvent::Compose { .. }

@@ -194,22 +194,58 @@ pub enum StartupMode {
     Providers(ProvidersConfig),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TargetPlatform {
+    Windows,
+    Macos,
+    Linux,
+}
+
+impl TargetPlatform {
+    const fn current() -> Self {
+        if cfg!(target_os = "windows") {
+            Self::Windows
+        } else if cfg!(target_os = "macos") {
+            Self::Macos
+        } else {
+            Self::Linux
+        }
+    }
+}
+
+fn providers_toml_path_for(
+    platform: TargetPlatform,
+    localappdata: Option<&std::ffi::OsStr>,
+    xdg_config_home: Option<&std::ffi::OsStr>,
+    home: Option<&std::ffi::OsStr>,
+) -> Option<PathBuf> {
+    let non_empty = |v: Option<&std::ffi::OsStr>| v.filter(|s| !s.is_empty()).map(PathBuf::from);
+    let base = match platform {
+        TargetPlatform::Windows => non_empty(localappdata)?,
+        TargetPlatform::Macos => non_empty(home)?.join("Library").join("Application Support"),
+        TargetPlatform::Linux => non_empty(xdg_config_home)
+            .or_else(|| non_empty(home).map(|h| h.join(".config")))?,
+    };
+    Some(base.join("GameCult").join("Ansuz").join("providers.toml"))
+}
+
 pub fn default_providers_toml_path() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA")
-        .filter(|v| !v.is_empty())
-        .map(|base| {
-            PathBuf::from(base)
-                .join("GameCult")
-                .join("Ansuz")
-                .join("providers.toml")
-        })
+    let localappdata = std::env::var_os("LOCALAPPDATA");
+    let xdg_config_home = std::env::var_os("XDG_CONFIG_HOME");
+    let home = std::env::var_os("HOME");
+    providers_toml_path_for(
+        TargetPlatform::current(),
+        localappdata.as_deref(),
+        xdg_config_home.as_deref(),
+        home.as_deref(),
+    )
 }
 
 /// Resolve startup mode using exact 6-level precedence:
 /// 1. `--demo`
 /// 2. `--url <ws://|wss://...>`
 /// 3. `--config <path>`
-/// 4. `%LOCALAPPDATA%\GameCult\Ansuz\providers.toml` (only if `default_config_exists == true`)
+/// 4. Platform default `providers.toml` (only if `default_config_exists == true`)
 /// 5. `$ANSUZ_URL`
 /// 6. `DEFAULT_ANSUZ_URL`
 #[allow(clippy::too_many_arguments)]
@@ -1612,7 +1648,88 @@ url = "ws://10.77.0.12:18890/ws"
             key_a,
             mix_path_cache_key("ygg.dash", "thing:surface:ygg.dash.host", 0x1234_5678)
         );
+    }
 
-        
+    #[test]
+    fn default_providers_toml_path_matches_platform_conventions() {
+        use std::ffi::OsStr;
+
+        // Windows: LOCALAPPDATA\GameCult\Ansuz\providers.toml
+        assert_eq!(
+            providers_toml_path_for(
+                TargetPlatform::Windows,
+                Some(OsStr::new("C:\\Users\\Alice\\AppData\\Local")),
+                Some(OsStr::new("/ignored")),
+                Some(OsStr::new("/home/alice")),
+            ),
+            Some(
+                PathBuf::from("C:\\Users\\Alice\\AppData\\Local")
+                    .join("GameCult")
+                    .join("Ansuz")
+                    .join("providers.toml")
+            )
+        );
+        assert_eq!(
+            providers_toml_path_for(TargetPlatform::Windows, Some(OsStr::new("")), None, None),
+            None
+        );
+
+        // Linux: XDG_CONFIG_HOME overrides HOME/.config
+        assert_eq!(
+            providers_toml_path_for(
+                TargetPlatform::Linux,
+                None,
+                Some(OsStr::new("/tmp/xdg-cfg")),
+                Some(OsStr::new("/home/alice")),
+            ),
+            Some(
+                PathBuf::from("/tmp/xdg-cfg")
+                    .join("GameCult")
+                    .join("Ansuz")
+                    .join("providers.toml")
+            )
+        );
+        // Linux: empty XDG_CONFIG_HOME falls back to $HOME/.config
+        assert_eq!(
+            providers_toml_path_for(
+                TargetPlatform::Linux,
+                None,
+                Some(OsStr::new("")),
+                Some(OsStr::new("/home/alice")),
+            ),
+            Some(
+                PathBuf::from("/home/alice")
+                    .join(".config")
+                    .join("GameCult")
+                    .join("Ansuz")
+                    .join("providers.toml")
+            )
+        );
+        assert_eq!(
+            providers_toml_path_for(TargetPlatform::Linux, None, None, None),
+            None
+        );
+
+        // macOS: $HOME/Library/Application Support/GameCult/Ansuz/providers.toml
+        assert_eq!(
+            providers_toml_path_for(
+                TargetPlatform::Macos,
+                None,
+                Some(OsStr::new("/tmp/xdg-ignored")),
+                Some(OsStr::new("/Users/alice")),
+            ),
+            Some(
+                PathBuf::from("/Users/alice")
+                    .join("Library")
+                    .join("Application Support")
+                    .join("GameCult")
+                    .join("Ansuz")
+                    .join("providers.toml")
+            )
+        );
+        assert_eq!(
+            providers_toml_path_for(TargetPlatform::Macos, None, None, Some(OsStr::new(""))),
+            None
+        );
     }
 }

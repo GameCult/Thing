@@ -21,12 +21,12 @@ use thing_core::command::{HostEffect, Resume};
 use thing_core::diagnostic::Code;
 use thing_core::input::{CursorShape, InputEvent, Key, Modifiers, PointerButton, WheelUnit};
 use thing_core::layout::{
-    Constraint, FontAxis, FontId, FontTag, Leaf, Measure, TextLayout, TextRequest,
+    Constraint, FontAxis, FontFeature, FontId, FontTag, Leaf, Measure, TextLayout, TextRequest,
 };
 use thing_core::port::{Address, IdSource, Record};
 use thing_core::render::{
-    FillPaint, GradientKind, PathOp, RenderOp, StrokeCap, StrokeJoin, StrokeStyle, TextRunRef,
-    expand_stroke, validate,
+    DropShadow, FillPaint, GradientKind, PathOp, RenderOp, StrokeCap, StrokeJoin, StrokeStyle,
+    TextRunRef, expand_stroke, validate,
 };
 use thing_core::theme::{TextStyle, Theme};
 use thing_core::time::Timestamp;
@@ -170,6 +170,7 @@ pub const KEY_F: u32 = 15;
 pub const STYLE_FLAG_BOLD: u8 = 1;
 pub const STYLE_FLAG_ITALIC: u8 = 2;
 pub const STYLE_FLAG_UNDERLINE: u8 = 4;
+pub const STYLE_FLAG_SHADOW: u8 = 8;
 
 pub const TRANSFORM_HAS_TRANSLATE: u32 = 1;
 pub const TRANSFORM_HAS_Z_ORDER: u32 = 2;
@@ -546,6 +547,21 @@ fn check_now_ms(now_ms: f64) -> Result<i64, String> {
     Ok(now_ms.trunc() as i64)
 }
 
+#[derive(Default)]
+struct ThemeStyleExtras<'a> {
+    axis_counts: &'a [u32],
+    axis_tags: &'a [u32],
+    axis_values: &'a [f32],
+    feature_counts: &'a [u32],
+    feature_tags: &'a [u32],
+    feature_values: &'a [u32],
+    feature_starts: &'a [u32],
+    feature_ends: &'a [u32],
+    palettes: &'a [i32],
+    shadow_offsets_blur: &'a [f32],
+    shadow_rgba: &'a [u32],
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_theme(
     scrollbar: f32,
@@ -556,6 +572,7 @@ fn build_theme(
     style_fonts: &[i32],
     style_sizes: &[f32],
     style_flags: &[u8],
+    extras: &ThemeStyleExtras<'_>,
 ) -> Result<Theme, String> {
     if !scrollbar.is_finite() {
         return Err("scrollbar must be finite".into());
@@ -589,6 +606,65 @@ fn build_theme(
     {
         return Err("style array lengths differ".into());
     }
+    if extras.axis_tags.len() != extras.axis_values.len() {
+        return Err("style axis_tags and axis_values lengths differ".into());
+    }
+    if !extras.axis_counts.is_empty() && extras.axis_counts.len() != n_styles {
+        return Err("style axis_counts length differs from style count".into());
+    }
+    if extras.axis_counts.is_empty() && !extras.axis_tags.is_empty() {
+        return Err("style axis_counts must be provided when axis_tags is non-empty".into());
+    }
+    let expected_axes = extras
+        .axis_counts
+        .iter()
+        .try_fold(0usize, |acc, &c| acc.checked_add(c as usize))
+        .ok_or_else(|| String::from("style axis_counts sum overflows usize"))?;
+    if expected_axes != extras.axis_tags.len() {
+        return Err("style axis_counts sum does not match axis_tags length".into());
+    }
+
+    if extras.feature_tags.len() != extras.feature_values.len()
+        || extras.feature_tags.len() != extras.feature_starts.len()
+        || extras.feature_tags.len() != extras.feature_ends.len()
+    {
+        return Err("style feature array lengths differ".into());
+    }
+    if !extras.feature_counts.is_empty() && extras.feature_counts.len() != n_styles {
+        return Err("style feature_counts length differs from style count".into());
+    }
+    if extras.feature_counts.is_empty() && !extras.feature_tags.is_empty() {
+        return Err("style feature_counts must be provided when feature_tags is non-empty".into());
+    }
+    let expected_features = extras
+        .feature_counts
+        .iter()
+        .try_fold(0usize, |acc, &c| acc.checked_add(c as usize))
+        .ok_or_else(|| String::from("style feature_counts sum overflows usize"))?;
+    if expected_features != extras.feature_tags.len() {
+        return Err("style feature_counts sum does not match feature_tags length".into());
+    }
+
+    if !extras.palettes.is_empty() && extras.palettes.len() != n_styles {
+        return Err("style palettes length differs from style count".into());
+    }
+    let expected_shadow_floats = n_styles
+        .checked_mul(3)
+        .ok_or_else(|| String::from("style shadow_offsets_blur length overflows usize"))?;
+    if !extras.shadow_offsets_blur.is_empty()
+        && extras.shadow_offsets_blur.len() != expected_shadow_floats
+    {
+        return Err("style shadow_offsets_blur length must equal style count * 3".into());
+    }
+    if !extras.shadow_rgba.is_empty() && extras.shadow_rgba.len() != n_styles {
+        return Err("style shadow_rgba length differs from style count".into());
+    }
+    if extras.shadow_offsets_blur.is_empty() != extras.shadow_rgba.is_empty() {
+        return Err("style shadow_offsets_blur and shadow_rgba must both be present or empty".into());
+    }
+
+    let mut axis_cursor = 0usize;
+    let mut feat_cursor = 0usize;
     for i in 0..n_styles {
         let size = style_sizes[i];
         if !size.is_finite() || size <= 0.0 {
@@ -600,16 +676,81 @@ fn build_theme(
             None
         };
         let flags = style_flags[i];
+
+        let axis_count = extras.axis_counts.get(i).copied().unwrap_or(0) as usize;
+        let mut axes = Vec::with_capacity(axis_count);
+        for j in 0..axis_count {
+            let value = extras.axis_values[axis_cursor + j];
+            if !value.is_finite() {
+                return Err("theme style axis value must be finite".into());
+            }
+            axes.push(FontAxis {
+                tag: FontTag(extras.axis_tags[axis_cursor + j].to_be_bytes()),
+                value,
+            });
+        }
+        axis_cursor += axis_count;
+
+        let feat_count = extras.feature_counts.get(i).copied().unwrap_or(0) as usize;
+        let mut features = Vec::with_capacity(feat_count);
+        for j in 0..feat_count {
+            let start = extras.feature_starts[feat_cursor + j];
+            let end = extras.feature_ends[feat_cursor + j];
+            if start > end {
+                return Err("theme style feature start exceeds end".into());
+            }
+            features.push(FontFeature {
+                tag: FontTag(extras.feature_tags[feat_cursor + j].to_be_bytes()),
+                value: extras.feature_values[feat_cursor + j],
+                start,
+                end,
+            });
+        }
+        feat_cursor += feat_count;
+
+        let palette = extras
+            .palettes
+            .get(i)
+            .copied()
+            .filter(|&p| p >= 0)
+            .map(|p| p as u32);
+
+        let shadow = if (flags & STYLE_FLAG_SHADOW) != 0 {
+            if extras.shadow_offsets_blur.is_empty() {
+                return Err("theme style shadow arrays missing for STYLE_FLAG_SHADOW".into());
+            }
+            let base = i
+                .checked_mul(3)
+                .ok_or_else(|| String::from("style shadow offset index overflows usize"))?;
+            let offset_x = extras.shadow_offsets_blur[base];
+            let offset_y = extras.shadow_offsets_blur[base + 1];
+            let blur_px = extras.shadow_offsets_blur[base + 2];
+            if !offset_x.is_finite()
+                || !offset_y.is_finite()
+                || !blur_px.is_finite()
+                || blur_px < 0.0
+            {
+                return Err("theme style shadow offsets must be finite and blur_px >= 0".into());
+            }
+            Some(DropShadow {
+                offset: (offset_x, offset_y),
+                blur_px,
+                color: unpack_rgba(extras.shadow_rgba[i]),
+            })
+        } else {
+            None
+        };
+
         theme.text.insert(
             s_names[i].to_owned(),
             TextStyle {
                 color: unpack_rgba(style_rgba[i]),
                 font,
                 size,
-                axes: Vec::new(),
-                features: Vec::new(),
-                palette: None,
-                shadow: None,
+                axes,
+                features,
+                palette,
+                shadow,
                 underline: (flags & STYLE_FLAG_UNDERLINE) != 0,
                 bold: (flags & STYLE_FLAG_BOLD) != 0,
                 italic: (flags & STYLE_FLAG_ITALIC) != 0,
@@ -2664,6 +2805,58 @@ impl ThingWeb {
             style_fonts,
             style_sizes,
             style_flags,
+            &ThemeStyleExtras::default(),
+        )
+        .map_err(|e| JsError::new(&e))?;
+        self.0.set_theme(theme);
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_theme_ex(
+        &mut self,
+        scrollbar: f32,
+        color_names: &str,
+        color_rgba: &[u32],
+        style_names: &str,
+        style_rgba: &[u32],
+        style_fonts: &[i32],
+        style_sizes: &[f32],
+        style_flags: &[u8],
+        style_axis_counts: &[u32],
+        style_axis_tags: &[u32],
+        style_axis_values: &[f32],
+        style_feature_counts: &[u32],
+        style_feature_tags: &[u32],
+        style_feature_values: &[u32],
+        style_feature_starts: &[u32],
+        style_feature_ends: &[u32],
+        style_palettes: &[i32],
+        style_shadow_offsets_blur: &[f32],
+        style_shadow_rgba: &[u32],
+    ) -> Result<(), JsError> {
+        let theme = build_theme(
+            scrollbar,
+            color_names,
+            color_rgba,
+            style_names,
+            style_rgba,
+            style_fonts,
+            style_sizes,
+            style_flags,
+            &ThemeStyleExtras {
+                axis_counts: style_axis_counts,
+                axis_tags: style_axis_tags,
+                axis_values: style_axis_values,
+                feature_counts: style_feature_counts,
+                feature_tags: style_feature_tags,
+                feature_values: style_feature_values,
+                feature_starts: style_feature_starts,
+                feature_ends: style_feature_ends,
+                palettes: style_palettes,
+                shadow_offsets_blur: style_shadow_offsets_blur,
+                shadow_rgba: style_shadow_rgba,
+            },
         )
         .map_err(|e| JsError::new(&e))?;
         self.0.set_theme(theme);
@@ -3389,6 +3582,7 @@ mod tests {
             &[2],
             &[18.0],
             &[0b111],
+            &ThemeStyleExtras::default(),
         )
         .unwrap();
         assert_eq!(t.scrollbar, 9.0);
@@ -3396,9 +3590,115 @@ mod tests {
         let bs = t.text.get("body").unwrap();
         assert_eq!(bs.font, Some(FontId(2)));
         assert_eq!(bs.size, 18.0);
-        assert!(build_theme(f32::NAN, "", &[], "", &[], &[], &[], &[]).is_err());
-        assert!(build_theme(6.0, "a", &[], "", &[], &[], &[], &[]).is_err());
-        assert!(build_theme(6.0, "", &[], "s", &[0], &[-1], &[0.0], &[0]).is_err());
+        assert!(build_theme(f32::NAN, "", &[], "", &[], &[], &[], &[], &ThemeStyleExtras::default()).is_err());
+        assert!(build_theme(6.0, "a", &[], "", &[], &[], &[], &[], &ThemeStyleExtras::default()).is_err());
+        assert!(build_theme(6.0, "", &[], "s", &[0], &[-1], &[0.0], &[0], &ThemeStyleExtras::default()).is_err());
+    }
+
+    #[test]
+    fn build_theme_propagates_axes_features_palette_and_shadow() {
+        let wght = u32::from_be_bytes(*b"wght");
+        let wdth = u32::from_be_bytes(*b"wdth");
+        let liga = u32::from_be_bytes(*b"liga");
+        let extras = ThemeStyleExtras {
+            axis_counts: &[2, 0],
+            axis_tags: &[wght, wdth],
+            axis_values: &[650.0, 90.0],
+            feature_counts: &[1, 0],
+            feature_tags: &[liga],
+            feature_values: &[1],
+            feature_starts: &[0],
+            feature_ends: &[u32::MAX],
+            palettes: &[3, -1],
+            shadow_offsets_blur: &[1.5, -2.5, 4.0, 0.0, 0.0, 0.0],
+            shadow_rgba: &[0x12345678, 0],
+        };
+        let theme = build_theme(
+            8.0,
+            "",
+            &[],
+            "hero\0plain",
+            &[0xeeeeeeee, 0xccccccff],
+            &[0, -1],
+            &[24.0, 14.0],
+            &[STYLE_FLAG_BOLD | STYLE_FLAG_SHADOW, 0],
+            &extras,
+        )
+        .expect("build_theme with extras succeeds");
+
+        let hero = theme.text.get("hero").expect("hero style");
+        assert_eq!(
+            hero.axes,
+            vec![
+                FontAxis { tag: FontTag::WGHT, value: 650.0 },
+                FontAxis { tag: FontTag::WDTH, value: 90.0 },
+            ]
+        );
+        assert_eq!(
+            hero.features,
+            vec![FontFeature {
+                tag: FontTag::LIGA,
+                value: 1,
+                start: 0,
+                end: u32::MAX,
+            }]
+        );
+        assert_eq!(hero.palette, Some(3));
+        assert_eq!(
+            hero.shadow,
+            Some(thing_core::render::DropShadow {
+                offset: (1.5, -2.5),
+                blur_px: 4.0,
+                color: unpack_rgba(0x12345678),
+            })
+        );
+
+        let plain = theme.text.get("plain").expect("plain style");
+        assert!(plain.axes.is_empty());
+        assert!(plain.features.is_empty());
+        assert_eq!(plain.palette, None);
+        assert_eq!(plain.shadow, None);
+    }
+
+    #[test]
+    fn build_theme_rejects_overflowing_counts_without_panicking_or_allocating() {
+        let axis_overflow = ThemeStyleExtras {
+            axis_counts: &[u32::MAX, 1],
+            ..ThemeStyleExtras::default()
+        };
+        assert!(
+            build_theme(
+                6.0,
+                "",
+                &[],
+                "a\0b",
+                &[0xffffffff, 0xffffffff],
+                &[-1, -1],
+                &[14.0, 14.0],
+                &[0, 0],
+                &axis_overflow,
+            )
+            .is_err()
+        );
+
+        let feat_overflow = ThemeStyleExtras {
+            feature_counts: &[u32::MAX, 1],
+            ..ThemeStyleExtras::default()
+        };
+        assert!(
+            build_theme(
+                6.0,
+                "",
+                &[],
+                "a\0b",
+                &[0xffffffff, 0xffffffff],
+                &[-1, -1],
+                &[14.0, 14.0],
+                &[0, 0],
+                &feat_overflow,
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -4836,6 +5136,7 @@ mod tests {
             &[0],
             &[18.0],
             &[STYLE_FLAG_BOLD | STYLE_FLAG_ITALIC | STYLE_FLAG_UNDERLINE],
+            &ThemeStyleExtras::default(),
         )
         .expect("build_theme succeeds");
         let fancy = theme.text.get("fancy").expect("fancy style");

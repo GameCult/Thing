@@ -249,12 +249,12 @@ typedef struct ThingIme {
     float caret_h;
     ThingSpan node;
     ThingSpan text;
-    uint32_t window_start;
-    uint32_t selection_start;
-    uint32_t selection_end;
+    uint32_t window_start;      /* UTF-8 byte offset into full node text where `text` starts */
+    uint32_t selection_start;   /* UTF-8 byte offset within `text` */
+    uint32_t selection_end;     /* UTF-8 byte offset within `text` */
     uint32_t has_composition;
-    uint32_t composition_start;
-    uint32_t composition_end;
+    uint32_t composition_start; /* UTF-8 byte offset within `text` (when has_composition != 0) */
+    uint32_t composition_end;   /* UTF-8 byte offset within `text` (when has_composition != 0) */
 } ThingIme;
 
 typedef struct ThingEffect {
@@ -285,9 +285,9 @@ typedef struct ThingConfirming {
 } ThingConfirming;
 
 typedef struct ThingInput {
-    const uint8_t* text_ptr;
+    const uint8_t* text_ptr;    /* UTF-8 bytes for THING_INPUT_TEXT / THING_INPUT_COMPOSE */
     uint32_t kind;
-    uint32_t text_len;
+    uint32_t text_len;          /* UTF-8 byte length of text_ptr */
     float x;
     float y;
     float dx;
@@ -300,8 +300,8 @@ typedef struct ThingInput {
     uint32_t repeat;
     uint32_t focused;
     uint32_t has_cursor;
-    uint32_t cursor_start;
-    uint32_t cursor_end;
+    uint32_t cursor_start;      /* UTF-8 byte offset within text_ptr[..text_len] (for THING_INPUT_COMPOSE) */
+    uint32_t cursor_end;        /* UTF-8 byte offset within text_ptr[..text_len] (for THING_INPUT_COMPOSE) */
     uint32_t buttons;
     uint32_t _pad;
 } ThingInput;
@@ -318,10 +318,10 @@ typedef struct ThingFontAxis {
 } ThingFontAxis;
 
 typedef struct ThingFontFeature {
-    uint32_t tag; /* 4-byte OpenType tag packed big-endian */
+    uint32_t tag;   /* 4-byte OpenType tag packed big-endian */
     uint32_t value;
-    uint32_t start;
-    uint32_t end;
+    uint32_t start; /* UTF-8 byte offset in shaped text (0 = run start) */
+    uint32_t end;   /* UTF-8 byte offset in shaped text (UINT32_MAX = run end) */
 } ThingFontFeature;
 
 typedef struct ThingFallbackFont {
@@ -808,6 +808,14 @@ int32_t thing_host_clear_surface(ThingHost* host, uint32_t purge_drafts);
 int32_t thing_host_clear_focus(ThingHost* host);
 
 int32_t thing_host_reset_store(ThingHost* host);
+
+/*
+ * Invalidates/resets the GPU glyph & bitmap atlas after GPU device loss, forcing a full
+ * re-upload (`atlas_delta.full_reset != 0`) on the next compiled frame while preserving
+ * RecordStore, Core state (drafts, focus, open surfaces, scroll, pending commands),
+ * registered fonts, fallback chain, and theme.
+ */
+int32_t thing_host_reset_atlas(ThingHost* host);
 
 int32_t thing_host_reset_drafts(
     ThingHost* host,

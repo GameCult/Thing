@@ -15,7 +15,10 @@ Usage: ansuz [OPTIONS]
 
 Defaults:
   Live widget mode (--widget --acrylic), 1280x760, title \"Ansuz\",
-  AppUserModelID \"GameCult.Ansuz\", %LOCALAPPDATA%\\GameCult\\Ansuz\\providers.toml
+  AppUserModelID \"GameCult.Ansuz\", platform providers.toml
+  (%LOCALAPPDATA%\\GameCult\\Ansuz\\providers.toml on Windows,
+  $XDG_CONFIG_HOME or ~/.config/GameCult/Ansuz/providers.toml on Linux,
+  ~/Library/Application Support/GameCult/Ansuz/providers.toml on macOS)
   if present, else $ANSUZ_URL or ws://10.77.0.1:18890/ws.
 
 Options:
