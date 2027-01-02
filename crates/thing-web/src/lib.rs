@@ -615,7 +615,11 @@ fn build_theme(
     if extras.axis_counts.is_empty() && !extras.axis_tags.is_empty() {
         return Err("style axis_counts must be provided when axis_tags is non-empty".into());
     }
-    let expected_axes: usize = extras.axis_counts.iter().map(|&c| c as usize).sum();
+    let expected_axes = extras
+        .axis_counts
+        .iter()
+        .try_fold(0usize, |acc, &c| acc.checked_add(c as usize))
+        .ok_or_else(|| String::from("style axis_counts sum overflows usize"))?;
     if expected_axes != extras.axis_tags.len() {
         return Err("style axis_counts sum does not match axis_tags length".into());
     }
@@ -632,7 +636,11 @@ fn build_theme(
     if extras.feature_counts.is_empty() && !extras.feature_tags.is_empty() {
         return Err("style feature_counts must be provided when feature_tags is non-empty".into());
     }
-    let expected_features: usize = extras.feature_counts.iter().map(|&c| c as usize).sum();
+    let expected_features = extras
+        .feature_counts
+        .iter()
+        .try_fold(0usize, |acc, &c| acc.checked_add(c as usize))
+        .ok_or_else(|| String::from("style feature_counts sum overflows usize"))?;
     if expected_features != extras.feature_tags.len() {
         return Err("style feature_counts sum does not match feature_tags length".into());
     }
@@ -640,7 +648,12 @@ fn build_theme(
     if !extras.palettes.is_empty() && extras.palettes.len() != n_styles {
         return Err("style palettes length differs from style count".into());
     }
-    if !extras.shadow_offsets_blur.is_empty() && extras.shadow_offsets_blur.len() != n_styles * 3 {
+    let expected_shadow_floats = n_styles
+        .checked_mul(3)
+        .ok_or_else(|| String::from("style shadow_offsets_blur length overflows usize"))?;
+    if !extras.shadow_offsets_blur.is_empty()
+        && extras.shadow_offsets_blur.len() != expected_shadow_floats
+    {
         return Err("style shadow_offsets_blur length must equal style count * 3".into());
     }
     if !extras.shadow_rgba.is_empty() && extras.shadow_rgba.len() != n_styles {
@@ -706,7 +719,9 @@ fn build_theme(
             if extras.shadow_offsets_blur.is_empty() {
                 return Err("theme style shadow arrays missing for STYLE_FLAG_SHADOW".into());
             }
-            let base = i * 3;
+            let base = i
+                .checked_mul(3)
+                .ok_or_else(|| String::from("style shadow offset index overflows usize"))?;
             let offset_x = extras.shadow_offsets_blur[base];
             let offset_y = extras.shadow_offsets_blur[base + 1];
             let blur_px = extras.shadow_offsets_blur[base + 2];
@@ -3643,6 +3658,47 @@ mod tests {
         assert!(plain.features.is_empty());
         assert_eq!(plain.palette, None);
         assert_eq!(plain.shadow, None);
+    }
+
+    #[test]
+    fn build_theme_rejects_overflowing_counts_without_panicking_or_allocating() {
+        let axis_overflow = ThemeStyleExtras {
+            axis_counts: &[u32::MAX, 1],
+            ..ThemeStyleExtras::default()
+        };
+        assert!(
+            build_theme(
+                6.0,
+                "",
+                &[],
+                "a\0b",
+                &[0xffffffff, 0xffffffff],
+                &[-1, -1],
+                &[14.0, 14.0],
+                &[0, 0],
+                &axis_overflow,
+            )
+            .is_err()
+        );
+
+        let feat_overflow = ThemeStyleExtras {
+            feature_counts: &[u32::MAX, 1],
+            ..ThemeStyleExtras::default()
+        };
+        assert!(
+            build_theme(
+                6.0,
+                "",
+                &[],
+                "a\0b",
+                &[0xffffffff, 0xffffffff],
+                &[-1, -1],
+                &[14.0, 14.0],
+                &[0, 0],
+                &feat_overflow,
+            )
+            .is_err()
+        );
     }
 
     #[test]

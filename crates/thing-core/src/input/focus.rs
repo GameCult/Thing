@@ -151,6 +151,7 @@ impl Focus {
         laid: &LaidTree,
         scroll: &mut ScrollOffsets,
         hidden_by_host: &HashSet<String>,
+        session_owner: Option<&str>,
     ) -> Option<String> {
         let before = self.node.clone();
         let index = tree.index();
@@ -158,7 +159,8 @@ impl Focus {
         let trap = floor.checked_sub(1).map(|m| laid.nodes[m].id.clone());
         self.order = compute_order(tree, laid, &index, floor, hidden_by_host);
 
-        let in_scope = |id: &String| laid.nodes[floor..].iter().any(|n| &n.id == id);
+        let in_laid_scope = |id: &String| laid.nodes[floor..].iter().any(|n| &n.id == id);
+        let in_scope = |id: &String| !hidden_by_host.contains(id) && in_laid_scope(id);
 
         match trap {
             Some(t) => {
@@ -181,19 +183,28 @@ impl Focus {
             None => {}
         }
 
+        let keep_hidden_session_owner =
+            |id: &String| session_owner == Some(id.as_str()) && in_laid_scope(id);
         if let Some(current) = self.node.as_ref()
             && !in_scope(current)
+            && !keep_hidden_session_owner(current)
         {
-            let fallback = self.prev_scope.iter().position(|id| id == current).and_then(|pos| {
-                self.prev_scope[..pos]
-                    .iter()
-                    .rev()
-                    .chain(self.prev_scope[pos..].iter().skip(1))
-                    .find(|id| self.order.contains(id))
-                    .cloned()
-            });
-            let show = fallback.is_some();
-            self.set(fallback, show);
+            if in_laid_scope(current) && hidden_by_host.contains(current) {
+                // Ordinary node hidden by host: clear focus so `wants_keyboard` drops immediately
+                // without jumping focus ring onto an unrelated sibling control, while `Tab` stays free.
+                self.set(None, false);
+            } else {
+                let fallback = self.prev_scope.iter().position(|id| id == current).and_then(|pos| {
+                    self.prev_scope[..pos]
+                        .iter()
+                        .rev()
+                        .chain(self.prev_scope[pos..].iter().skip(1))
+                        .find(|id| self.order.contains(id))
+                        .cloned()
+                });
+                let show = fallback.is_some();
+                self.set(fallback, show);
+            }
         }
 
         self.prev_scope = laid.nodes[floor..].iter().map(|n| n.id.clone()).collect();

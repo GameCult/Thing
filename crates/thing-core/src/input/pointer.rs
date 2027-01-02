@@ -778,7 +778,14 @@ impl Input {
         hidden_by_host: &std::collections::HashSet<String>,
     ) {
         let surface = tree.resolved().document().record_key();
-        if let Some(old) = self.focus.reconcile(tree, laid, scroll, hidden_by_host) {
+        let session_owner = self.session.as_ref().map(|s| s.owner.clone());
+        if let Some(old) = self.focus.reconcile(
+            tree,
+            laid,
+            scroll,
+            hidden_by_host,
+            session_owner.as_deref(),
+        ) {
             drafts.end_compose(&surface, &old);
         }
         let index = tree.index();

@@ -1217,7 +1217,7 @@ fn session_overlay_skips_focus_order_hits_rows_without_blurring_and_light_dismis
         let laid_scroll = layout(&with_scroll, &rig.frame(), &mut Boxes).unwrap();
         assert!(laid_scroll.nodes.iter().find(|n| n.id.as_str() == "pick/session/scroll").unwrap().max_scroll.unwrap().1 > 0.0, "{mode:?}");
         let mut scroll_focus = super::focus::Focus::default();
-        scroll_focus.reconcile(&with_scroll, &laid_scroll, &mut ScrollOffsets::default(), &HashSet::new());
+        scroll_focus.reconcile(&with_scroll, &laid_scroll, &mut ScrollOffsets::default(), &HashSet::new(), None);
         assert!(!scroll_focus.order().iter().any(|id| id.as_str().contains("/session/")), "{mode:?}");
 
         // Clicking row 1 ("Beta") resolves to Choice("b"), keeps focus on owner, and closes session.
@@ -3823,4 +3823,221 @@ fn tab_focus_skips_hidden_by_host_nodes() {
         crate::Ports { state: &mut state, ids: &mut ids },
     );
     assert_eq!(commands_of(&out3.outbound), ["cmd_a"]);
+}
+
+#[test]
+fn hiding_focused_node_or_modal_opener_or_open_select_never_deadlocks_keyboard() {
+    let enter = InputEvent::Key { key: Key::Enter, modifiers: mods(), repeat: false };
+    let down_key = InputEvent::Key { key: Key::Down, modifiers: mods(), repeat: false };
+
+    // (a) Hiding an ordinary focused node ("b") moves focus off "b" (no keyboard trap),
+    //     and Tab continues cleanly across visible nodes.
+    let doc_a = surface(
+        column(
+            "root",
+            None,
+            Overflow::Visible,
+            vec![
+                button("a", "cmd_a", 120.0, 40.0),
+                button("b", "cmd_b", 120.0, 40.0),
+                button("c", "cmd_c", 120.0, 40.0),
+            ],
+        ),
+        vec![decl("cmd_a", &[]), decl("cmd_b", &[]), decl("cmd_c", &[])],
+    );
+    let mut state_a = Port::new();
+    state_a.put(&doc_a.provider_id, &doc_a);
+    let mut core_a = crate::Core::new(crate::Config::new("renderer.test"), Box::new(MonoMeasure));
+    core_a.show(doc_a.provider_id.clone(), doc_a.record_key());
+    let mut ids = Counter::default();
+    let key_a = doc_a.record_key();
+
+    core_a.frame(
+        crate::FrameInput { now: Timestamp(1), viewport: VIEWPORT, scale: 1.0, events: vec![] },
+        crate::Ports { state: &mut state_a, ids: &mut ids },
+    );
+    // Focus "a" then "b".
+    core_a.frame(
+        crate::FrameInput { now: Timestamp(2), viewport: VIEWPORT, scale: 1.0, events: vec![tab(false), tab(false)] },
+        crate::Ports { state: &mut state_a, ids: &mut ids },
+    );
+    // Hide currently focused "b".
+    core_a
+        .set_node_transforms(
+            &key_a,
+            &[("b", crate::NodeTransformOverride { visible: Some(false), ..Default::default() })],
+        )
+        .unwrap();
+    core_a.frame(
+        crate::FrameInput { now: Timestamp(3), viewport: VIEWPORT, scale: 1.0, events: vec![] },
+        crate::Ports { state: &mut state_a, ids: &mut ids },
+    );
+    // Focus cleared off hidden "b" (no spurious wants_keyboard, no keyboard trap);
+    // Tab immediately visits visible "a", then "c".
+    assert!(!core_a.host_hints(None).wants_keyboard);
+    let out_tab1 = core_a.frame(
+        crate::FrameInput { now: Timestamp(4), viewport: VIEWPORT, scale: 1.0, events: vec![tab(false), enter.clone()] },
+        crate::Ports { state: &mut state_a, ids: &mut ids },
+    );
+    assert_eq!(commands_of(&out_tab1.outbound), ["cmd_a"]);
+    let out_tab2 = core_a.frame(
+        crate::FrameInput { now: Timestamp(5), viewport: VIEWPORT, scale: 1.0, events: vec![tab(false), enter.clone()] },
+        crate::Ports { state: &mut state_a, ids: &mut ids },
+    );
+    assert_eq!(commands_of(&out_tab2.outbound), ["cmd_c"]);
+
+    // (b) Modal-exit restore_or_first skips a host-hidden opener.
+    let modal = Node::Overlay(OverlayNode {
+        common: NodeCommon {
+            id: nid("modal"),
+            visible: ValBool::Bind(Bind {
+                source: StateSource::Record(StateRef {
+                    provider: Some(PROVIDER.into()),
+                    schema: "gamecult.thing3.test.flag.v1".into(),
+                    key: "modal".into(),
+                }),
+                member: path(&["Open"]),
+                format: None,
+                transform: None,
+            }),
+            opacity: lit_opacity(1.0),
+            a11y_label: None,
+            tooltip: None,
+            hit_mode: HitMode::Auto,
+            cursor: CursorIcon::Default,
+            states: None,
+            translate: None,
+            z_order: None,
+            drag: None,
+            selected: None,
+            style_class: None,
+        },
+        anchor: Anchor::Viewport,
+        modal: true,
+        dismiss: command("dismiss"),
+        children: vec![button("in_modal", "cmd_m", 120.0, 40.0)],
+    });
+    let doc_b = surface(
+        column(
+            "root",
+            None,
+            Overflow::Visible,
+            vec![
+                button("before", "cmd_before", 120.0, 40.0),
+                button("opener", "cmd_opener", 120.0, 40.0),
+                modal,
+            ],
+        ),
+        vec![decl("cmd_before", &[]), decl("cmd_opener", &[]), decl("cmd_m", &[]), decl("dismiss", &[])],
+    );
+    let mut state_b = Port::new();
+    state_b.put(&doc_b.provider_id, &doc_b);
+    let modal_addr = Address {
+        provider: PROVIDER.into(),
+        schema: "gamecult.thing3.test.flag.v1".into(),
+        key: "modal".into(),
+    };
+    let set_modal = |st: &mut Port, open: bool| {
+        let entry = Entry {
+            address: modal_addr.clone(),
+            record: Record::State {
+                schema: modal_addr.schema.clone(),
+                value: StateValue::Record(vec![(String::from("Open"), StateValue::Bool(open))]),
+            },
+        };
+        st.records.insert(modal_addr.clone(), entry.clone());
+        st.queue.push(Change::Upsert(entry));
+    };
+    set_modal(&mut state_b, false);
+    let mut core_b = crate::Core::new(crate::Config::new("renderer.test"), Box::new(MonoMeasure));
+    core_b.show(doc_b.provider_id.clone(), doc_b.record_key());
+    let key_b = doc_b.record_key();
+
+    core_b.frame(
+        crate::FrameInput { now: Timestamp(10), viewport: VIEWPORT, scale: 1.0, events: vec![] },
+        crate::Ports { state: &mut state_b, ids: &mut ids },
+    );
+    // Focus "opener".
+    core_b.frame(
+        crate::FrameInput { now: Timestamp(11), viewport: VIEWPORT, scale: 1.0, events: vec![tab(false), tab(false)] },
+        crate::Ports { state: &mut state_b, ids: &mut ids },
+    );
+    // Open modal (saves "opener"), hide "opener", then close modal.
+    set_modal(&mut state_b, true);
+    core_b.frame(
+        crate::FrameInput { now: Timestamp(12), viewport: VIEWPORT, scale: 1.0, events: vec![] },
+        crate::Ports { state: &mut state_b, ids: &mut ids },
+    );
+    core_b
+        .set_node_transforms(
+            &key_b,
+            &[("opener", crate::NodeTransformOverride { visible: Some(false), ..Default::default() })],
+        )
+        .unwrap();
+    set_modal(&mut state_b, false);
+    core_b.frame(
+        crate::FrameInput { now: Timestamp(13), viewport: VIEWPORT, scale: 1.0, events: vec![] },
+        crate::Ports { state: &mut state_b, ids: &mut ids },
+    );
+    // restore_or_first skipped host-hidden "opener" and fell back to "before".
+    let out_restored = core_b.frame(
+        crate::FrameInput { now: Timestamp(14), viewport: VIEWPORT, scale: 1.0, events: vec![enter.clone()] },
+        crate::Ports { state: &mut state_b, ids: &mut ids },
+    );
+    assert_eq!(commands_of(&out_restored.outbound), ["cmd_before"]);
+
+    // (c) Pressing Tab while an open Select session is host-hidden escapes to the next visible node.
+    let doc_c = surface(
+        column(
+            "root",
+            None,
+            Overflow::Visible,
+            vec![
+                select_control("pick", "choose"),
+                button("after", "cmd_after", 120.0, 40.0),
+            ],
+        ),
+        vec![decl("choose", &[]), decl("cmd_after", &[])],
+    );
+    let mut state_c = Port::new();
+    state_c.put(&doc_c.provider_id, &doc_c);
+    let mut core_c = crate::Core::new(crate::Config::new("renderer.test"), Box::new(MonoMeasure));
+    core_c.show(doc_c.provider_id.clone(), doc_c.record_key());
+    let key_c = doc_c.record_key();
+
+    core_c.frame(
+        crate::FrameInput { now: Timestamp(20), viewport: VIEWPORT, scale: 1.0, events: vec![] },
+        crate::Ports { state: &mut state_c, ids: &mut ids },
+    );
+    // Tab to "pick" and Enter to open Select session.
+    core_c.frame(
+        crate::FrameInput { now: Timestamp(21), viewport: VIEWPORT, scale: 1.0, events: vec![tab(false), enter.clone()] },
+        crate::Ports { state: &mut state_c, ids: &mut ids },
+    );
+    assert!(core_c.host_hints(None).wants_keyboard);
+
+    // Hide "pick" via host transforms: Down/Enter must not commit, Tab escapes to "after"!
+    core_c
+        .set_node_transforms(
+            &key_c,
+            &[("pick", crate::NodeTransformOverride { visible: Some(false), ..Default::default() })],
+        )
+        .unwrap();
+    core_c.frame(
+        crate::FrameInput { now: Timestamp(22), viewport: VIEWPORT, scale: 1.0, events: vec![] },
+        crate::Ports { state: &mut state_c, ids: &mut ids },
+    );
+    assert!(!core_c.host_hints(None).wants_keyboard);
+
+    let out_suppressed = core_c.frame(
+        crate::FrameInput { now: Timestamp(23), viewport: VIEWPORT, scale: 1.0, events: vec![down_key, enter.clone()] },
+        crate::Ports { state: &mut state_c, ids: &mut ids },
+    );
+    assert!(out_suppressed.outbound.is_empty());
+
+    let out_escape = core_c.frame(
+        crate::FrameInput { now: Timestamp(24), viewport: VIEWPORT, scale: 1.0, events: vec![tab(false), enter] },
+        crate::Ports { state: &mut state_c, ids: &mut ids },
+    );
+    assert_eq!(commands_of(&out_escape.outbound), ["cmd_after"]);
 }
