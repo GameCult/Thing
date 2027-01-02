@@ -698,20 +698,28 @@ impl Drop for HbGpuEncoder {
 // HbFontStore
 // ============================================================================
 
+pub const MAX_VARIED_ENTRIES: usize = 256;
+
+struct VariantEntry {
+    font: NonNull<ThingHbFont>,
+    last_used: u64,
+}
+
 struct FaceEntry {
     raw_face: NonNull<ThingHbFace>,
     bytes: Box<[u8]>,
     face_index: u32,
     upem: u16,
     has_bitmap_strikes: bool,
-    variants: HashMap<QuantizedAxes, NonNull<ThingHbFont>>,
+    variants: HashMap<QuantizedAxes, VariantEntry>,
+    access_seq: u64,
 }
 
 impl Drop for FaceEntry {
     fn drop(&mut self) {
-        for (_, font) in self.variants.drain() {
+        for (_, entry) in self.variants.drain() {
             unsafe {
-                thing_hb_font_destroy(font.as_ptr());
+                thing_hb_font_destroy(entry.font.as_ptr());
             }
         }
         unsafe {
@@ -785,6 +793,7 @@ impl HbFontStore {
             upem,
             has_bitmap_strikes,
             variants: HashMap::new(),
+            access_seq: 0,
         });
         Ok(id)
     }
@@ -801,8 +810,11 @@ impl HbFontStore {
             .ok_or(FontError::UnknownFace(face))?;
         let upem = entry.upem;
 
-        if let Some(&font) = entry.variants.get(&q_axes) {
-            return Ok((font, upem));
+        entry.access_seq = entry.access_seq.wrapping_add(1);
+        let seq = entry.access_seq;
+        if let Some(variant) = entry.variants.get_mut(&q_axes) {
+            variant.last_used = seq;
+            return Ok((variant.font, upem));
         }
 
         let raw_font = unsafe { thing_hb_font_create(entry.raw_face.as_ptr()) };
@@ -831,7 +843,28 @@ impl HbFontStore {
             );
         }
 
-        entry.variants.insert(q_axes, font);
+        if entry.variants.len() >= MAX_VARIED_ENTRIES
+            && let Some(victim_key) = entry
+                .variants
+                .iter()
+                .min_by_key(|(_, v)| v.last_used)
+                .map(|(k, _)| k.clone())
+            && let Some(victim) = entry.variants.remove(&victim_key)
+        {
+            // Safe to destroy immediately: `get_or_create_font` takes `&mut self` and every
+            // caller consumes the returned `ThingHbFont` handle synchronously without storing it.
+            unsafe {
+                thing_hb_font_destroy(victim.font.as_ptr());
+            }
+        }
+
+        entry.variants.insert(
+            q_axes,
+            VariantEntry {
+                font,
+                last_used: seq,
+            },
+        );
         Ok((font, upem))
     }
 
@@ -1236,6 +1269,36 @@ impl HbGpuAtlas {
 
     pub fn config(&self) -> AtlasConfig {
         self.config
+    }
+
+    /// Invalidates all GPU-resident atlas state after GPU device loss, forcing a full re-upload
+    /// (`full_reset = true`) on the next frame while keeping configuration intact.
+    pub fn reset(&mut self) {
+        self.last_frame_id = None;
+        self.last_completed_frame_id = None;
+        self.last_served_frame_id = 0;
+        self.current_frame_active = false;
+        self.frame_rollback = None;
+        self.epoch += 1;
+        self.pending_full_reset = true;
+        self.persistent_state = PersistentState::Active;
+        self.persistent_cursor = 0;
+        self.glyph_cache.clear();
+        self.paint_cache.clear();
+        self.static_path_cache.clear();
+        self.bitmap_cache.clear();
+        self.bitmap_cache_bytes = 0;
+        self.dyn_head = 0;
+        self.dyn_tail = 0;
+        self.dyn_in_flight.clear();
+        self.pending_chunks.clear();
+        self.pending_staging_bytes.clear();
+        self.drained_chunks.clear();
+        self.drained_staging_bytes.clear();
+        self.pending_bitmap_uploads.clear();
+        self.pending_bitmap_staging.clear();
+        self.drained_bitmap_uploads.clear();
+        self.drained_bitmap_staging.clear();
     }
 
     pub fn begin_frame(
@@ -2113,5 +2176,60 @@ mod tests {
         assert_eq!(d6.epoch, 3);
         assert_eq!(atlas.bitmap_cache.len(), 0);
         assert_eq!(atlas.bitmap_cache_bytes, 0);
+    }
+
+    #[test]
+    fn font_store_variants_evicts_lru_above_max_varied_entries() {
+        let mut store = HbFontStore::new();
+        let face = store.register_face(&minimal_outline_font(), 0).unwrap();
+        let mut shaped = Vec::new();
+
+        for i in 0..MAX_VARIED_ENTRIES {
+            let axes = [FontAxis {
+                tag: FontTag::WGHT,
+                value: 100.0 + (i as f32),
+            }];
+            let metrics = store.font_metrics(face, &axes).unwrap();
+            assert_eq!(metrics.upem, 1000);
+        }
+        assert_eq!(store.faces[face.0 as usize].variants.len(), MAX_VARIED_ENTRIES);
+
+        // Touch the earliest axis (100.0) so it becomes MRU and 101.0 becomes LRU.
+        let first_axes = [FontAxis {
+            tag: FontTag::WGHT,
+            value: 100.0,
+        }];
+        let _ = store.nominal_glyph(face, &first_axes, ' ').unwrap();
+
+        // Insert 64 more distinct quantized axes beyond MAX_VARIED_ENTRIES.
+        for i in MAX_VARIED_ENTRIES..(MAX_VARIED_ENTRIES + 64) {
+            let axes = [FontAxis {
+                tag: FontTag::WGHT,
+                value: 100.0 + (i as f32),
+            }];
+            store
+                .shape_utf8(face, &axes, " ", TextDir::Ltr, FontTag(*b"Latn"), &[], &mut shaped)
+                .unwrap();
+            assert!(
+                store.faces[face.0 as usize].variants.len() <= MAX_VARIED_ENTRIES,
+                "variants cache exceeded MAX_VARIED_ENTRIES"
+            );
+        }
+
+        assert_eq!(store.faces[face.0 as usize].variants.len(), MAX_VARIED_ENTRIES);
+        let q_first = QuantizedAxes::from_axes(&first_axes).unwrap();
+        assert!(
+            store.faces[face.0 as usize].variants.contains_key(&q_first),
+            "recently used axis 100.0 should stay in cache"
+        );
+        let q_evicted = QuantizedAxes::from_axes(&[FontAxis {
+            tag: FontTag::WGHT,
+            value: 101.0,
+        }])
+        .unwrap();
+        assert!(
+            !store.faces[face.0 as usize].variants.contains_key(&q_evicted),
+            "LRU axis 101.0 should have been evicted"
+        );
     }
 }

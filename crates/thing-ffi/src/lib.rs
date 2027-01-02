@@ -1477,8 +1477,16 @@ impl ThingHost {
     }
 
     fn run_step(&mut self, now_ms: i64, viewport_w: f32, viewport_h: f32, scale: f32) -> Result<*const ThingFrameView, FfiError> {
-        if !viewport_w.is_finite() || !viewport_h.is_finite() || !scale.is_finite() {
-            return Err(FfiError::InvalidArg("viewport and scale must be finite".into()));
+        if !viewport_w.is_finite()
+            || !viewport_h.is_finite()
+            || !scale.is_finite()
+            || viewport_w <= 0.0
+            || viewport_h <= 0.0
+            || scale <= 0.0
+        {
+            return Err(FfiError::InvalidArg(
+                "viewport_w, viewport_h, and scale must be finite and > 0".into(),
+            ));
         }
         self.bytes.clear();
         self.outbound.clear();
@@ -2638,6 +2646,32 @@ pub unsafe extern "C" fn thing_host_reset_store(host: *mut ThingHost) -> i32 {
         host.gpu_chunks.clear();
         host.gpu_frame_view.0 = ThingGpuFrameView::default();
         host.last_ir = None;
+        Ok(())
+    })
+}
+
+/// Invalidates/resets `HbGpuAtlas` after GPU device loss, forcing a full re-upload
+/// (`atlas_delta.full_reset != 0`) on the next compiled frame while preserving `RecordStore`,
+/// `Core` state (drafts, focus, open surfaces, scroll, pending commands), registered fonts,
+/// font variants, fallback chain, and theme.
+///
+/// # Safety
+/// `host` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn thing_host_reset_atlas(host: *mut ThingHost) -> i32 {
+    ffi_call(host, |host| {
+        host.atlas.reset();
+        host.gpu_batches.clear();
+        host.gpu_instances.clear();
+        host.gpu_clips.clear();
+        host.gpu_stops.clear();
+        host.gpu_strings.clear();
+        host.gpu_images.clear();
+        host.gpu_embeds.clear();
+        host.gpu_bitmap_uploads.clear();
+        host.gpu_bitmap_staging.clear();
+        host.gpu_chunks.clear();
+        host.gpu_frame_view.0 = ThingGpuFrameView::default();
         Ok(())
     })
 }

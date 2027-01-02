@@ -3766,3 +3766,61 @@ fn h15c_rotated_selectable_text_and_clipped_rotated_hit() {
     );
     assert!(miss_outside_clip.outbound.is_empty(), "clipped portion of rotated child must NOT hit");
 }
+
+#[test]
+fn tab_focus_skips_hidden_by_host_nodes() {
+    let doc = surface(
+        column(
+            "root",
+            None,
+            Overflow::Visible,
+            vec![
+                button("a", "cmd_a", 120.0, 40.0),
+                button("b", "cmd_b", 120.0, 40.0),
+                button("c", "cmd_c", 120.0, 40.0),
+            ],
+        ),
+        vec![decl("cmd_a", &[]), decl("cmd_b", &[]), decl("cmd_c", &[])],
+    );
+    let mut state = Port::new();
+    state.put(&doc.provider_id, &doc);
+    let mut core = crate::Core::new(crate::Config::new("renderer.test"), Box::new(MonoMeasure));
+    core.show(doc.provider_id.clone(), doc.record_key());
+    let mut ids = Counter::default();
+    let key = doc.record_key();
+    let enter = InputEvent::Key { key: Key::Enter, modifiers: mods(), repeat: false };
+
+    core.frame(
+        crate::FrameInput { now: Timestamp(1), viewport: VIEWPORT, scale: 1.0, events: vec![] },
+        crate::Ports { state: &mut state, ids: &mut ids },
+    );
+    core.set_node_transforms(
+        &key,
+        &[("b", crate::NodeTransformOverride { visible: Some(false), ..Default::default() })],
+    )
+    .unwrap();
+    core.frame(
+        crate::FrameInput { now: Timestamp(2), viewport: VIEWPORT, scale: 1.0, events: vec![] },
+        crate::Ports { state: &mut state, ids: &mut ids },
+    );
+
+    // Tab 1 -> "a"; Tab 2 -> skips host-hidden "b" and lands on "c"
+    let out1 = core.frame(
+        crate::FrameInput { now: Timestamp(3), viewport: VIEWPORT, scale: 1.0, events: vec![tab(false)] },
+        crate::Ports { state: &mut state, ids: &mut ids },
+    );
+    assert!(out1.outbound.is_empty());
+
+    let out2 = core.frame(
+        crate::FrameInput { now: Timestamp(4), viewport: VIEWPORT, scale: 1.0, events: vec![tab(false), enter.clone()] },
+        crate::Ports { state: &mut state, ids: &mut ids },
+    );
+    assert_eq!(commands_of(&out2.outbound), ["cmd_c"]);
+
+    // Shift+Tab -> skips host-hidden "b" and returns to "a"
+    let out3 = core.frame(
+        crate::FrameInput { now: Timestamp(5), viewport: VIEWPORT, scale: 1.0, events: vec![tab(true), enter] },
+        crate::Ports { state: &mut state, ids: &mut ids },
+    );
+    assert_eq!(commands_of(&out3.outbound), ["cmd_a"]);
+}

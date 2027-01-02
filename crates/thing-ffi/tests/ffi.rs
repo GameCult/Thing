@@ -5426,3 +5426,153 @@ fn admit_contract_rejects_envelope_mismatch_and_evicts_stale_record() {
         thing_host_destroy(host);
     }
 }
+
+#[test]
+fn reset_atlas_preserves_state_and_forces_fresh_upload_and_step_rejects_nonpositive_viewport_or_scale() {
+    unsafe {
+        assert_eq!(thing_host_reset_atlas(ptr::null_mut()), THING_ERR_NULL);
+
+        let cfg = ThingHostConfig {
+            client_ptr: "renderer.ffi".as_ptr(),
+            client_len: "renderer.ffi".len() as u32,
+            timeout_ms: 15_000,
+            atlas: ThingAtlasConfig {
+                total_texels: 64 * 1024,
+                persistent_texels: 48 * 1024,
+                reset_watermark_texels: 36 * 1024,
+                layout: THING_ATLAS_LAYOUT_LINEAR,
+                tex2d_width: 0,
+                texel_format: THING_ATLAS_FORMAT_RGBA32I,
+            },
+            text_change_debounce_ms: 0,
+            stream_timeout_ms: 0,
+        };
+        let mut host = ptr::null_mut();
+        assert_eq!(thing_host_create(&cfg, &mut host), THING_OK);
+
+        let mut fv = ptr::null();
+        assert_eq!(thing_host_step(host, 0, 0.0, 200.0, 1.0, &mut fv), THING_ERR_INVALID_ARG);
+        assert_eq!(thing_host_step(host, 0, 320.0, 0.0, 1.0, &mut fv), THING_ERR_INVALID_ARG);
+        assert_eq!(thing_host_step(host, 0, -10.0, 200.0, 1.0, &mut fv), THING_ERR_INVALID_ARG);
+        assert_eq!(thing_host_step(host, 0, 320.0, 200.0, 0.0, &mut fv), THING_ERR_INVALID_ARG);
+        assert_eq!(thing_host_step(host, 0, 320.0, 200.0, -1.0, &mut fv), THING_ERR_INVALID_ARG);
+
+        let base_bytes = font_bytes("UbuntuSansMono.ttf");
+        let mut base_face = 0u32;
+        let mut base_fid = 0u32;
+        assert_eq!(
+            thing_host_register_face(
+                host,
+                base_bytes.as_ptr(),
+                base_bytes.len() as u32,
+                0,
+                &mut base_face,
+                &mut base_fid,
+            ),
+            THING_OK
+        );
+
+        let doc = SurfaceDocument {
+            provider_id: PROVIDER.into(),
+            label: seg("atlas_reset"),
+            version: ver(1),
+            title: "Atlas Reset".into(),
+            root: boxed(
+                "root",
+                vec![Node::TextInput(TextInputNode {
+                    common: common("ti"),
+                    input_kind: InputKind::Text,
+                    placeholder: lit_text("type"),
+                    initial: lit_text("hello"),
+                    multiline: false,
+                    submit: command("submit"),
+                    on_change: None,
+                    enabled: None,
+                    read_only: None,
+                    max_length: None,
+                })],
+            ),
+            commands: vec![CommandDecl {
+                id: "submit".into(),
+                payload_schema: "".into(),
+                captures: vec![],
+                confirm: None,
+            }],
+            shortcuts: vec![],
+            styles: None,
+        };
+        let doc_key = doc.record_key();
+        let doc_bytes = payload(&doc);
+        assert_eq!(
+            thing_host_admit_contract(
+                host,
+                PROVIDER.as_ptr(),
+                PROVIDER.len() as u32,
+                SurfaceDocument::SCHEMA_NAME.as_ptr(),
+                SurfaceDocument::SCHEMA_NAME.len() as u32,
+                doc_key.as_ptr(),
+                doc_key.len() as u32,
+                doc_bytes.as_ptr(),
+                doc_bytes.len() as u32,
+                PINNED_CLOCK.as_ptr(),
+                PINNED_CLOCK.len() as u32,
+            ),
+            THING_OK
+        );
+        assert_eq!(
+            thing_host_show_surface(host, PROVIDER.as_ptr(), PROVIDER.len() as u32, doc_key.as_ptr(), doc_key.len() as u32),
+            THING_OK
+        );
+
+        assert_eq!(thing_host_step(host, 100, 320.0, 200.0, 1.0, &mut fv), THING_OK);
+        let mut down = make_input(THING_INPUT_POINTER_DOWN);
+        down.x = 200.0;
+        down.y = 12.0;
+        down.button = THING_BUTTON_PRIMARY;
+        let mut up = make_input(THING_INPUT_POINTER_UP);
+        up.x = 200.0;
+        up.y = 12.0;
+        up.button = THING_BUTTON_PRIMARY;
+        let draft_text = "xyz";
+        let mut txt = make_input(THING_INPUT_TEXT);
+        txt.text_ptr = draft_text.as_ptr();
+        txt.text_len = draft_text.len() as u32;
+        assert_eq!(thing_host_push_input(host, &down), THING_OK);
+        assert_eq!(thing_host_push_input(host, &up), THING_OK);
+        assert_eq!(thing_host_push_input(host, &txt), THING_OK);
+        assert_eq!(thing_host_step(host, 116, 320.0, 200.0, 1.0, &mut fv), THING_OK);
+        assert_eq!((*fv).wants_keyboard, 1);
+        assert_eq!(span_str(&*fv, (*fv).ime.text), "helloxyz");
+
+        // Compile frame 1 (populates atlas), then frame 2 (atlas steady-state: 0 new chunks).
+        let mut gpu = ptr::null();
+        assert_eq!(thing_host_compile_gpu(host, 1, 0, &mut gpu, ptr::null_mut()), THING_OK);
+        assert_eq!((*gpu).atlas_epoch, 1);
+        assert!((*gpu).atlas_delta.chunks_len > 0);
+        assert!((*gpu).atlas_delta.staging_bytes_len > 0);
+        assert_eq!((*gpu).atlas_delta.full_reset, 0);
+
+        assert_eq!(thing_host_step(host, 132, 320.0, 200.0, 1.0, &mut fv), THING_OK);
+        assert_eq!(thing_host_compile_gpu(host, 2, 1, &mut gpu, ptr::null_mut()), THING_OK);
+        assert_eq!((*gpu).atlas_delta.chunks_len, 0);
+        assert_eq!((*gpu).atlas_delta.staging_bytes_len, 0);
+
+        // Simulate GPU device loss -> reset atlas only.
+        assert_eq!(thing_host_reset_atlas(host), THING_OK);
+
+        // Next step + compile_gpu preserves focus/draft/store/fonts AND forces full glyph re-upload.
+        assert_eq!(thing_host_step(host, 148, 320.0, 200.0, 1.0, &mut fv), THING_OK);
+        assert_eq!((*fv).wants_keyboard, 1);
+        assert_eq!((*fv).ime.active, 1);
+        assert_eq!(span_str(&*fv, (*fv).ime.text), "helloxyz");
+
+        assert_eq!(thing_host_compile_gpu(host, 1, 0, &mut gpu, ptr::null_mut()), THING_OK);
+        assert_eq!((*gpu).atlas_epoch, 2);
+        assert_eq!((*gpu).atlas_delta.epoch, 2);
+        assert_eq!((*gpu).atlas_delta.full_reset, 1);
+        assert!((*gpu).atlas_delta.chunks_len > 0, "reset_atlas must re-upload all glyphs");
+        assert!((*gpu).atlas_delta.staging_bytes_len > 0);
+
+        thing_host_destroy(host);
+    }
+}

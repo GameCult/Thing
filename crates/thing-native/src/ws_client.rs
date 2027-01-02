@@ -4,11 +4,11 @@
 use std::collections::VecDeque;
 use std::io;
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 use rustls_pki_types::ServerName;
@@ -139,9 +139,31 @@ impl InboundQueue {
     }
 }
 
+fn next_jitter_unit() -> f64 {
+    static SEED: AtomicU64 = AtomicU64::new(0);
+    if SEED.load(Ordering::Relaxed) == 0 {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0x9e37_79b9_7f4a_7c15, |d| d.as_nanos() as u64);
+        let init = (nanos ^ 0x517c_c1b7_2722_0a95) | 1;
+        let _ = SEED.compare_exchange(0, init, Ordering::Relaxed, Ordering::Relaxed);
+    }
+    let mut z = SEED.fetch_add(0x9e37_79b9_7f4a_7c15, Ordering::Relaxed);
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^= z >> 31;
+    ((z >> 11) as f64) / ((1u64 << 53) as f64)
+}
+
+fn next_backoff_with_unit(current: Duration, unit: f64) -> Duration {
+    let doubled = current.saturating_mul(2).clamp(INITIAL_BACKOFF, MAX_BACKOFF);
+    let jitter = 0.5 + 0.5 * unit.clamp(0.0, 1.0);
+    let nanos = ((doubled.as_nanos() as f64) * jitter).round().max(0.0) as u128;
+    Duration::from_nanos(nanos.min(u64::MAX as u128) as u64)
+}
+
 pub fn next_backoff(current: Duration) -> Duration {
-    let doubled = current.saturating_mul(2);
-    doubled.clamp(INITIAL_BACKOFF, MAX_BACKOFF)
+    next_backoff_with_unit(current, next_jitter_unit())
 }
 
 pub fn validate_ws_frame_size(len: usize) -> Result<(), String> {
@@ -669,15 +691,43 @@ mod tests {
     use std::net::TcpListener;
 
     #[test]
-    fn backoff_doubles_and_caps_at_10s() {
+    fn backoff_doubles_with_bounded_jitter_and_caps_at_10s() {
+        assert_eq!(
+            next_backoff_with_unit(INITIAL_BACKOFF, 0.0),
+            Duration::from_millis(250)
+        );
+        assert_eq!(
+            next_backoff_with_unit(INITIAL_BACKOFF, 1.0),
+            Duration::from_millis(500)
+        );
+        assert_eq!(
+            next_backoff_with_unit(MAX_BACKOFF, 0.0),
+            Duration::from_secs(5)
+        );
+        assert_eq!(
+            next_backoff_with_unit(MAX_BACKOFF, 1.0),
+            MAX_BACKOFF
+        );
+
+        let mut samples = Vec::with_capacity(16);
         let mut d = INITIAL_BACKOFF;
-        assert_eq!(d, Duration::from_millis(250));
-        d = next_backoff(d);
-        assert_eq!(d, Duration::from_millis(500));
-        for _ in 0..10 {
-            d = next_backoff(d);
+        for _ in 0..16 {
+            let next = next_backoff(d);
+            let doubled = d.saturating_mul(2).clamp(INITIAL_BACKOFF, MAX_BACKOFF);
+            let lo = doubled / 2;
+            assert!(
+                next >= lo && next <= doubled,
+                "backoff {next:?} out of jitter range [{lo:?}, {doubled:?}]"
+            );
+            assert!(next <= MAX_BACKOFF);
+            samples.push(next);
+            d = next;
         }
-        assert_eq!(d, MAX_BACKOFF);
+        let first = samples[0];
+        assert!(
+            samples.iter().any(|&s| s != first),
+            "expected jittered backoff samples to vary across calls: {samples:?}"
+        );
     }
 
     #[test]

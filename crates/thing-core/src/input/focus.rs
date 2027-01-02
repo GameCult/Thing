@@ -156,7 +156,7 @@ impl Focus {
         let index = tree.index();
         let floor = hit::modal_floor(laid, &index, hidden_by_host);
         let trap = floor.checked_sub(1).map(|m| laid.nodes[m].id.clone());
-        self.order = compute_order(tree, laid, &index, floor);
+        self.order = compute_order(tree, laid, &index, floor, hidden_by_host);
 
         let in_scope = |id: &String| laid.nodes[floor..].iter().any(|n| &n.id == id);
 
@@ -208,13 +208,19 @@ impl Focus {
     }
 }
 
-fn compute_order(tree: &BoundTree, laid: &LaidTree, index: &HashMap<&String, &Node>, floor: usize) -> Vec<String> {
+fn compute_order(
+    tree: &BoundTree,
+    laid: &LaidTree,
+    index: &HashMap<&String, &Node>,
+    floor: usize,
+    hidden_by_host: &HashSet<String>,
+) -> Vec<String> {
     let session_ids = tree.session_ids();
     let mut has_focusable = vec![false; laid.nodes.len()];
     let mut stops = Vec::new();
     for i in (floor..laid.nodes.len()).rev() {
         let laid_node = &laid.nodes[i];
-        if session_ids.contains(&laid_node.id) {
+        if session_ids.contains(&laid_node.id) || hidden_by_host.contains(&laid_node.id) {
             continue;
         }
         let is_control = index

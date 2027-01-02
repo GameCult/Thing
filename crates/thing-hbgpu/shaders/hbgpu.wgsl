@@ -97,15 +97,17 @@ fn apply_affine(abcd: vec4<f32>, txty: vec2<f32>, p: vec2<f32>) -> vec2<f32> {
 }
 
 fn logical_to_ndc(pos: vec2<f32>) -> vec4<f32> {
-    let x = (pos.x / globals.logical_viewport.x) * 2.0 - 1.0;
-    let y = 1.0 - (pos.y / globals.logical_viewport.y) * 2.0;
+    let vp = max(globals.logical_viewport, vec2<f32>(1.0, 1.0));
+    let x = (pos.x / vp.x) * 2.0 - 1.0;
+    let y = 1.0 - (pos.y / vp.y) * 2.0;
     return vec4<f32>(x, y, 0.0, 1.0);
 }
 
 fn ortho_logical() -> mat4x4<f32> {
+    let vp = max(globals.logical_viewport, vec2<f32>(1.0, 1.0));
     return mat4x4<f32>(
-        vec4<f32>(2.0 / globals.logical_viewport.x, 0.0, 0.0, 0.0),
-        vec4<f32>(0.0, -2.0 / globals.logical_viewport.y, 0.0, 0.0),
+        vec4<f32>(2.0 / vp.x, 0.0, 0.0, 0.0),
+        vec4<f32>(0.0, -2.0 / vp.y, 0.0, 0.0),
         vec4<f32>(0.0, 0.0, 1.0, 0.0),
         vec4<f32>(-1.0, 1.0, 0.0, 1.0),
     );
